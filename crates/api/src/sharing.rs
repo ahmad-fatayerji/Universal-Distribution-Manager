@@ -65,6 +65,9 @@ pub struct GroupMember {
     pub is_me: bool,
 }
 
+/// Longest message, in bytes, in which an invitation is looked for.
+pub const MAX_INVITATION_MESSAGE: usize = 64 * 1024;
+
 #[derive(Clone)]
 pub struct Invitation {
     pub id: InvitationId,
@@ -80,7 +83,8 @@ impl std::fmt::Debug for Invitation {
     }
 }
 
-/// An invitation made on this PC that has not expired.
+/// An invitation made on this PC that has not expired. A used one goes with the
+/// friend it brought when they are removed.
 #[derive(Debug, Clone)]
 pub struct IssuedInvitation {
     pub id: InvitationId,

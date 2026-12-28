@@ -7,11 +7,13 @@ use super::support::*;
 
 #[test]
 fn an_invitation_can_be_presented_again_by_the_same_person_only() {
-    let (alex, sam) = (person("Alex"), person("Sam"));
+    let (mut alex, mut sam) = (person("Alex"), person("Sam"));
     let invitation = alex.engine.create_invitation(None, Role::Member).unwrap().text;
     sam.done(sam.engine.accept_invitation(&invitation).unwrap());
-    // As if the answer had got lost on the way.
+    // As if the answer had got lost on the way, and both had been closed then.
     sam.engine.remove_friend(id_of(&alex)).unwrap();
+    alex.reopen();
+    sam.reopen();
     sam.done(sam.engine.accept_invitation(&invitation).unwrap());
     assert_eq!((alex.engine.friends().unwrap().len(), sam.engine.friends().unwrap().len()), (1, 1));
     // It does not undo a decision.

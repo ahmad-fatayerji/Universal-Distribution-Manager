@@ -202,7 +202,11 @@ it there without replacing anything.
   would be told with what it was told.
 * Invitations made here: `issued`. What became of one is read from `sharing.dat`
   or the group history, never noted a second time; `issued::settle` drops texts
-  and moves waiting offers to the friend, and runs with every `refresh`.
+  and moves waiting offers to the friend, and runs with every `refresh`. An
+  invitation is noted as used before the friend is saved; if the app dies in
+  between, the same device can present it again. `remove_friend` therefore
+  forgets what the friend had used, and both run one after the other
+  (`State::befriending`).
 
 ## App updates and diagnostics
 

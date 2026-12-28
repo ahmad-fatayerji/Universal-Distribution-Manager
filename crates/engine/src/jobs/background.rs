@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use parking_lot::{Condvar, Mutex};
 use udm_core::{CancelToken, CollectionId, Error, OpContext, Progress, Result};
 
-use crate::{Inner, app_update, items, keeping, versions};
+use crate::{Inner, app_update, items, keeping, sharing, versions};
 
 /// How often it looks whether something is due. Not one long wait, which would
 /// not notice the time that the computer slept.
@@ -24,7 +24,7 @@ pub(crate) enum Task {
     Measure(CollectionId),
     /// See [`keeping::free_space`].
     FreeSpace,
-    /// See [`app_update::look_if_due`].
+    /// See [`app_update::look_if_due`] and [`sharing::look_again`].
     Daily,
 }
 
@@ -105,7 +105,10 @@ fn run(engine: &Arc<Inner>) {
         let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match task {
             Task::Compare(collection) => items::observe::compare(engine, collection).map(drop),
             Task::Measure(collection) => versions::measure::measure(engine, collection),
-            Task::Daily => app_update::look_if_due(engine),
+            Task::Daily => {
+                sharing::look_again(engine);
+                app_update::look_if_due(engine)
+            }
             Task::FreeSpace => {
                 let ctx = OpContext::new(Arc::new(|_: Progress| {}), engine.jobs.background.cancel.clone());
                 keeping::free_space(engine, &ctx)

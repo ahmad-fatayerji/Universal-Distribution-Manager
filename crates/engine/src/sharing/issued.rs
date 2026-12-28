@@ -46,6 +46,23 @@ impl Stored for Kept {
     const DISPENSABLE: bool = true;
 }
 
+impl Kept {
+    /// Forgets those that are over, and the texts of used ones. `seen` were kept
+    /// when `known` was looked up: one that was made since is not in there.
+    fn settle(&mut self, seen: &BTreeSet<InvitationId>, known: &BTreeMap<InvitationId, Known>, now: i64) {
+        self.list.retain_mut(|entry| {
+            if !seen.contains(&entry.id) {
+                return true;
+            }
+            let Some(known) = known.get(&entry.id).filter(|known| known.expires >= now) else { return false };
+            if known.used_by.is_some() {
+                entry.sealed = None;
+            }
+            true
+        });
+    }
+}
+
 /// What is known about one now.
 struct Known {
     group: Option<GroupId>,
@@ -124,27 +141,21 @@ pub(super) fn settle(engine: &Inner) -> Result<bool> {
         let audiences = ledger.sent.iter().flat_map(|sent| &sent.audience);
         audiences.filter_map(|to| to.invitation()).collect::<BTreeSet<_>>()
     })?;
-    if waiting.is_empty() && kept(engine).read(|kept| kept.list.is_empty())? {
+    let seen: BTreeSet<InvitationId> = kept(engine).read(|kept| kept.list.iter().map(|entry| entry.id).collect())?;
+    if waiting.is_empty() && seen.is_empty() {
         return Ok(false);
     }
     let known = known(engine)?;
     let now = now_unix();
-    kept(engine).change_if_different(|kept| {
-        kept.list.retain_mut(|entry| {
-            let Some(known) = known.get(&entry.id).filter(|known| known.expires >= now) else { return false };
-            if known.used_by.is_some() {
-                entry.sealed = None;
-            }
-            true
-        });
-    })?;
+    kept(engine).change_if_different(|kept| kept.settle(&seen, &known, now))?;
     if waiting.is_empty() {
         return Ok(false);
     }
     let friends: BTreeSet<DeviceId> = devices(engine)?.into_iter().filter(|d| d.friend).map(|d| d.id).collect();
     let changed = ledger(engine).change_if_different(|ledger| {
         let mut changed = false;
-        ledger.sent.retain_mut(|sent| {
+        let mut arrived = BTreeSet::new();
+        for sent in &mut ledger.sent {
             let waited: Vec<InvitationId> = sent.audience.iter().filter_map(|to| to.invitation()).collect();
             for id in waited {
                 let next = match known.get(&id) {
@@ -155,10 +166,16 @@ pub(super) fn settle(engine: &Inner) -> Result<bool> {
                 };
                 sent.audience.remove(&To::Invite(id));
                 sent.audience.extend(next);
+                arrived.extend(next);
                 changed = true;
             }
-            !sent.audience.is_empty()
-        });
+        }
+        // Of two offers of an item for one friend only the newer counts.
+        let mut offered = BTreeSet::new();
+        for sent in ledger.sent.iter_mut().rev() {
+            sent.audience.retain(|to| !arrived.contains(to) || offered.insert((sent.collection, *to)));
+        }
+        ledger.sent.retain(|sent| !sent.audience.is_empty());
         changed
     })?;
     if changed {
@@ -175,8 +192,8 @@ pub(super) fn sweep(engine: &Inner) -> Result<()> {
     Ok(())
 }
 
-/// Called every moment while the app stays open: a text goes when its time is
-/// up, also if nobody looks.
+/// Called every moment while this device is online, and now and then otherwise:
+/// a text goes when its time is up, also if nobody looks.
 pub(super) fn expire(engine: &Inner) -> Result<()> {
     let now = now_unix();
     let over = kept(engine).read(|kept| kept.list.iter().any(|entry| entry.expires < now))?;
@@ -211,6 +228,11 @@ pub(super) fn list(engine: &Inner) -> Result<Vec<IssuedInvitation>> {
     Ok(found)
 }
 
+#[cfg(test)]
+pub(super) fn count(engine: &Inner) -> usize {
+    kept(engine).read(|kept| kept.list.len()).unwrap()
+}
+
 /// The invitation, if it was made here and nobody has used it.
 fn open(engine: &Inner, id: InvitationId) -> Result<(Option<GroupId>, i64)> {
     sweep(engine)?;
@@ -233,7 +255,11 @@ pub(super) fn check_waits(engine: &Inner, id: InvitationId) -> Result<()> {
 
 /// An open invitation once more.
 pub(super) fn text(engine: &Inner, id: InvitationId) -> Result<Invitation> {
-    let (_, expires) = open(engine, id).map_err(|_| not_open())?;
+    let (_, expires) = open(engine, id).map_err(|error| match error.kind() {
+        // Its text is gone.
+        ErrorKind::NotPossible => not_open(),
+        _ => error,
+    })?;
     let sealed = kept(engine).read(|kept| {
         let entry = kept.list.iter().find(|entry| entry.id == id);
         entry.and_then(|entry| entry.sealed.clone())
@@ -265,4 +291,25 @@ pub(super) fn withdraw(engine: &Inner, id: InvitationId) -> Result<()> {
     refresh(engine)?;
     engine.emit(Event::SharingChanged);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_that_is_made_while_the_others_are_looked_at_stays() {
+        let id = |n| InvitationId([n; 32]);
+        let entry = |n| Entry { id: id(n), group: None, role: Role::Member, expires: 100, sealed: Some(vec![n]) };
+        let state = |used_by, expires| Known { group: None, role: Role::Member, expires, used_by };
+        let mut kept = Kept { list: (1..=5).map(entry).collect() };
+        let known = BTreeMap::from([
+            (id(1), state(None, 100)),
+            (id(2), state(Some(DeviceId([9; 32])), 100)),
+            (id(3), state(None, 49)),
+        ]);
+        kept.settle(&(1..=4).map(id).collect(), &known, 50);
+        let left: Vec<_> = kept.list.iter().map(|entry| (entry.id, entry.sealed.is_some())).collect();
+        assert_eq!(left, [(id(1), true), (id(2), false), (id(5), true)]);
+    }
 }

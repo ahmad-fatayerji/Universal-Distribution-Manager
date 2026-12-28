@@ -15,11 +15,12 @@
 //! * Offers are made of `versions::measure::complete_here`, always for base
 //!   versions, and data is served from the item's folder and the chunk store.
 //!
-//! **Locks**, in order: the facts' rebuild lock, the group histories, the
-//! sharing records. All others are leaves. None is held while a user's file is
-//! read, a block is hashed or the network is used, with two exceptions: the
-//! node starts under a lock of its own, and the sharing records are written to
-//! their small file under theirs, so that no older state can replace a newer.
+//! **Locks**, in order: the one for making and removing friends, the facts'
+//! rebuild lock, the group histories, the sharing records. All others are
+//! leaves. None is held while a user's file is read, a block is hashed or the
+//! network is used, with two exceptions: the node starts under a lock of its
+//! own, and the sharing records are written to their small file under theirs,
+//! so that no older state can replace a newer.
 //!
 //! **After a crash** the database, the sharing records and the group histories
 //! can each be ahead of the others by one step. Every step is therefore written
@@ -90,6 +91,9 @@ pub(crate) struct State {
     ledger: OnceLock<Book<Ledger>>,
     issued: OnceLock<Book<issued::Kept>>,
     social: social::State,
+    /// Held while somebody becomes a friend or stops being one, so that nobody
+    /// who is being removed slips in again.
+    befriending: Mutex<()>,
     identity: Mutex<Option<Arc<Identity>>>,
     /// `None` until first asked for.
     facts: RwLock<Option<Arc<Facts>>>,
@@ -303,7 +307,7 @@ pub(crate) fn on_open(engine: &Arc<Inner>) -> Result<()> {
     _ = engine.sharing.me.set(Arc::downgrade(engine));
     // Invitations may have expired while the app was closed.
     if let Err(error) = issued::sweep(engine) {
-        tracing::warn!(%error, "invitations made here could not be looked at");
+        tracing::warn!(%error, "invitations made here could not be settled");
     }
     if engine.config.background {
         if let Err(error) = link::resume(engine) {
@@ -320,6 +324,14 @@ pub(crate) fn on_open(engine: &Arc<Inner>) -> Result<()> {
 /// so none may still be waiting for one that serves others.
 pub(crate) fn shutdown(engine: &Inner) {
     node::stop(engine);
+}
+
+/// Now and then, also while sharing is off: drops the texts of invitations that
+/// have expired.
+pub(crate) fn look_again(engine: &Inner) {
+    if let Err(error) = issued::expire(engine) {
+        tracing::warn!(%error, "invitations made here could not be looked at");
+    }
 }
 
 /// The settings were saved: sharing, limits, relays or discovery may have

@@ -13,7 +13,7 @@ use udm_api::Event;
 use udm_core::{CollectionId, DeviceId, Error, Result};
 
 use super::node::{self, Running};
-use super::{book, exchange, facts, friends, issued, offers, partings, releases, serve, social};
+use super::{book, exchange, facts, friends, offers, partings, releases, serve, social};
 use crate::{Inner, items, now_unix};
 
 const WORKERS: usize = 8;
@@ -344,9 +344,7 @@ fn settle(engine: &Arc<Inner>) -> Result<()> {
 /// Tries those who are away or could not be talked to, ever less often.
 fn contact(engine: &Inner, running: &Running) -> Result<()> {
     running.watch_reach(engine);
-    if let Err(error) = issued::expire(engine) {
-        tracing::warn!(%error, "invitations made here could not be looked at");
-    }
+    super::look_again(engine);
     if let Err(error) = social::tick(engine, running) {
         // Offers are not needed for keeping in contact.
         tracing::warn!(%error, "others could not be told about offers");

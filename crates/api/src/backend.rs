@@ -143,7 +143,8 @@ pub trait Backend: Send + Sync + 'static {
     /// Makes an open invitation worthless and ends the offers that wait for it.
     fn withdraw_invitation(&self, id: InvitationId) -> Result<()>;
     /// Reads an invitation without contacting or changing anything. `text` may
-    /// be a whole chat message that holds one.
+    /// be a whole chat message that holds one, up to [`MAX_INVITATION_MESSAGE`];
+    /// [`ErrorKind::LimitExceeded`] beyond that.
     fn inspect_invitation(&self, text: &str) -> Result<InvitationInfo>;
     /// Completes with [`JobOutcome::Done`] once the other side confirmed. Fails
     /// at once, changing nothing, unless the invitation is
