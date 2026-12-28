@@ -10,7 +10,6 @@ mod view;
 use std::path::PathBuf;
 
 use gpui_kit::component::input::{InputEvent, InputState};
-use gpui_kit::component::select::{SearchableVec, SelectEvent, SelectState};
 use gpui_kit::*;
 use udm_api::{
     CollectionId, Error, ErrorKind, Failure, ImportPackage, ImportPreview, JobOutcome, JobState, PackageSource,
@@ -19,11 +18,11 @@ use udm_api::{
 
 use self::after::After;
 use self::list::Files;
-use super::parts::{Choice, Choices, library_choices};
+use super::choose::{Choice, ChoiceList, Chosen};
+use super::pick::{Pick, pick};
 use super::request::JobRequest;
 use super::run::{Expected, JobRun, RunEvent};
 use crate::store::{JobWatch, StoreEvent, run_in};
-use crate::ui::{PathChanged, PathField, PathKind};
 
 /// Where the files of the add-on are.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,10 +31,6 @@ enum Source {
     Copy,
     Changes,
     File,
-}
-
-impl Source {
-    const ALL: [Self; 4] = [Self::Folder, Self::Copy, Self::Changes, Self::File];
 }
 
 enum Stage {
@@ -53,13 +48,12 @@ pub struct ImportAddonDialog {
     item: Option<CollectionId>,
     /// The folder has to be chosen here: the opened file does not say it.
     ask_folder: bool,
+    /// The folders to choose from, once the library is there, with their ids.
+    folders: Option<(Entity<ChoiceList>, Vec<CollectionId>)>,
+    /// What the review is, or was last, asked about.
+    from: Option<PackageSource>,
     /// The profile that was open when this was started.
     into: Option<ProfileId>,
-    items: Choices<CollectionId>,
-    source: Source,
-    folder: Entity<PathField>,
-    copy: Entity<PathField>,
-    file: Entity<PathField>,
     name: Entity<InputState>,
     /// The name last suggested, so that a name the user typed is left alone.
     suggested: String,
@@ -74,21 +68,56 @@ pub struct ImportAddonDialog {
     _task: Option<Task<()>>,
     _run_events: Option<Subscription>,
     _files_changed: Option<Subscription>,
+    _picking: Option<Task<()>>,
+    _library: Option<Subscription>,
+    /// To the list of folders, and later to that of profiles.
+    _chosen: Option<Subscription>,
+    /// Always on the one button that is there in every step, so that the focus
+    /// is never lost with a button that goes away.
     primary: FocusHandle,
-    _subscriptions: Vec<Subscription>,
+    _name_changed: Subscription,
 }
 
 impl ImportAddonDialog {
     /// For a file that was opened; `item` is the folder where that is known.
     pub fn opened(file: PathBuf, item: Option<CollectionId>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let mut dialog = Self::build(Some(file), item, None, window, cx);
-        dialog.ask_folder = item.is_none();
-        dialog.fill_items(window, cx);
-        if dialog.item.is_some() {
-            dialog.ask_folder = false;
+        let mut dialog = Self::build(Some(file.clone()), item, None, window, cx);
+        dialog.from = Some(PackageSource::File(file));
+        if item.is_some() {
             dialog.review(window, cx);
+            return dialog;
         }
+        dialog.ask_folder = true;
+        dialog.offer_folders(window, cx);
+        // The file may have started the app, before the library was read.
+        let store = crate::app::store(cx);
+        dialog._library = Some(cx.subscribe_in(&store, window, |dialog, _, event: &StoreEvent, window, cx| {
+            if matches!(event, StoreEvent::Library) && dialog.item.is_none() {
+                dialog.offer_folders(window, cx);
+            }
+        }));
         dialog
+    }
+
+    /// Lists the folders to choose from. With only one there is nothing to ask.
+    fn offer_folders(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(items) = crate::app::store(cx).read(cx).library().ready().cloned() else { return };
+        cx.notify();
+        if let [only] = items.as_slice() {
+            self.ask_folder = false;
+            return self.choose_folder(only.id, window, cx);
+        }
+        let choices = items.iter().map(|item| Choice::new(item.name.clone())).collect();
+        let ids = items.iter().map(|item| item.id).collect();
+        let list = cx.new(|cx| ChoiceList::new("Folders", choices, window, cx));
+        self._chosen = Some(cx.subscribe_in(&list, window, |dialog, _, chosen: &Chosen, window, cx| {
+            let id = dialog.folders.as_ref().and_then(|(_, ids)| ids.get(chosen.0).copied());
+            if let Some(id) = id {
+                dialog.choose_folder(id, window, cx);
+            }
+        }));
+        list.read(cx).focus_handle(cx).focus(window, cx);
+        self.folders = Some((list, ids));
     }
 
     /// From the folder's own page, starting with the choice of the source.
@@ -103,50 +132,19 @@ impl ImportAddonDialog {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let items: Choices<CollectionId> =
-            cx.new(|cx| SelectState::new(SearchableVec::new(Vec::new()), None, window, cx).searchable(true));
-        let mut field = |kind, name: &'static str| cx.new(|cx| PathField::new(kind, name, window, cx));
-        let folder = field(PathKind::Folder, "Folder with changed files");
-        let copy = field(PathKind::Folder, "Modified copy");
-        let file = field(PathKind::OpenFile("Add-on", &["udmaddon"]), "Add-on file");
         let name = cx.new(|cx| InputState::new(window, cx));
-        let store = crate::app::store(cx);
-        let mut _subscriptions = vec![
-            cx.subscribe_in(&store, window, |dialog: &mut Self, _, event: &StoreEvent, window, cx| {
-                if matches!(event, StoreEvent::Library) && dialog.ask_folder {
-                    dialog.fill_items(window, cx);
-                }
-            }),
-            cx.subscribe(
-                &items,
-                |dialog: &mut Self, _, event: &SelectEvent<SearchableVec<Choice<CollectionId>>>, cx| {
-                    let SelectEvent::Confirm(chosen) = event;
-                    dialog.item = *chosen;
-                    cx.notify();
-                },
-            ),
-            cx.subscribe(&name, |_, _, event: &InputEvent, cx| {
-                if matches!(event, InputEvent::Change) {
-                    cx.notify();
-                }
-            }),
-        ];
-        for path in [&folder, &copy, &file] {
-            _subscriptions.push(cx.subscribe(path, |dialog: &mut Self, _, _: &PathChanged, cx| {
-                dialog.failure = None;
+        let _name_changed = cx.subscribe(&name, |_, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
                 cx.notify();
-            }));
-        }
+            }
+        });
         Self {
             opened,
             item,
             ask_folder: false,
+            folders: None,
+            from: None,
             into,
-            items,
-            source: Source::Folder,
-            folder,
-            copy,
-            file,
             name,
             suggested: String::new(),
             stage: Stage::Choosing,
@@ -158,51 +156,40 @@ impl ImportAddonDialog {
             _task: None,
             _run_events: None,
             _files_changed: None,
+            _picking: None,
+            _library: None,
+            _chosen: None,
             primary: cx.focus_handle(),
-            _subscriptions,
+            _name_changed,
         }
     }
 
-    fn fill_items(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(choices) = library_choices(cx) else { return };
-        // Which of several folders it is for is written nowhere in the file name.
-        if let [only] = choices.as_slice() {
-            self.item = Some(only.value);
-        }
-        let chosen = self.item;
-        self.items.update(cx, |items, cx| {
-            items.set_items(SearchableVec::new(choices), window, cx);
-            if let Some(chosen) = chosen {
-                items.set_selected_value(&chosen, window, cx);
-            }
-        });
-        cx.notify();
+    /// The folder for an opened file that does not say which one it is for.
+    fn choose_folder(&mut self, item: CollectionId, window: &mut Window, cx: &mut Context<Self>) {
+        self.item = Some(item);
+        self.review(window, cx);
     }
 
-    fn path_field(&self) -> Option<&Entity<PathField>> {
-        match self.source {
-            Source::Folder => Some(&self.folder),
-            Source::Copy => Some(&self.copy),
-            Source::File => Some(&self.file),
-            Source::Changes => None,
-        }
+    /// Where the files are was chosen: they are looked at right away.
+    fn take(&mut self, source: Source, path: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        self.from = match (source, path) {
+            (Source::Changes, _) => Some(PackageSource::CurrentChanges),
+            (Source::Folder, Some(path)) => Some(PackageSource::Folder(path)),
+            (Source::Copy, Some(path)) => Some(PackageSource::ModifiedCopy(path)),
+            (Source::File, Some(path)) => Some(PackageSource::File(path)),
+            (_, None) => None,
+        };
+        self.review(window, cx);
     }
 
-    /// The source as chosen, or what is still missing.
-    fn from(&self, cx: &App) -> Result<PackageSource, &'static str> {
-        if self.item.is_none() {
-            return Err("Choose which folder it is for");
-        }
-        if let Some(file) = &self.opened {
-            return Ok(PackageSource::File(file.clone()));
-        }
-        let path = || self.path_field().and_then(|field| field.read(cx).path(cx));
-        match self.source {
-            Source::Folder => path().map(PackageSource::Folder).ok_or("Choose the folder"),
-            Source::Copy => path().map(PackageSource::ModifiedCopy).ok_or("Choose the copy"),
-            Source::File => path().map(PackageSource::File).ok_or("Choose the add-on file"),
-            Source::Changes => Ok(PackageSource::CurrentChanges),
-        }
+    fn browse(&mut self, source: Source, window: &mut Window, cx: &mut Context<Self>) {
+        let what = match source {
+            Source::File => Pick::File("Add-on", &["udmaddon"]),
+            _ => Pick::Folder,
+        };
+        self._picking = Some(pick(what, None, window, cx, move |dialog, path, window, cx| {
+            dialog.take(source, Some(path), window, cx)
+        }));
     }
 
     /// Whether there is a step before the review to go back to.
@@ -215,16 +202,31 @@ impl ImportAddonDialog {
         self.request = None;
         self.watch = None;
         self.failure = None;
-        self.primary.focus(window, cx);
+        self.rest(window, cx);
         cx.notify();
+    }
+
+    /// Puts the focus where this step begins.
+    fn rest(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.starting_focus(cx).focus(window, cx);
+    }
+
+    fn starting_focus(&self, cx: &App) -> FocusHandle {
+        let list = match (&self.stage, &self.after) {
+            (Stage::Choosing, _) if self.ask_folder => self.folders.as_ref().map(|(list, _)| list),
+            (_, After::Choosing { list, .. }) => Some(list),
+            _ => None,
+        };
+        list.map_or_else(|| self.primary.clone(), |list| list.read(cx).focus_handle(cx))
     }
 
     /// Asks what the add-on would consist of. Nothing is stored.
     fn review(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (Ok(from), Some(item)) = (self.from(cx), self.item) else { return };
+        let (Some(from), Some(item)) = (self.from.clone(), self.item) else { return };
         self.stage = Stage::Reading;
         self.failure = None;
         self.watch = None;
+        self.primary.focus(window, cx);
         let request = JobRequest::new(cx);
         let ticket = request.ticket();
         self.request = Some(request);
@@ -321,7 +323,7 @@ impl ImportAddonDialog {
                         if let Some(request) = request {
                             request.settle();
                         }
-                        let expected = Expected { done: Some(done), retry: true, ..Expected::default() };
+                        let expected = Expected { done: Some(done), retry: true, on_page: false };
                         let run = cx.new(|cx| JobRun::new(job, expected, window, cx));
                         dialog._run_events =
                             Some(cx.subscribe_in(&run, window, |dialog, _, event: &RunEvent, window, cx| {

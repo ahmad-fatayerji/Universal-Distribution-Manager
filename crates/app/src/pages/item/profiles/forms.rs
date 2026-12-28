@@ -3,7 +3,6 @@
 
 use std::collections::HashSet;
 
-use gpui_kit::component::Disableable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Escape, InputEvent, InputState};
@@ -15,7 +14,7 @@ use super::ProfilesTab;
 use super::reveal::Reveal;
 use crate::store;
 use crate::theme::{TextRole as _, dp, tokens, window_size};
-use crate::ui::{ErrorNotice, FormField, card, text_input, toast};
+use crate::ui::{ButtonExt as _, ErrorNotice, FormField, card, text_input};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum FormKind {
@@ -30,13 +29,6 @@ impl FormKind {
             Self::NewProfile => "New profile",
             Self::Rename(_) => "Rename profile",
             Self::Duplicate(_) => "Duplicate profile",
-        }
-    }
-
-    fn help(self) -> Option<&'static str> {
-        match self {
-            Self::NewProfile => Some("A profile is a named set of add-ons. Your original files are always kept."),
-            Self::Rename(_) | Self::Duplicate(_) => None,
         }
     }
 
@@ -167,7 +159,7 @@ impl ProfilesTab {
                     window,
                     cx,
                     move |b| b.rename_profile(profile, &name),
-                    |_, (), window, cx| toast(window, cx, "Renamed"),
+                    |_, (), window, cx| crate::nav::report("Renamed", window, cx),
                 );
             }
             FormKind::Duplicate(profile) => {
@@ -182,7 +174,6 @@ impl ProfilesTab {
     }
 
     pub(super) fn form_card(&self, form: &Form, window: &Window, cx: &mut Context<Self>) -> Div {
-        let t = tokens(cx);
         let kind = form.kind;
         let ready = self.form_ready(form, cx);
         let name_label = "Name of the profile";
@@ -227,9 +218,7 @@ impl ProfilesTab {
             .p(dp(16.0))
             .gap(dp(16.0))
             .on_action(cx.listener(|tab, _: &Escape, window, cx| tab.close_form(window, cx)))
-            .child(div().child(div().text_item_name().child(kind.title())).when_some(kind.help(), |head, help| {
-                head.child(div().text_support().text_color(t.secondary).child(help))
-            }))
+            .child(div().text_item_name().child(kind.title()))
             .child(
                 FormField::new(name_label)
                     .error(self.name_problem(form, cx))
@@ -252,7 +241,7 @@ impl ProfilesTab {
                             .primary()
                             .label(kind.action())
                             .loading(form.saving.is_some())
-                            .disabled(!ready)
+                            .off(!ready, &tokens(cx))
                             .on_click(cx.listener(|tab, _, window, cx| tab.submit_form(window, cx))),
                     ),
             )

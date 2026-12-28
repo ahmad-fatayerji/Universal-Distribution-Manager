@@ -82,6 +82,21 @@ impl DemoBackend {
         self.state().mode = mode;
     }
 
+    /// The task that was started last goes wrong halfway.
+    #[cfg(test)]
+    pub fn break_latest(&self) {
+        self.state().jobs[0].fails = Some((ErrorKind::Io, "the drive was unplugged"));
+    }
+
+    /// Gives a folder another history, for lists that the sample world does not have.
+    #[cfg(test)]
+    pub fn edit_versions(&self, id: CollectionId, edit: impl FnOnce(&mut Vec<VersionInfo>)) {
+        self.apply(|state, events| {
+            edit(&mut state.item_mut(id).expect("in the sample library").versions);
+            events.push(Event::ItemChanged(id));
+        });
+    }
+
     pub fn advance(&self, seconds: f32) {
         self.apply(|state, events| state.advance(seconds, events));
     }

@@ -1,69 +1,38 @@
-//! One running job inside a dialog: its steps, progress and result. The dialog
-//! keeps the entity, so a tick of progress is drawn from what is here already.
+//! One running job where it was started: how far it is, and then one sentence.
+//! The owner keeps the entity, so a tick of progress is drawn from what is here
+//! already.
 
 use gpui_kit::assets::IconName as Icons;
 use gpui_kit::component::Disableable as _;
 use gpui_kit::component::button::Button;
 use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::*;
+use gpui_kit::{TestSupportExt as _, *};
 use udm_api::{
-    InstallSummary, JobId, JobInfo, JobKind, JobOutcome, JobState, LiveProgress, Phase, Progress, UpdateSource, format,
+    InstallSummary, JobId, JobInfo, JobKind, JobOutcome, JobState, LiveProgress, Phase, UpdateSource, format,
 };
 
-use super::parts::{headline, say};
+use super::parts::{headline, muted, outcome, say};
 use crate::store::{JobWatch, perform};
 use crate::theme::{TextRole as _, dp, tokens};
 use crate::ui::{
-    DataBar, ErrorNotice, JobProgressBar, Segment, Steps, Tone, VersionTitle, cancelled_words, finished_news, hint,
-    percent, phase_amounts, step_label,
+    ButtonExt as _, ErrorNotice, JobProgressBar, Tone, cancelled_words, finished_news, icon, percent, phase_amounts,
+    step_label,
 };
 
-/// What an install is made of, known from its preview, so that the data bar can
-/// move while it runs.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct Plan {
-    pub here: u64,
-    pub download: u64,
-    /// Brought along by a patch file.
-    pub from_file: u64,
-}
-
-impl Plan {
-    /// The split of an install. What need not be downloaded is here, except for
-    /// what a patch file brings.
-    pub fn of(source: &UpdateSource, full_size: u64, download_bytes: u64, reused_bytes: u64) -> Self {
-        match source {
-            UpdateSource::Patch { .. } => {
-                let here = reused_bytes.min(full_size);
-                Self { here, download: 0, from_file: full_size - here }
-            }
-            _ => {
-                let download = download_bytes.min(full_size);
-                Self { here: full_size - download, download, from_file: 0 }
-            }
-        }
-    }
-
-    pub fn bar(self, id: &'static str) -> DataBar {
-        let bar = DataBar::new(id).here(self.here);
-        // A legend entry of "0 B" would only be noise.
-        let bar = if self.from_file > 0 { bar.other("From the patch file", self.from_file) } else { bar };
-        if self.download > 0 { bar.download(self.download) } else { bar }
-    }
-}
-
-/// What the dialog knows about a job that the job itself does not say.
+/// What the owner knows about a job that the job itself does not say.
 #[derive(Default)]
 pub struct Expected {
-    pub plan: Option<Plan>,
-    /// The headline once it has worked, for example "Meridian is now V1.4.2".
+    /// The sentence once it has worked, for example "Meridian is now V1.4.2".
     pub done: Option<SharedString>,
     /// Offers *Try again* on a failure and tells it as an event.
     pub retry: bool,
+    /// It stands on a page, not in a dialog: how it ended is the big line, and
+    /// its buttons are in place, as there is no button row.
+    pub on_page: bool,
 }
 
 pub enum RunEvent {
-    /// The job started, paused, finished or failed: the footer changes.
+    /// The job started, paused, finished or failed: the buttons change.
     State,
     /// "Try again" on a failure.
     Retry,
@@ -72,8 +41,6 @@ pub enum RunEvent {
 pub struct JobRun {
     job: Option<JobInfo>,
     expected: Expected,
-    /// How much of the download part is here. It only ever grows.
-    downloaded: f32,
     _watch: JobWatch,
 }
 
@@ -84,9 +51,6 @@ impl JobRun {
         let watch = JobWatch::new(id, window, cx, |run: &mut Self, job, _, cx| {
             let changed = run.job.as_ref().map(|old| std::mem::discriminant(&old.state))
                 != Some(std::mem::discriminant(&job.state));
-            if let JobState::Running(live) | JobState::Paused(live) = &job.state {
-                run.downloaded = run.downloaded.max(downloaded(&live.progress));
-            }
             run.job = Some(job.clone());
             if changed {
                 cx.emit(RunEvent::State);
@@ -94,7 +58,7 @@ impl JobRun {
             cx.notify();
         });
         let job = crate::app::store(cx).read(cx).job(id).cloned();
-        Self { job, expected, downloaded: 0.0, _watch: watch }
+        Self { job, expected, _watch: watch }
     }
 
     pub fn job(&self) -> Option<&JobInfo> {
@@ -112,65 +76,68 @@ impl JobRun {
         }
     }
 
-    /// What is being installed, from the preview or from the job itself, so that
-    /// a task opened from anywhere shows the same.
-    fn plan(&self) -> Option<Plan> {
-        self.expected.plan.or_else(|| {
-            let update = self.job.as_ref()?.update.as_ref()?;
-            Some(Plan::of(&update.source, update.full_size, update.download_bytes, update.reused_bytes))
-        })
-    }
-
     pub fn has_succeeded(&self) -> bool {
         self.outcome().is_some()
     }
 
-    /// What the button says that closes the dialog.
+    /// What the button says that closes a dialog around this.
     pub fn leave_label(&self) -> &'static str {
         match (self.is_active(), self.has_succeeded()) {
-            (true, _) => "Continue in the background",
+            (true, _) => "Hide",
             (_, true) => "Done",
             _ => "Close",
         }
     }
 
     /// Pause or resume, for a job that can do that.
-    pub fn pause_button(&self) -> Option<Button> {
+    fn pause_button(&self) -> Option<Button> {
         let job = self.job.as_ref().filter(|job| job.state.is_active() && job.can_pause)?;
         let (id, paused) = (job.id, matches!(job.state, JobState::Paused(_)));
+        Some(Button::new("run-pause").label(if paused { "Resume" } else { "Pause" }).sized().on_click(
+            move |_, window, cx| {
+                perform(window, cx, None, move |b| if paused { b.resume_job(id) } else { b.pause_job(id) });
+            },
+        ))
+    }
+
+    /// Cancel, while the job runs.
+    fn cancel_button(&self) -> Option<Button> {
+        let job = self.job.as_ref().filter(|job| job.state.is_active())?;
+        let id = job.id;
         Some(
-            Button::new("run-pause")
-                .label(if paused { "Resume" } else { "Pause" })
-                .icon(if paused { Icons::Play } else { Icons::Pause })
-                .on_click(move |_, window, cx| {
-                    perform(window, cx, None, move |b| if paused { b.resume_job(id) } else { b.pause_job(id) });
-                }),
+            Button::new("run-cancel")
+                .label("Cancel")
+                .accessibility_label("Cancel this task")
+                .sized()
+                .disabled(!job.can_cancel)
+                .on_click(move |_, window, cx| perform(window, cx, None, move |b| b.cancel_job(id))),
         )
     }
 
-    /// Pause or resume and cancel, while the job runs. The dialog puts them
-    /// beside its own way out.
+    fn buttons(&self) -> impl Iterator<Item = Button> {
+        self.pause_button().into_iter().chain(self.cancel_button())
+    }
+
+    /// Pause or resume and cancel, to put beside a dialog's own way out.
     pub fn controls(&self) -> Vec<Button> {
-        let Some(job) = self.job.as_ref().filter(|job| job.state.is_active()) else { return Vec::new() };
-        let id = job.id;
-        let cancel = Button::new("run-cancel")
-            .label("Cancel")
-            .accessibility_label("Cancel this task")
-            .disabled(!job.can_cancel)
-            .on_click(move |_, window, cx| perform(window, cx, None, move |b| b.cancel_job(id)));
-        self.pause_button().into_iter().chain([cancel]).collect()
+        if self.expected.on_page { Vec::new() } else { self.buttons().collect() }
+    }
+
+    /// What there is to say, and on a page the buttons beside it.
+    fn beside_buttons(&self, said: impl IntoElement) -> Div {
+        if self.expected.on_page { outcome(said, self.buttons()) } else { div().child(said) }
     }
 }
 
-/// Which version an install brings.
-fn version_line(job: &JobInfo) -> Option<Div> {
+/// Which version an install brings, for a task opened from elsewhere.
+fn version_line(job: &JobInfo) -> Option<String> {
     let update = job.update.as_ref()?;
     // A change of profile or a restore keeps the version.
     let brings = matches!(update.source, UpdateSource::Version { .. } | UpdateSource::Patch { .. });
-    brings.then(|| div().child(VersionTitle::new(update.to.clone()).wrap()))
+    brings.then(|| format!("To {}", update.to.title.as_deref().unwrap_or("an unknown version")))
 }
 
-/// The headline of a finished install that was not previewed in this dialog.
+/// The sentence for a finished install that was not previewed here.
 fn installed_title(job: &JobInfo) -> Option<SharedString> {
     let update = job.update.as_ref()?;
     let item = &job.subject;
@@ -184,157 +151,97 @@ fn installed_title(job: &JobInfo) -> Option<SharedString> {
     Some(title.into())
 }
 
-/// The fraction of the download that is here. What comes before it has fetched
-/// nothing yet; what comes after it needed all of it.
-fn downloaded(progress: &Progress) -> f32 {
-    match progress.phase {
-        Phase::Discovering | Phase::Scanning | Phase::Planning => 0.0,
-        Phase::Downloading => progress.fraction().unwrap_or(0.0),
-        _ => 1.0,
-    }
-}
-
-/// The names of the steps of a job, and the one it is at.
-fn steps(kind: JobKind, downloads: bool, phase: Phase) -> Option<(Vec<&'static str>, usize)> {
-    if !matches!(kind, JobKind::Download | JobKind::SwitchVersion | JobKind::SwitchProfile | JobKind::InstallPatch) {
-        return None;
-    }
-    let mut labels = vec!["Prepare", "Check", "Install"];
-    if downloads {
-        labels.insert(0, "Download");
-    }
-    let current = match phase {
-        // Working out what is needed belongs to the first step, whichever that is.
-        Phase::Discovering | Phase::Scanning | Phase::Planning => labels[0],
-        Phase::Downloading => "Download",
-        Phase::Verifying => "Check",
-        Phase::Installing | Phase::KeepingHistory | Phase::CleaningUp => "Install",
-        Phase::Compressing | Phase::Rebuilding => "Prepare",
-    };
-    let at = labels.iter().position(|label| *label == current).unwrap_or(0);
-    Some((labels, at))
-}
-
-/// What cancelling does at this moment.
-fn cancel_meaning(kind: JobKind, phase: Phase) -> &'static str {
+/// What cancelling costs at this moment, where it costs anything.
+fn cancel_warning(kind: JobKind, phase: Phase) -> Option<&'static str> {
     match kind {
-        JobKind::CreatePatch | JobKind::Export => "Cancelling stops it. No unfinished file is left behind.",
-        JobKind::CleanUp => "Cancelling stops it. What was already removed stays removed.",
-        JobKind::Upload | JobKind::Share => "Cancelling stops the sending. Your files stay as they are.",
-        JobKind::ImportPackage => "Cancelling stops it. The add-on is not added and your folder stays as it is.",
-        JobKind::Scan | JobKind::Check | JobKind::Preview => "This only reads. Stopping it changes none of your files.",
-        JobKind::Recovery => "Cancelling leaves the update unfinished. You can choose again later.",
-        _ => match phase {
-            Phase::Installing | Phase::KeepingHistory | Phase::CleaningUp => {
-                "Files are being put in place. Cancelling now puts every one of them back."
-            }
-            _ => "Your folder has not been touched yet. Cancelling leaves it exactly as it is.",
-        },
+        JobKind::CleanUp => Some("What was already removed stays removed."),
+        JobKind::Recovery => Some("Cancelling leaves the update unfinished."),
+        JobKind::Download | JobKind::InstallPatch | JobKind::SwitchVersion | JobKind::SwitchProfile => {
+            matches!(phase, Phase::Installing | Phase::KeepingHistory | Phase::CleaningUp)
+                .then_some("Cancelling now puts every file back.")
+        }
+        _ => None,
     }
 }
 
-/// Speed, time left and who is at the other end, as one line.
-fn details_line(kind: JobKind, live: &LiveProgress) -> String {
-    let progress = &live.progress;
+/// How much, how fast and how long, as one line.
+fn details_line(live: &LiveProgress) -> String {
     let mut parts = Vec::new();
-    parts.extend(phase_amounts(progress));
+    parts.extend(phase_amounts(&live.progress));
     parts.extend(live.bytes_per_second.map(format::speed));
     parts.extend(live.seconds_left.map(|s| format!("{} left", format::duration(s))));
-    if live.peers > 0 {
-        let way = if matches!(kind, JobKind::Upload | JobKind::Share) { "to" } else { "from" };
-        parts.push(format!("{way} {}", format::plural(live.peers.into(), "device", "devices")));
-    }
     parts.join(" · ")
 }
 
-/// What an install actually saved, in a sentence.
-fn saving_line(summary: &InstallSummary) -> String {
-    if summary.downloaded_bytes == 0 {
-        return "Nothing had to be downloaded.".into();
-    }
-    match format::saved_percent(summary.downloaded_bytes, summary.full_size) {
-        Some(percent) => format!(
-            "You downloaded {} instead of {}, {percent}% less.",
+/// What an install actually saved; nothing to say without a download.
+fn saving_line(summary: &InstallSummary) -> Option<String> {
+    (summary.downloaded_bytes > 0).then(|| {
+        format!(
+            "{} downloaded instead of {}",
             format::bytes(summary.downloaded_bytes),
             format::bytes(summary.full_size)
-        ),
-        None => format!("You downloaded {}.", format::bytes(summary.downloaded_bytes)),
-    }
+        )
+    })
 }
 
-/// The bar of a finished install. The same split as in the preview: all that was
-/// not downloaded was here.
-fn result_bar(plan: Option<Plan>, summary: &InstallSummary) -> DataBar {
-    let from_file = plan.map_or(0, |plan| plan.from_file);
-    let here = summary.full_size.saturating_sub(summary.downloaded_bytes).saturating_sub(from_file);
-    let bar = Plan { here, from_file, download: 0 }.bar("run-result");
-    match summary.downloaded_bytes {
-        0 => bar,
-        bytes => bar.part(Segment::Download, "Downloaded", bytes),
-    }
+/// A sentence with a small glyph, for how something ended.
+fn ended(good: bool, text: impl Into<SharedString>, cx: &App) -> impl IntoElement {
+    let text: SharedString = text.into();
+    let t = tokens(cx);
+    let (glyph, tone) = if good { (Icons::Check, Tone::Success) } else { (Icons::TriangleAlert, Tone::Warning) };
+    div()
+        .id("ended")
+        .role(Role::Status)
+        .aria_label(text.clone())
+        .flex()
+        .items_start()
+        .gap(dp(10.0))
+        .child(div().h(dp(22.0)).flex().items_center().child(icon(glyph, 16.0, tone.color(&t))))
+        .child(div().flex_1().min_w_0().text_card_title().child(text))
+        .test_support()
 }
 
 impl JobRun {
     fn running(&self, job: &JobInfo, live: &LiveProgress, paused: bool, cx: &App) -> Div {
-        let t = tokens(cx);
-        let progress = &live.progress;
         let fraction = live.overall;
-        let plan = self.plan();
-        // A job opened from the library has no plan, but its kind says it downloads.
-        let downloads = plan.map_or(job.kind == JobKind::Download, |plan| plan.download > 0);
-        let step = steps(job.kind, downloads, progress.phase);
-        let label = if paused { "Paused" } else { step_label(job.kind, progress.phase) };
-        let done = fraction.map(percent).unwrap_or_default();
-        let bar = plan.map(|plan| {
-            let bar = plan.bar("run-data");
-            if plan.download > 0 { bar.progress(Some(self.downloaded)) } else { bar }
-        });
-        let meaning = match job.can_cancel {
-            true => cancel_meaning(job.kind, progress.phase),
-            false => "It cannot be cancelled at this moment.",
+        let label = if paused { "Paused" } else { step_label(job.kind, live.progress.phase) };
+        let warning = match job.can_cancel {
+            true => cancel_warning(job.kind, live.progress.phase),
+            false => Some("It cannot be cancelled right now."),
         };
-        let leaving = match job.kind.is_transfer() {
-            true => "You can close this. It carries on, and Transfers shows how it goes.",
-            false => "You can close this. It carries on, and the library shows how it goes.",
-        };
+        let details = if paused { String::new() } else { details_line(live) };
         div()
             .flex()
             .flex_col()
-            .children(version_line(job).map(|line| line.pb(dp(16.0))))
-            .children(step.map(|(labels, at)| Steps::new(labels, at)))
+            .gap(dp(8.0))
+            // Where the owner shows which version already, it is not said again.
+            .children(version_line(job).filter(|_| self.expected.done.is_none()).map(|line| muted(line, cx)))
             .child(
                 div()
+                    .id("run-status")
+                    .role(Role::Status)
+                    // Without the percentage, which the bar tells: a screen
+                    // reader would announce every step of it.
+                    .aria_label(label)
                     .flex()
-                    .flex_col()
-                    .gap(dp(8.0))
-                    .child(
-                        div()
-                            .id("run-status")
-                            .role(Role::Status)
-                            // Without the percentage, which the bar tells: a screen
-                            // reader would announce every step of it.
-                            .aria_label(label)
-                            .flex()
-                            .items_end()
-                            .gap(dp(12.0))
-                            .child(div().flex_1().min_w_0().pb(dp(2.0)).text_section_title().child(label))
-                            .child(div().text_page_title().child(done)),
-                    )
-                    .child(JobProgressBar::new("run-progress", fraction).tone(match paused {
-                        true => Tone::Neutral,
-                        false => Tone::Info,
-                    }))
-                    .child(div().min_h(dp(19.0)).text_support().text_color(t.secondary).child(match paused {
-                        true => "Nothing is lost. Resume when you like.".to_string(),
-                        false => details_line(job.kind, live),
-                    })),
+                    .items_center()
+                    .gap(dp(12.0))
+                    .text_section_title()
+                    .child(div().flex_1().min_w_0().child(label))
+                    .children(fraction.map(|done| div().tabular().child(percent(done)))),
             )
-            .children(bar.map(|bar| div().pt(dp(16.0)).child(bar)))
-            .child(div().pt(dp(16.0)).flex().flex_col().gap(dp(4.0)).child(hint(meaning, cx)).child(hint(leaving, cx)))
+            .child(JobProgressBar::new("run-progress", fraction).tone(match paused {
+                true => Tone::Neutral,
+                false => Tone::Info,
+            }))
+            .child(self.beside_buttons(
+                // Keeps its height without details, so that nothing below moves.
+                div().min_h(dp(20.0)).child(muted(details, cx).tabular()).children(warning.map(|text| muted(text, cx))),
+            ))
     }
 
     fn finished(&self, job: &JobInfo, cx: &mut Context<Self>) -> Div {
-        let column = div().flex().flex_col().gap(dp(12.0)).children(version_line(job));
+        let column = div().flex().flex_col().gap(dp(8.0));
         match &job.state {
             JobState::Completed(outcome) => {
                 let news = finished_news(job).unwrap_or_else(|| ("Done".into(), true));
@@ -342,50 +249,26 @@ impl JobRun {
                     Some(title) => (title, true),
                     None => (news.0.into(), news.1),
                 };
-                let (icon, tone) =
-                    if good { (Icons::CircleCheck, Tone::Success) } else { (Icons::TriangleAlert, Tone::Warning) };
-                let column = column.child(headline(icon, tone, title, cx));
-                match outcome {
-                    JobOutcome::Installed(summary) => column
-                        .child(say("run-saving", saving_line(summary)))
-                        .child(result_bar(self.plan(), summary))
-                        .when(!matches!(job.kind, JobKind::SwitchProfile), |column| {
-                            column.child(hint(
-                                match summary.kept_previous {
-                                    true => {
-                                        "The previous version is kept. You can go back to it from the Versions tab."
-                                    }
-                                    false => "The previous version was not kept.",
-                                },
-                                cx,
-                            ))
-                        }),
-                    JobOutcome::PatchCreated(patch) => column.child(say(
-                        "run-patch",
-                        format!(
-                            "It is {} instead of the full {}.",
-                            format::bytes(patch.patch_bytes),
-                            format::bytes(patch.full_size)
-                        ),
-                    )),
-                    _ => column,
+                let more = match outcome {
+                    JobOutcome::Installed(summary) => saving_line(summary),
+                    _ => None,
+                };
+                let more = more.map(|line| say("run-saving", line).text_color(tokens(cx).fg_muted));
+                if self.expected.on_page {
+                    return column.gap(dp(4.0)).child(headline("ended", title)).children(more);
                 }
+                column.child(ended(good, title, cx)).children(more.map(|line| line.pl(dp(26.0))))
             }
             JobState::Failed(failure) => {
                 let notice = ErrorNotice::new("run-error", failure.clone());
-                column.child(match self.expected.retry {
-                    true => {
-                        let run = cx.entity().downgrade();
-                        notice.on_retry(move |_, cx| {
-                            let _ = run.update(cx, |_, cx| cx.emit(RunEvent::Retry));
-                        })
-                    }
-                    false => notice,
-                })
+                column.child(notice.when(self.expected.retry, |notice| {
+                    let run = cx.entity().downgrade();
+                    notice.on_retry(move |_, cx| {
+                        let _ = run.update(cx, |_, cx| cx.emit(RunEvent::Retry));
+                    })
+                }))
             }
-            _ => column
-                .child(headline(Icons::Ban, Tone::Neutral, "Cancelled", cx))
-                .child(say("run-cancelled", cancelled_words(job.kind))),
+            _ => column.child(say("run-cancelled", format!("Cancelled. {}", cancelled_words(job.kind)))),
         }
     }
 }
@@ -398,7 +281,7 @@ impl Render for JobRun {
         match &job.state {
             JobState::Running(live) => self.running(&job, live, false, cx).into_any_element(),
             JobState::Paused(live) => self.running(&job, live, true, cx).into_any_element(),
-            JobState::Queued => say("run-queued", "Waiting to start…").into_any_element(),
+            JobState::Queued => self.beside_buttons(say("run-queued", "Waiting to start…")).into_any_element(),
             _ => self.finished(&job, cx).into_any_element(),
         }
     }
@@ -406,48 +289,23 @@ impl Render for JobRun {
 
 #[cfg(test)]
 mod tests {
-    use udm_api::{InstallSummary, JobKind, Phase, Progress};
+    use udm_api::{InstallSummary, JobKind, Phase};
 
-    use super::{cancel_meaning, downloaded, saving_line, steps};
+    use super::{cancel_warning, saving_line};
 
     #[test]
-    fn steps_follow_the_phase_and_skip_a_download_that_is_not_there() {
-        assert_eq!(
-            steps(JobKind::Download, true, Phase::Downloading),
-            Some((vec!["Download", "Prepare", "Check", "Install"], 0))
-        );
-        // Before the download nothing has been done yet.
-        assert_eq!(steps(JobKind::Download, true, Phase::Planning).map(|(_, at)| at), Some(0));
-        assert_eq!(
-            steps(JobKind::SwitchVersion, false, Phase::Installing),
-            Some((vec!["Prepare", "Check", "Install"], 2))
-        );
-        assert_eq!(steps(JobKind::Scan, false, Phase::Scanning), None);
+    fn cancelling_is_explained_only_where_something_is_at_stake() {
+        assert_eq!(cancel_warning(JobKind::Download, Phase::Downloading), None);
+        assert!(cancel_warning(JobKind::Download, Phase::Installing).is_some_and(|text| text.contains("back")));
+        let cleaning = cancel_warning(JobKind::CleanUp, Phase::CleaningUp);
+        assert!(cleaning.is_some_and(|text| text.contains("stays removed")), "nothing comes back");
     }
 
     #[test]
-    fn nothing_is_downloaded_before_the_download() {
-        let at = |phase, done| {
-            let progress = Progress { done_bytes: done, total_bytes: Some(100), ..Progress::new(phase) };
-            downloaded(&progress)
-        };
-        assert_eq!(at(Phase::Planning, 100), 0.0);
-        assert_eq!(at(Phase::Downloading, 25), 0.25);
-        assert_eq!(at(Phase::Verifying, 10), 1.0);
-    }
-
-    #[test]
-    fn cancelling_is_explained_for_the_moment() {
-        assert!(cancel_meaning(JobKind::Download, Phase::Downloading).contains("not been touched"));
-        assert!(cancel_meaning(JobKind::Download, Phase::Installing).contains("back"));
-        assert!(cancel_meaning(JobKind::CleanUp, Phase::CleaningUp).contains("stays removed"), "nothing comes back");
-    }
-
-    #[test]
-    fn the_saving_is_never_overstated() {
-        let mut summary = InstallSummary { downloaded_bytes: 1, full_size: 1_000_000, ..InstallSummary::default() };
-        assert!(saving_line(&summary).contains("99% less"));
+    fn a_saving_is_said_only_for_what_was_downloaded() {
+        let mut summary = InstallSummary { downloaded_bytes: 1, full_size: 2048, ..InstallSummary::default() };
+        assert_eq!(saving_line(&summary).as_deref(), Some("1 B downloaded instead of 2.0 KB"));
         summary.downloaded_bytes = 0;
-        assert_eq!(saving_line(&summary), "Nothing had to be downloaded.");
+        assert_eq!(saving_line(&summary), None);
     }
 }

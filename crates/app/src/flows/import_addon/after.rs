@@ -4,15 +4,17 @@ use gpui_kit::*;
 use udm_api::{Backend, CollectionId, JobOutcome, PackageId, ProfileId};
 
 use super::{ImportAddonDialog, Stage};
+use crate::flows::choose::{Choice, ChoiceList, Chosen};
 use crate::store::run_in;
 
 pub(super) enum After {
     NotAsked,
     Loading,
-    /// The folder's profiles; choosing the one past the last makes a new one.
+    /// The folder's profiles in the order of the list; choosing the one past the
+    /// last makes a new one.
     Choosing {
-        profiles: Vec<(ProfileId, SharedString)>,
-        chosen: usize,
+        list: Entity<ChoiceList>,
+        profiles: Vec<ProfileId>,
     },
     Saving,
     /// The name of the profile that has it now.
@@ -76,13 +78,24 @@ impl ImportAddonDialog {
             window,
             cx,
             move |backend| backend.profiles(item),
-            move |dialog, profiles, _, cx| {
+            move |dialog, profiles, window, cx| {
                 match profiles {
                     Ok(profiles) => {
+                        // The profile that was open when this started comes first.
                         let wanted = into.or_else(|| profiles.iter().find(|p| p.is_active).map(|p| p.id));
-                        let chosen = profiles.iter().position(|p| Some(p.id) == wanted).unwrap_or(0);
-                        let profiles = profiles.into_iter().map(|p| (p.id, p.name.into())).collect();
-                        dialog.after = After::Choosing { profiles, chosen };
+                        let mut profiles = profiles;
+                        profiles.sort_by_key(|profile| Some(profile.id) != wanted);
+                        let new = format!("A new profile called {}", dialog.name.read(cx).value().trim());
+                        let names = profiles.iter().map(|profile| profile.name.clone()).chain([new]);
+                        let choices = names.map(Choice::new).collect();
+                        let list = cx.new(|cx| ChoiceList::new("Profiles", choices, window, cx));
+                        dialog._chosen =
+                            Some(cx.subscribe_in(&list, window, |dialog, _, chosen: &Chosen, window, cx| {
+                                dialog.add_to_profile(chosen.0, window, cx)
+                            }));
+                        let profiles = profiles.into_iter().map(|profile| profile.id).collect();
+                        dialog.after = After::Choosing { list, profiles };
+                        dialog.rest(window, cx);
                     }
                     Err(failure) => {
                         dialog.after = After::NotAsked;
@@ -95,24 +108,27 @@ impl ImportAddonDialog {
         cx.notify();
     }
 
-    pub(super) fn add_to_profile(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let After::Choosing { profiles, chosen } = &self.after else { return };
-        let (profile, chosen) = (profiles.get(*chosen).map(|(id, _)| *id), *chosen);
+    /// Past the last profile is a new one.
+    pub(super) fn add_to_profile(&mut self, chosen: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let After::Choosing { list, profiles } = &self.after else { return };
+        let (list, profiles) = (list.clone(), profiles.clone());
+        let profile = profiles.get(chosen).copied();
         let (Some(item), Some(package)) = (self.item, self.stored(cx)) else { return };
         let name = self.name.read(cx).value().trim().to_string();
-        let profiles = profiles.clone();
         self.after = After::Saving;
         self.failure = None;
+        self.primary.focus(window, cx);
         self._task = Some(run_in(
             window,
             cx,
             move |backend| put(backend, item, package, profile, &name),
-            move |dialog, result, _, cx| {
+            move |dialog, result, window, cx| {
                 match result {
                     Ok(name) => dialog.after = After::Added(name.into()),
                     Err(failure) => {
-                        dialog.after = After::Choosing { profiles, chosen };
+                        dialog.after = After::Choosing { list, profiles };
                         dialog.failure = Some(failure);
+                        dialog.rest(window, cx);
                     }
                 }
                 cx.notify();

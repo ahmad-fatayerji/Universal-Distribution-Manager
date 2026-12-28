@@ -23,6 +23,9 @@ pub use calls::{perform, perform_then, run, run_in};
 pub use loaded::Loaded;
 pub use watch::JobWatch;
 
+/// How many opened folders are remembered.
+pub const RECENT_LIMIT: usize = 200;
+
 /// Data that arrives later.
 #[derive(Debug, Clone, Default)]
 pub enum Loadable<T> {
@@ -129,6 +132,8 @@ pub struct AppStore {
     jobs_during_load: Vec<JobInfo>,
     settings: Loadable<Settings>,
     saving_settings: bool,
+    /// Folders that were opened, the latest first. Home lists them in this order.
+    recent: Vec<CollectionId>,
     /// Changed again while the previous change was being saved.
     unsaved_settings: bool,
     /// Jobs whose result an open dialog shows itself; see [`JobWatch`].
@@ -168,6 +173,7 @@ impl AppStore {
             jobs_during_load: Vec::new(),
             settings: settings.map_or(Loadable::Loading, Loadable::Ready),
             saving_settings: false,
+            recent: Vec::new(),
             unsaved_settings: false,
             watched: Rc::default(),
             loading: [false; 5],
@@ -190,6 +196,31 @@ impl AppStore {
         for part in [Part::Library, Part::Shared, Part::Interrupted, Part::Jobs, Part::Settings] {
             self.refresh(part, cx);
         }
+    }
+
+    pub fn recent(&self) -> &[CollectionId] {
+        &self.recent
+    }
+
+    pub fn mark_opened(&mut self, id: CollectionId, cx: &mut Context<Self>) {
+        if self.recent.first() == Some(&id) {
+            return;
+        }
+        self.recent.retain(|known| *known != id);
+        self.recent.insert(0, id);
+        self.recent.truncate(RECENT_LIMIT);
+        cx.emit(StoreEvent::Library);
+    }
+
+    /// The order from the last time; what was opened since stays in front.
+    pub fn restore_recent(&mut self, saved: Vec<CollectionId>, cx: &mut Context<Self>) {
+        for id in saved {
+            if !self.recent.contains(&id) {
+                self.recent.push(id);
+            }
+        }
+        self.recent.truncate(RECENT_LIMIT);
+        cx.emit(StoreEvent::Library);
     }
 
     pub fn library(&self) -> &Loadable<Arc<Vec<LibraryItem>>> {
@@ -223,13 +254,6 @@ impl AppStore {
         self.jobs.ready()?.iter().find(|job| job.id == id)
     }
 
-    /// What the sidebar counts next to Transfers.
-    pub fn active_transfers(&self) -> usize {
-        self.jobs
-            .ready()
-            .map_or(0, |jobs| jobs.iter().filter(|job| job.kind.is_transfer() && job.state.is_active()).count())
-    }
-
     /// Whether a dialog shows this job's result, so that nobody else needs to.
     pub fn is_watched(&self, id: JobId) -> bool {
         self.watched.borrow().contains(&id)
@@ -237,12 +261,6 @@ impl AppStore {
 
     pub fn settings(&self) -> &Loadable<Settings> {
         &self.settings
-    }
-
-    /// Whether a change made with [`Self::change_settings`] is still on its way
-    /// to disk.
-    pub fn saving_settings(&self) -> bool {
-        self.saving_settings
     }
 
     /// Changes settings at once on screen and saves them in the background.

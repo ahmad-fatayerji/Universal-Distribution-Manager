@@ -1,12 +1,12 @@
 //! Days and times of day in lists are those of this PC. The dates of versions
 //! are plain calendar dates that somebody stated, and are not touched.
 
-use udm_api::{CalendarDate, UnixTime};
+use udm_api::{CalendarDate, DateLabel, UnixTime};
 pub use udm_platform::local_offset_seconds;
 
 /// The day at `at` where the clock is `offset` seconds ahead of UTC at that
 /// moment. Screens pass [`local_offset_seconds`]; tests pass their own.
-pub fn day_at(at: UnixTime, offset: impl Fn(UnixTime) -> i32) -> CalendarDate {
+fn day_at(at: UnixTime, offset: impl Fn(UnixTime) -> i32) -> CalendarDate {
     let local = at.saturating_add(offset(at).into());
     CalendarDate::from_unix(local).unwrap_or_else(|| CalendarDate::new(1970, 1, 1).expect("a valid date"))
 }
@@ -20,6 +20,12 @@ pub fn local_day(at: UnixTime) -> CalendarDate {
 pub fn time_at(at: UnixTime, offset: impl Fn(UnixTime) -> i32) -> String {
     let seconds = at.saturating_add(offset(at).into()).rem_euclid(86_400);
     format!("{:02}:{:02}", seconds / 3600, seconds / 60 % 60)
+}
+
+/// "Released December 28, 2026": a version's date and what it is, as every list
+/// and dialog says it. Never the date alone.
+pub fn date_words(date: &DateLabel) -> String {
+    date.to_string().replacen(':', "", 1)
 }
 
 /// "Today", "Yesterday" or the date.

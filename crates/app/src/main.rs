@@ -9,10 +9,13 @@ mod demo;
 mod dialogs;
 mod flows;
 mod instance;
+mod motion;
 mod nav;
 mod pages;
+mod panels;
 mod shell;
 mod store;
+mod system;
 mod theme;
 mod ui;
 

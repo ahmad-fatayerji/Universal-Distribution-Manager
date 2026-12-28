@@ -1,6 +1,5 @@
 //! Edit what is said about a version: name, number, release date and notes.
-//! What was detected is shown with how sure it is, and disagreements are a
-//! choice. No file is changed.
+//! Disagreements are a choice; how sure each value is, is behind *Details*. No file is changed.
 
 use std::sync::Arc;
 
@@ -9,7 +8,7 @@ use gpui_kit::component::calendar::Date;
 use gpui_kit::component::date_picker::{DatePicker, DatePickerEvent, DatePickerState};
 use gpui_kit::component::input::{InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::radio::{Radio, RadioGroup};
-use gpui_kit::component::{Disableable as _, ThemeStyled as _, WindowExt as _};
+use gpui_kit::component::{ThemeStyled as _, WindowExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use udm_api::{
@@ -18,9 +17,12 @@ use udm_api::{
 use udm_core::version::{Field, Resolved, VersionFact};
 
 use super::{DialogView, close_button};
+use crate::flows::parts::muted;
 use crate::store;
 use crate::theme::{TextRole as _, dp, tokens};
-use crate::ui::{ErrorNotice, FormField, SkeletonRows, VersionTitle, dialog_body, dialog_footer, text_input, toast};
+use crate::ui::{
+    ButtonExt as _, Disclosure, ErrorNotice, FormField, SkeletonRows, dialog_body, dialog_footer, text_input,
+};
 
 pub struct VersionInfoDialog {
     item: CollectionId,
@@ -38,6 +40,7 @@ pub struct VersionInfoDialog {
     saving: Option<Task<()>>,
     /// Holds the focus until the first field is there.
     body: FocusHandle,
+    details: bool,
     _subscriptions: [Subscription; 4],
 }
 
@@ -70,17 +73,10 @@ fn claim_words(option: &ClaimOption) -> String {
 }
 
 /// How the value that is shown came about.
-fn known<T>(claim: Option<&Resolved<T>>, otherwise: &str) -> String {
-    claim.map_or_else(
-        || otherwise.to_string(),
-        |claim| {
-            format!(
-                "{}, {}.",
-                confidence_label(Some(claim.confidence)),
-                crate::pages::item::source_words(&claim.source)
-            )
-        },
-    )
+fn known<T>(what: &str, claim: Option<&Resolved<T>>) -> Option<String> {
+    let claim = claim?;
+    let sure = confidence_label(Some(claim.confidence));
+    Some(format!("{what}: {}, {}", sure.to_lowercase(), crate::pages::item::source_words(&claim.source)))
 }
 
 impl VersionInfoDialog {
@@ -113,6 +109,7 @@ impl VersionInfoDialog {
             _loading: Self::load(item, build, window, cx),
             saving: None,
             body: cx.focus_handle(),
+            details: false,
             _subscriptions,
         }
     }
@@ -224,7 +221,7 @@ impl VersionInfoDialog {
             |dialog, result, window, cx| match result {
                 Ok(()) => {
                     window.close_dialog(cx);
-                    toast(window, cx, "Version information saved");
+                    crate::nav::report("Version information saved", window, cx);
                 }
                 Err(failure) => {
                     dialog.saving = None;
@@ -243,9 +240,9 @@ impl VersionInfoDialog {
         div()
             .rounded(dp(6.0))
             .border_1()
-            .border_color(t.control_border)
+            .border_color(t.border_strong)
             .bg(t.surface)
-            .when(has_focus, |field| field.border_color(t.link).focus_ring_style(window, cx))
+            .when(has_focus, |field| field.border_color(t.accent).focus_ring_style(window, cx))
             .child(
                 DatePicker::new(&self.released)
                     .appearance(false)
@@ -254,13 +251,33 @@ impl VersionInfoDialog {
             )
     }
 
+    fn details(&self, version: &VersionInfo, cx: &mut Context<Self>) -> Option<Div> {
+        let lines: Vec<String> = [
+            known("Name", version.custom_name.as_ref()),
+            known("Version number", version.number.as_ref()),
+            known("Release date", version.dates.released.as_ref()),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        (!lines.is_empty()).then(|| {
+            let toggle = Disclosure::new("information-details", "Details", self.details).on_toggle(cx.listener(
+                |dialog, _, _, cx| {
+                    dialog.details = !dialog.details;
+                    cx.notify();
+                },
+            ));
+            let open = self.details.then(|| div().pl(dp(20.0)).children(lines.into_iter().map(|line| muted(line, cx))));
+            div().flex().flex_col().child(toggle).children(open)
+        })
+    }
+
     fn conflicts(&self, version: &VersionInfo, cx: &mut Context<Self>) -> Vec<AnyElement> {
         version
             .conflicts
             .iter()
             .enumerate()
             .map(|(at, conflict)| {
-                let t = tokens(cx);
                 let what = match conflict.field {
                     Field::Number => "version number",
                     Field::Name => "name",
@@ -281,11 +298,7 @@ impl VersionInfoDialog {
                     .flex()
                     .flex_col()
                     .gap(dp(4.0))
-                    .p(dp(12.0))
-                    .rounded(dp(10.0))
-                    .border_1()
-                    .border_color(t.warning)
-                    .child(div().text_item_name().child(format!("Which {what} is right?")))
+                    .child(div().text_section_title().child(format!("Which {what} is right?")))
                     .child(group)
                     .into_any_element()
             })
@@ -295,16 +308,16 @@ impl VersionInfoDialog {
 
 impl DialogView for VersionInfoDialog {
     fn title(&self, _cx: &App) -> SharedString {
-        "Version information".into()
+        "Edit version".into()
     }
 
     fn footer(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let ready = self.edit(cx).is_some() && self.saving.is_none();
         let save = Button::new("save-information")
             .primary()
-            .label("Save information")
+            .label("Save")
             .loading(self.saving.is_some())
-            .disabled(!ready)
+            .off(!ready, &tokens(cx))
             .on_click(cx.listener(|dialog, _, window, cx| dialog.save(window, cx)));
         dialog_footer(None, [close_button("Cancel"), save])
     }
@@ -315,10 +328,6 @@ impl DialogView for VersionInfoDialog {
 
     fn initial_focus(&self, _cx: &App) -> Option<FocusHandle> {
         Some(self.body.clone())
-    }
-
-    fn width(&self) -> f32 {
-        520.0
     }
 }
 
@@ -342,25 +351,12 @@ impl Render for VersionInfoDialog {
                 None => body.child(SkeletonRows::new(4)),
             };
         };
-        let name_help = known(version.custom_name.as_ref(), "Your own name for it, if you like.");
-        let number_help = known(version.number.as_ref(), "Not known. Only enter a number you have seen.");
-        let date_help = known(version.dates.released.as_ref(), "Not known. Only enter a date you are sure of.");
-        body.child(VersionTitle::new(version.label()).wrap())
-            .children(self.conflicts(&version, cx))
-            .child(FormField::new("Name").help(name_help).child(text_input(&self.name, "Name", cx)))
-            .child(FormField::new("Version number").help(number_help).child(text_input(
-                &self.number,
-                "Version number",
-                cx,
-            )))
-            .child(FormField::new("Release date").help(date_help).child(self.date_field(window, cx)))
+        body.children(self.conflicts(&version, cx))
+            .child(FormField::new("Name").child(text_input(&self.name, "Name", cx)))
+            .child(FormField::new("Version number").child(text_input(&self.number, "Version number", cx)))
+            .child(FormField::new("Release date").child(self.date_field(window, cx)))
             .child(FormField::new("Notes").child(Textarea::new(&self.notes).aria_label("Notes").bg(t.surface)))
-            .child(
-                div()
-                    .text_support()
-                    .text_color(t.secondary)
-                    .child("This only describes the version. No file is changed."),
-            )
+            .children(self.details(&version, cx))
             .children(self.failure.clone().map(|failure| ErrorNotice::new("information-error", failure)))
     }
 }

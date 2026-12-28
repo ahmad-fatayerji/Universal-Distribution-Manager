@@ -8,6 +8,7 @@ use udm_api::*;
 
 use super::DemoBackend;
 use super::tests::{demo, find, finished, preview, version_preview};
+use crate::cli::DemoState;
 
 fn import_preview(backend: &DemoBackend, item: CollectionId, from: PackageSource) -> ImportPreview {
     let job = backend.preview_import(item, from).unwrap();
@@ -246,7 +247,7 @@ fn paths_patches_and_new_folders_say_what_they_are() {
     assert!(inspect("D:/Games/New folder").unwrap().is_empty);
     assert!(!inspect("D:/Games/Racer").unwrap().is_empty);
     let publisher = |name: &str| backend.inspect_patch(&PathBuf::from(name)).unwrap().publisher;
-    assert_eq!(publisher("a.udmpatch").unwrap().name, "Ahmad");
+    assert_eq!(publisher("a.udmpatch").unwrap().name, "Robin");
     assert_eq!(publisher("stranger.udmpatch").unwrap().name, "");
     assert_eq!(publisher("unsigned.udmpatch"), None);
 
@@ -255,4 +256,39 @@ fn paths_patches_and_new_folders_say_what_they_are() {
     backend.link_shared_item(shared.collection, target).unwrap();
     let source = UpdateSource::Version { item: shared.collection, build: shared.versions[0].build };
     assert_eq!(preview(&backend, source).from, None);
+}
+
+#[test]
+fn a_patch_may_lead_to_a_version_that_is_here_or_be_identical() {
+    let backend = DemoBackend::manual(DemoState::Full);
+    let item = backend.library().expect("library")[0].id;
+    let versions = backend.versions(item).expect("versions");
+    let current = versions.iter().find(|v| v.is_current).expect("installed").build;
+    let kept = versions.iter().find(|v| !v.is_current && v.kept_bytes > 0).expect("kept").build;
+    let gone = versions.iter().find(|v| !v.is_current && v.kept_bytes == 0).expect("not kept").build;
+    let patch = |new, base| CreatePatch {
+        new,
+        base,
+        output: "D:/Out/a.udmpatch".into(),
+        preset: Preset::Balanced,
+        label: None,
+        notes: String::new(),
+    };
+    let known = |build| PatchTarget::KnownVersion { item, build };
+    let old = |build| PatchBase::KnownVersion { item, build };
+    let outcome = |request: CreatePatch| {
+        let job = backend.create_patch(request).expect("started");
+        backend.advance(20.0);
+        let jobs = backend.jobs().expect("jobs");
+        jobs.into_iter().find(|j| j.id == job).expect("listed").state
+    };
+    assert!(matches!(outcome(patch(known(current), old(kept))), JobState::Completed(JobOutcome::PatchCreated(_))));
+    assert!(matches!(outcome(patch(known(kept), old(kept))), JobState::Completed(JobOutcome::NothingToPatch)));
+    let folder = backend.library().expect("library")[0].path.clone();
+    let same = patch(PatchTarget::Folder(folder.clone()), PatchBase::OldFolder(folder));
+    assert!(matches!(outcome(same), JobState::Completed(JobOutcome::NothingToPatch)));
+    for request in [patch(known(gone), old(kept)), patch(known(current), old(gone))] {
+        let refused = backend.create_patch(request).expect_err("its files are not here");
+        assert_eq!(refused.kind(), ErrorKind::MissingData);
+    }
 }

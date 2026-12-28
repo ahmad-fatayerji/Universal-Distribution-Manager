@@ -1,18 +1,16 @@
 //! An update that was interrupted: finish it, or put everything back.
 
-use gpui_kit::assets::IconName as Icons;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{Disableable as _, Icon};
 use gpui_kit::*;
 use udm_api::{Failure, InterruptedUpdate, RecoveryAction, TransactionId};
 
-use super::parts::{say, view_folder};
+use super::parts::{muted, say, show_folder};
 use super::request::JobRequest;
 use super::run::{Expected, JobRun, RunEvent};
 use crate::dialogs::{DialogView, close_button};
 use crate::store::{StoreEvent, run_in};
-use crate::theme::{TextRole as _, dp, tokens};
-use crate::ui::{ErrorNotice, KeyValueList, SkeletonRows, answer_footer, card, dialog_body, hint, job_title};
+use crate::theme::{dp, tokens};
+use crate::ui::{ButtonExt as _, Disclosure, ErrorNotice, SkeletonRows, answer_footer, dialog_body, job_title};
 
 enum Stage {
     Deciding,
@@ -27,7 +25,10 @@ pub struct RecoveryDialog {
     /// The job asked for, while it is starting.
     request: Option<JobRequest>,
     _task: Option<Task<()>>,
-    later: FocusHandle,
+    /// Has the focus while there is something to decide, so that Enter does not
+    /// do it, and afterwards the button that closes.
+    resting: FocusHandle,
+    details: bool,
     _run_events: Option<Subscription>,
     _store: Subscription,
 }
@@ -53,10 +54,16 @@ impl RecoveryDialog {
             refused: None,
             request: None,
             _task: None,
-            later: cx.focus_handle(),
+            resting: cx.focus_handle(),
+            details: false,
             _run_events: None,
             _store,
         }
+    }
+
+    /// The update, while there is something to choose about it.
+    fn undecided(&self) -> Option<&InterruptedUpdate> {
+        self.update.as_ref().filter(|update| update.can_restore || update.can_continue)
     }
 
     fn resolve(&mut self, action: RecoveryAction, window: &mut Window, cx: &mut Context<Self>) {
@@ -67,6 +74,8 @@ impl RecoveryDialog {
         let ticket = request.ticket();
         self.request = Some(request);
         self.refused = None;
+        // The button that was pressed is off now and could not keep it.
+        self.resting.focus(window, cx);
         let id = self.transaction;
         self._task = Some(run_in(
             window,
@@ -80,7 +89,7 @@ impl RecoveryDialog {
                             request.settle();
                         }
                         let done = dialog.update.as_ref().map(|update| done_title(update, action).into());
-                        let expected = Expected { done, retry: true, plan: None };
+                        let expected = Expected { done, retry: true, on_page: false };
                         let run = cx.new(|cx| JobRun::new(job, expected, window, cx));
                         dialog._run_events = Some(cx.subscribe_in(
                             &run,
@@ -89,8 +98,6 @@ impl RecoveryDialog {
                                 RunEvent::State => cx.notify(),
                                 RunEvent::Retry => {
                                     if let Stage::Running(_, action) = dialog.stage {
-                                        // The button that was pressed goes away.
-                                        dialog.later.focus(window, cx);
                                         dialog.stage = Stage::Deciding;
                                         dialog.resolve(action, window, cx);
                                     }
@@ -98,7 +105,7 @@ impl RecoveryDialog {
                             },
                         ));
                         dialog.stage = Stage::Running(run, action);
-                        dialog.later.focus(window, cx);
+                        dialog.resting.focus(window, cx);
                     }
                     Err(failure) => dialog.refused = Some(failure),
                 }
@@ -117,58 +124,24 @@ fn done_title(update: &InterruptedUpdate, action: RecoveryAction) -> String {
     }
 }
 
-/// What each button does, in the order of the buttons. Text only: a frame would
-/// look as if it could be pressed.
-fn choices(update: &InterruptedUpdate, cx: &App) -> Div {
-    let t = tokens(cx);
-    let choice = |icon: Icons, title: &'static str, text: &'static str| {
-        div().flex().gap(dp(12.0)).child(Icon::new(icon).flex_none().size(dp(20.0)).text_color(t.secondary)).child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .child(div().text_body().font_weight(FontWeight::SEMIBOLD).child(title))
-                .child(hint(text, cx)),
-        )
-    };
-    let restore = update.can_restore.then(|| {
-        choice(
-            Icons::RotateCcw,
-            "Put everything back",
-            "The folder returns to exactly how it was before the update started.",
-        )
-    });
-    let finish = update.can_continue.then(|| {
-        choice(
-            Icons::Play,
-            "Finish the update",
-            "Carries on where it stopped. Data you already have is not fetched again.",
-        )
-    });
-    div().flex().flex_col().gap(dp(12.0)).children(restore).children(finish)
-}
-
 impl DialogView for RecoveryDialog {
     fn title(&self, cx: &App) -> SharedString {
         match &self.stage {
-            Stage::Deciding => match &self.update {
-                Some(update) => format!("An update of {} was interrupted", update.item_name).into(),
-                None => "Interrupted update".into(),
-            },
+            Stage::Deciding => "Update interrupted".into(),
             Stage::Running(run, _) => run.read(cx).job().map_or("Recovering".into(), |job| job_title(job).into()),
         }
     }
 
     fn footer(&mut self, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let t = tokens(cx);
         let buttons = match &self.stage {
             Stage::Deciding => {
-                let mut buttons = vec![
-                    close_button(if self.update.is_some() { "Decide later" } else { "Close" }).track_focus(&self.later),
-                ];
-                if let Some(update) = &self.update {
+                let mut buttons = Vec::new();
+                if let Some(update) = self.undecided() {
                     let button = |id: &'static str, label: &'static str, action| {
                         Button::new(id)
                             .label(label)
-                            .disabled(self.request.is_some())
+                            .off(self.request.is_some(), &t)
                             .on_click(cx.listener(move |dialog, _, window, cx| dialog.resolve(action, window, cx)))
                     };
                     if update.can_restore {
@@ -178,6 +151,8 @@ impl DialogView for RecoveryDialog {
                         buttons
                             .push(button("recovery-finish", "Finish the update", RecoveryAction::Continue).primary());
                     }
+                } else {
+                    buttons.push(close_button("Close").track_focus(&self.resting));
                 }
                 buttons
             }
@@ -186,9 +161,13 @@ impl DialogView for RecoveryDialog {
                 let active = run.is_active();
                 let mut buttons = run.controls();
                 if run.has_succeeded() {
-                    buttons.extend(run.job().and_then(|job| job.collection).map(view_folder));
+                    buttons.extend(run.job().and_then(|job| job.collection).map(|id| {
+                        Button::new("open-folder")
+                            .label("Open folder")
+                            .on_click(move |_, window, cx| show_folder(id, window, cx))
+                    }));
                 }
-                let close = close_button(run.leave_label()).track_focus(&self.later);
+                let close = close_button(run.leave_label()).track_focus(&self.resting);
                 buttons.push(if active { close } else { close.primary() });
                 buttons
             }
@@ -197,13 +176,10 @@ impl DialogView for RecoveryDialog {
         answer_footer(refused, None, buttons, cx)
     }
 
-    /// Neither choice is taken by pressing Enter without looking.
+    /// Neither choice is taken by pressing Enter without looking. Closing decides
+    /// nothing: the notice on Home stays.
     fn initial_focus(&self, _: &App) -> Option<FocusHandle> {
-        Some(self.later.clone())
-    }
-
-    fn width(&self) -> f32 {
-        560.0
+        Some(self.resting.clone())
     }
 }
 
@@ -220,24 +196,28 @@ impl Render for RecoveryDialog {
                 .child(say("recovery-gone", "This update is already sorted out. Nothing is left to do."));
         };
         let started = crate::ui::local_day(update.started).to_string();
-        dialog_body()
-            .child(say(
-                "recovery-calm",
-                "It stopped before it was finished, for example because the PC was turned off. Your files are safe: \
-                 the app kept everything it needs to go either way.",
-            ))
-            .child(choices(update, cx))
-            .child(
-                card(cx).p(dp(12.0)).child(
-                    KeyValueList::new().row("Folder", update.path.display().to_string()).row("Started", started),
-                ),
-            )
-            .child(hint(
-                match (update.can_continue, update.can_restore) {
-                    (false, false) => "Neither is possible right now. Keep the folder where it is and try again later.",
-                    _ => "You can also decide later. Until then this folder cannot be changed.",
-                },
-                cx,
-            ))
+        let what = match (update.can_continue, update.can_restore) {
+            (false, false) => format!(
+                "Neither way is possible right now. Keep the folder of {} where it is and try again later.",
+                update.item_name
+            ),
+            _ => format!("Updating {} stopped halfway. Your files are safe.", update.item_name),
+        };
+        let path = update.path.display().to_string();
+        let details =
+            Disclosure::new("recovery-details", "Details", self.details).on_toggle(cx.listener(|dialog, _, _, cx| {
+                dialog.details = !dialog.details;
+                cx.notify();
+            }));
+        let body = match self.undecided() {
+            Some(_) => dialog_body().track_focus(&self.resting),
+            None => dialog_body(),
+        };
+        body.child(say("recovery-calm", what)).child(
+            div().flex().flex_col().child(details).children(
+                self.details
+                    .then(|| div().pl(dp(20.0)).child(muted(path, cx)).child(muted(format!("Started {started}"), cx))),
+            ),
+        )
     }
 }

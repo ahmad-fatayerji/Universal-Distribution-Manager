@@ -2,37 +2,15 @@
 
 use udm_api::{
     ItemDetail, ItemStatus, JobInfo, JobKind, JobOutcome, JobState, PeerRef, Presence, Relationship, UnixTime, format,
-    peer_names,
 };
 use udm_core::version::MetadataSource;
 
-/// What the badge next to it does not say yet about the folder's state.
-pub fn status_sentence(status: &ItemStatus) -> String {
-    match status {
-        ItemStatus::Preparing => {
-            "Its files are being read for the first time. Versions and sharing come afterwards.".into()
-        }
-        ItemStatus::Ready => "Nobody offers a different version.".into(),
-        ItemStatus::OtherVersionAvailable { version, relationship, download_bytes } => {
-            let name = version.title.as_deref().unwrap_or("A version without a name");
-            let cost = match download_bytes {
-                Some(0) => ", nothing to download".into(),
-                Some(bytes) => format!(", {} to download", format::bytes(*bytes)),
-                None => String::new(),
-            };
-            let order = match relationship {
-                Relationship::Newer(_) | Relationship::Older(_) => "",
-                Relationship::Divergent | Relationship::Alternative => ". Neither one is newer.",
-                Relationship::Unknown | Relationship::Same => ". Which one is newer is not known.",
-            };
-            format!("{name}{cost}{order}")
-        }
-        ItemStatus::ChangedLocally => "Some files are not as they were recorded.".into(),
-        ItemStatus::NeedsRecovery => "Nothing is lost. Finish the update, or put the previous files back.".into(),
-        ItemStatus::Missing => {
-            "It was moved or renamed, or its drive is not connected. Nothing was deleted by this app.".into()
-        }
-        ItemStatus::Busy => "Other tasks for this folder wait until this one is done.".into(),
+/// What is not known, or not so, about the order of another version.
+pub fn order_words(relationship: &Relationship) -> Option<&'static str> {
+    match relationship {
+        Relationship::Newer(_) | Relationship::Older(_) => None,
+        Relationship::Divergent | Relationship::Alternative => Some("Neither one is newer"),
+        Relationship::Unknown | Relationship::Same => Some("Which one is newer is not known"),
     }
 }
 
@@ -86,26 +64,17 @@ impl Damage {
         })
     }
 
-    /// "3 files are not as recorded, for example data/a.pak and config.ini."
+    /// "3 files are changed or missing, for example data/a.pak and config.ini"
     pub fn sentence(&self) -> String {
         let count = format::plural(self.files, "file is", "files are");
         if self.files as usize <= self.examples.len() {
-            return format!("{count} not as recorded: {}.", self.examples.join(" and "));
+            return format!("{count} changed or missing: {}", self.examples.join(" and "));
         }
-        format!("{count} not as recorded, for example {}.", self.examples.join(" and "))
+        format!("{count} changed or missing, for example {}", self.examples.join(" and "))
     }
 }
 
-/// "Ahmad and Alex also have this version."
-pub fn who_else_has_it(peers: &[PeerRef]) -> String {
-    match peers.len() {
-        0 => "Nobody else is known to have this version.".into(),
-        1 => format!("{} also has this version.", peer_names(peers)),
-        _ => format!("{} also have this version.", peer_names(peers)),
-    }
-}
-
-/// "Ahmad (online), Alex (offline)"
+/// "Robin (online), Alex (offline)"
 pub fn peers_with_presence(peers: &[PeerRef]) -> String {
     if peers.is_empty() {
         return "Only this PC".into();
@@ -154,14 +123,9 @@ pub fn check_pattern(text: &str, patterns: &[String]) -> Result<String, &'static
 
 #[cfg(test)]
 mod tests {
-    use udm_api::{
-        BuildId, CalendarDate, CheckReport, DateKind, DateLabel, ItemStatus, JobId, JobInfo, JobKind, JobOutcome,
-        JobState, PeerRef, Presence, RelPath, Relationship, VersionLabel,
-    };
-    use udm_core::DeviceId;
-    use udm_core::version::RelationBasis;
+    use udm_api::{CheckReport, JobId, JobInfo, JobKind, JobOutcome, JobState, RelPath};
 
-    use super::{Damage, check_pattern, status_sentence, who_else_has_it};
+    use super::{Damage, check_pattern};
 
     fn job(kind: JobKind, finished: i64, outcome: JobOutcome) -> JobInfo {
         JobInfo {
@@ -193,10 +157,10 @@ mod tests {
     fn damage_is_what_the_latest_check_found() {
         let found = job(JobKind::Check, 1, checked(&["a.pak", "b.pak", "c.pak"]));
         let damage = Damage::of([&found].into_iter()).expect("damaged");
-        assert_eq!(damage.sentence(), "3 files are not as recorded, for example a.pak and b.pak.");
+        assert_eq!(damage.sentence(), "3 files are changed or missing, for example a.pak and b.pak");
         let one = job(JobKind::Check, 2, checked(&["a.pak"]));
         let sentence = Damage::of([&one, &found].into_iter()).map(|damage| damage.sentence());
-        assert_eq!(sentence.as_deref(), Some("1 file is not as recorded: a.pak."));
+        assert_eq!(sentence.as_deref(), Some("1 file is changed or missing: a.pak"));
         // Repaired, found healthy, or replaced by another version since.
         for later in [
             job(JobKind::Check, 3, checked(&[])),
@@ -208,35 +172,6 @@ mod tests {
         // Sending it to somebody changes nothing here.
         let sent = job(JobKind::Upload, 3, JobOutcome::Done);
         assert!(Damage::of([&found, &sent].into_iter()).is_some());
-    }
-
-    #[test]
-    fn an_order_that_is_not_known_is_never_implied() {
-        let date = CalendarDate::new(2026, 12, 28).expect("valid");
-        let offered = |relationship| ItemStatus::OtherVersionAvailable {
-            version: VersionLabel {
-                build: BuildId([1; 32]),
-                title: Some("V2".into()),
-                date: DateLabel { kind: DateKind::Shared, date, confidence: None },
-            },
-            relationship,
-            download_bytes: Some(0),
-        };
-        let unknown = status_sentence(&offered(Relationship::Unknown));
-        assert_eq!(unknown, "V2, nothing to download. Which one is newer is not known.");
-        for neither in [Relationship::Divergent, Relationship::Alternative] {
-            assert_eq!(status_sentence(&offered(neither)), "V2, nothing to download. Neither one is newer.");
-        }
-        let newer = status_sentence(&offered(Relationship::Newer(RelationBasis::Person)));
-        assert_eq!(newer, "V2, nothing to download");
-    }
-
-    #[test]
-    fn people_are_named_with_the_right_verb() {
-        let peer = |name: &str| PeerRef { id: DeviceId([1; 32]), name: name.into(), presence: Presence::Direct };
-        assert_eq!(who_else_has_it(&[peer("Ahmad")]), "Ahmad also has this version.");
-        assert_eq!(who_else_has_it(&[peer("Ahmad"), peer("Alex")]), "Ahmad and Alex also have this version.");
-        assert!(who_else_has_it(&[]).starts_with("Nobody"));
     }
 
     #[test]

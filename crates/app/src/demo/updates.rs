@@ -2,6 +2,8 @@
 //! decides which situation is shown: conflicts, too little space, missing data,
 //! going back, or nothing to do.
 
+use std::path::Path;
+
 use udm_api::*;
 
 use super::seed::{self, DISK_FREE, GB, Item, MB, NOW, Trouble, path};
@@ -24,12 +26,20 @@ pub fn patched_version() -> VersionInfo {
     seed::version(0, 1, Some("V1.4.2"), 48 * GB + 600 * MB)
 }
 
+/// A patch with "other" in its name starts from a version that nobody here has.
+pub fn for_nobody(patch: &Path) -> bool {
+    title_of(patch).to_lowercase().contains("other")
+}
+
 impl State {
     pub fn preview(&mut self, source: UpdateSource) -> Result<UpdatePreview> {
         // A patch also works on a folder that is not in the library.
         let item = self.target(&source);
         let blocked_by = item.and_then(|id| self.item_mut(id).ok()?.blocked_by.take());
         let item = item.map(|id| self.index(id)).transpose()?.map(|at| &self.items[at]);
+        if matches!(&source, UpdateSource::Patch { file, .. } if for_nobody(file)) {
+            return Err(Error::new(ErrorKind::IncompatibleBase, "the patch starts from another version"));
+        }
         let known = |build| item.and_then(|item| item.versions.iter().find(|v| v.build == build)).cloned();
         let target = match &source {
             UpdateSource::Version { build, .. } => Some(known(*build).ok_or_else(not_found)?),
@@ -210,12 +220,15 @@ impl Item {
         // An empty folder is not a version worth remembering.
         self.versions.retain(|v| !v.is_current || v.full_size > 0);
         for version in &mut self.versions {
-            // The order of the others is known only relative to the previous one.
-            version.relationship = match relationship {
-                _ if Some(version.build) != previous => Relationship::Unknown,
-                Relationship::Newer(basis) => Relationship::Older(basis),
-                Relationship::Older(basis) => Relationship::Newer(basis),
-                other => other,
+            // The order of the others was known relative to the previous one: what
+            // came before it comes before everything newer, and the other way round.
+            version.relationship = match (relationship, version.relationship) {
+                (Relationship::Newer(basis), _) if Some(version.build) == previous => Relationship::Older(basis),
+                (Relationship::Older(basis), _) if Some(version.build) == previous => Relationship::Newer(basis),
+                (other, _) if Some(version.build) == previous => other,
+                (Relationship::Newer(_), known @ Relationship::Older(_))
+                | (Relationship::Older(_), known @ Relationship::Newer(_)) => known,
+                _ => Relationship::Unknown,
             };
             if version.is_current {
                 version.is_current = false;

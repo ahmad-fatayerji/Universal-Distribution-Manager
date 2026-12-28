@@ -48,7 +48,7 @@ Veil's tokens, exactly. Neutral greys, one accent, and the accent is **the user'
 | `success` / `warning` | `#0f7b0f` / `#9d5d00` | `#6ccb5f` / `#fce100` | Dots and callouts only |
 | `scrim` | `#00000066` | `#00000099` | Behind dialogs |
 
-There are no other colours: no tinted initials, no teal and orange bars. The data bar uses `accent` for what must be fetched or written and `border_strong` for what is already here.
+There are no other colours: no tinted initials, no teal and orange bars. The data bar uses `accent` for what must be fetched or written and greys for the rest.
 
 ## Type
 
@@ -111,13 +111,13 @@ Small patches for big folders.
 
 Folders                                                        🔍
 ┌──────────────────────────────────────────────────────────────┐
-│ 🗀 Project Meridian                    ● New version · V1.4.1 │
+│ 🗀 Project Meridian                       ● V1.4.2 available │
 │ 🗀 Hollow Reach                             Changed · Build 2231 │
 │ 🗀 Brand Design Kit                              Winter refresh │
 └──────────────────────────────────────────────────────────────┘
 ```
 
-- A row opens its tab. At the right only the version's name, before it one word if something is not normal: *New version*, *Changed*, *Not found*, *Interrupted*, *38%*. The dot is for what waits for a decision. Path and size are in the tooltip.
+- A row opens its tab. At the right only the installed version's name, before it one word if something is not normal: *Changed*, *Not found*, *Interrupted*, *38%*. When another version is on offer, that one is named instead, "V1.4.2 available", never beside the installed one. The dot is for what waits for a decision. Path and size are in the tooltip.
 - The order is most recently opened first. The search field appears when the icon is clicked or `Ctrl+F` is pressed.
 - Without folders the list is absent, not empty. Something may be dropped anywhere: a patch, an add-on, a folder; two folders at once start a patch between them.
 - An interrupted update is the one notice Home can show, above the list.
@@ -128,28 +128,31 @@ Folders                                                        🔍
 
 ```text
 New patch
+From is the old version, To is the new one.
 
+From                              To
 ┌──────────────────────────┐      ┌──────────────────────────┐
-│ From                     │      │ To                       │
-│                          │  →   │                          │
-│   Drop a folder here     │  ⇄   │ Project Meridian         │
-│ [Choose folder] [⌄]      │      │ V1.4.2 · 49 GB         ✕ │
+│                          │      │ ▣                      ✕ │
+│    Drop a folder here    │  ⇄   │ V1.4.2                   │
+│ [Choose folder]          │      │ Project Meridian · 49 GB │
+│ [Choose version ⌄]       │      │                          │
 └──────────────────────────┘      └──────────────────────────┘
 
-[ Fast | Balanced | Smallest ]                    Save to  D:\Patches  Change
-
-▸ Name and notes                                  [ Create patch ]
+Save to D:\Patches  Change                        [ Create patch ]
+▸ Options
 ```
 
-- Each side takes a dropped or chosen folder, or, from the menu, any version of a library folder whose files are on this PC (folder first, then version, newest first). *From* also takes a version information file, for when the old files are elsewhere. The arrow button swaps the sides.
+- Each side takes a dropped or chosen folder, or, with *Choose version*, any version of a library folder whose files are on this PC, grouped by folder and searchable. *From* also takes a version information file, for when the old files are elsewhere. The arrow button swaps the sides.
+- **Two versions of one folder are two choices, not four:** once one side is a version of a library folder, the other is filled in with the obvious counterpart, the installed version or the one before it. It is a suggestion and can be changed. Nothing is suggested when it is not certain which one came before.
 - *From* is what people have, *To* is what they get. That sentence is the only help text, shown until both sides are set.
+- What is below the sides appears only when both are set. *Options* holds *Speed or size*, a name and notes; nobody has to open it.
 - Both sides the same: "These are identical. There is nothing to patch."
 - Progress replaces the bottom part in place. The result is one big line, "1.4 GB instead of 49 GB", with *Show in Explorer* and *New patch*.
 - It opens filled in from a folder's tab: *Create patch* takes the installed version as *To* and the one before it as *From*; two versions ticked in the list fill both.
 
 ## Apply a patch
 
-The mirror image: *Patch* → *Folder*. The folder is filled in when one in the library fits. What changes is one sentence ("V1.4.1 becomes V1.4.2"), the space needed is behind *Details*, conflicts are the one notice. Then *Apply*, progress in place, and "Done. Project Meridian is now V1.4.2."
+The mirror image: *Patch* → *Folder*. The folder is filled in when one in the library fits. What changes is one sentence ("V1.4.1 becomes V1.4.2"), the space needed is behind *Details*, conflicts are the one notice. Then *Apply*, progress in place, and "Project Meridian is now V1.4.2".
 
 ## A folder's tab
 
@@ -159,34 +162,40 @@ The mirror image: *Patch* → *Folder*. The folder is filled in when one in the 
 Project Meridian                       [Create patch] [Share]  …
 V1.4.1 · 48 GB · D:\Games\Project Meridian
 
+ⓘ V1.4.2 is available                                 [ Get it ]     ← the one notice
+  1.9 GB to download from Robin
+
 [ Versions | Add-ons | Files ]
 
-● V1.4.2 from Ahmad                         1.9 GB    [ Get it ]     ← the one notice
-
-○ December Update        December 20, 2026                 3.4 GB
-● V1.4.1                 November 30, 2026              Installed
-○ V1.4.0                 October 14, 2026                 On this PC
-○ V1.3.9                 September 2, 2026                On this PC
+○ V1.4.2                 Released December 28, 2026          1.9 GB
+● V1.4.1                 Released November 30, 2026       Installed
+○ V1.4.0                 Released October 14, 2026       On this PC
+○ Unknown version        Shared December 28, 2026            5.0 GB
 ```
 
-- **Versions** is a plain list on one surface: dot, name, date, and at the right what it takes: *Installed*, *On this PC*, a size to download, or *Not available*. The date is a release date unless it says otherwise ("Shared December 28"). An unknown version is "Unknown version" in muted text.
-- Hovering or focusing a row shows its one action at the right in place of the value: *Go back*, *Switch* or *Get it*. *Go back* only for versions that are known to be older. A click opens the row's details below it: notes, all dates with what they are, who has it, space for keeping it, *Edit*, *Remove from this PC*, *Order…*, and the id under *Advanced*.
-- Hovering also turns the dot into a checkbox. With two ticked, a bar rises at the bottom: "V1.4.0 → V1.4.1 ⇄ [Create patch]".
-- When others have something different, the notice offers it, and *Share* sits next to it with equal weight; nobody's version is called newer without evidence.
-- **Add-ons:** *Original files* and the profiles as a segmented control or, from five on, a menu; below it the add-ons of the chosen one with a switch each. One *Apply* button appears when something was switched. An add-on that does not fit is dimmed with the reason as its muted line.
+- **Versions** is a plain list on one surface: dot, name, date, and at the right what it takes: *Installed*, *On this PC*, a size to download, or *Not available*. A date always comes with its word ("Released", "Shared"), and one that people disagree about is a dot with "Release date disputed" instead. An unknown version is "Unknown version" in muted text.
+- Hovering or focusing a row shows its one action at the right in place of the value: *Go back*, *Switch* or *Get it*. *Go back* only for versions that are known to be older. A click opens the row's details below it: notes, all dates with what they are, who has it, space for keeping it, *Edit…*, *Newer or older…*, *Remove from this PC…*, and the rest, down to the id, under *Advanced*.
+- Hovering also turns the dot into a checkbox. With two ticked, a bar rises at the bottom: "V1.4.0 → V1.4.1 ⇄ [Create patch]". It goes from the older to the newer one where that is known, and otherwise up the list, whichever was ticked first.
+- When others have something different, the notice offers it; nobody's version is called newer without evidence.
+- ***Share* is a button only while sharing is on.** Until then it is an entry of the "…" menu, and the page has nothing to do with other people.
+- **Add-ons:** one dropdown names the profile, *Original files* among them, with "In use" or *Use this…* beside it; below it the add-ons with a switch each. Without profiles there is no dropdown. One *Apply changes…* button rises at the bottom when something was switched. An add-on that does not fit is dimmed with the reason as its muted line.
 - **Files:** what is left out, as an editable list. The count of files is one muted line.
 
 ## Switching versions
 
-One dialog for getting, going back, changing add-ons and restoring. From top to bottom: the title says it all ("Go back to V1.4.0"), a muted line with both names ("Project Meridian is V1.4.1 now"), the data bar with "1.9 GB to download, 46 GB already here", the tick *Keep V1.4.1 so I can come back (2.0 GB)*, **Details** (closed), and the buttons. A notice only if something is in the way: changed files, no space, a program that is open, an add-on that will be switched off. Afterwards the dialog turns into its progress and then into one sentence.
+One dialog for getting, going back, changing add-ons and restoring. From top to bottom: the title says it all ("Go back to V1.4.0"), a muted line with both names ("Project Meridian is V1.4.1 now"), the data bar with "47 GB Already on this PC, 1.9 GB To download", the tick *Keep V1.4.1 so I can come back (2.0 GB)*, **Details** (closed), and the buttons. A notice only if something is in the way: changed files, no space, a program that is open, an add-on that will be switched off. Afterwards the dialog turns into its progress and then into one sentence.
 
 ## People
 
-The side panel. Sharing is off by default: one sentence and *Turn on sharing*. When on: friends as in Veil (avatar with an initial, name, one muted line), *Invite* and *Enter invitation*; groups below as collapsed names; folders on offer that are not on this PC. In a folder's tab the top of the panel is about that folder: who has access, and *Share*. *Share* itself is a dialog with three things: with whom, the version's name and date (filled in), and the button. Permissions, channels and predecessors are in its *Details*.
+The side panel. Sharing is off by default: one sentence and *Turn on sharing*. When on: friends as in Veil (avatar with an initial, name, one muted line), *Invite* and *Enter invitation…*; groups below as collapsed names; folders on offer that are not on this PC. In a folder's tab the top of the panel is about that folder: who has access, and *Share*. *Share* itself is a dialog with three things: with whom, the version's name and date (filled in), and the button. Permission to download, version number, channel, notes and predecessor are in its *Details*.
+
+## Activity
+
+The other side panel. What runs is a title, a thin bar and one line ("35% · 68 MB/s · less than a minute left"); what is over is a title and one line, by day. A dot marks what failed or waits for a decision, with what to do about it. No totals and no statistics.
 
 ## Settings
 
-Veil's dialog: 760 × 600, sections at the left (General, Storage, Sharing, Advanced, About & updates), at the right rows on one surface per group: label, at most one muted line, control. Saved as they change.
+Veil's dialog: 760 × 600, sections at the left (General, Storage, Sharing, Advanced, About & updates), at the right rows on one surface per group: label, at most one muted line, control. Saved as they change. A dialog opened from here leads back here when it is closed.
 
 ## States
 
@@ -194,7 +203,7 @@ Loading keeps the layout and shows nothing for 200 ms, then quiet placeholder ro
 
 ## Words
 
-Folder, version, patch, add-on, friend. *Create patch*, *Apply*, *Go back*, *Get it*, *Free up space*, *Check files*. Never: manifest, hash, chunk, delta, build id, peer, sync, retention, payload. Sentence case, no exclamation marks, no full stop after labels. Buttons are verbs. Sizes and dates come from `udm_api::format`, `VersionLabel` and `DateLabel`. "Newer" and "older" only when `VersionStatus` says so. A date that is not a release date, or only an estimate, says so.
+Folder, version, patch, add-on, friend. *Create patch*, *Apply*, *Go back*, *Get it*, *Free up space*, *Check files*. A version is *kept*, not recorded; people *get* it, they do not receive it. Never: manifest, hash, chunk, delta, build id, peer, sync, retention, payload. Sentence case, no exclamation marks, no full stop after labels. Buttons are verbs. Sizes and dates come from `udm_api::format`, `VersionLabel` and `DateLabel`. "Newer" and "older" only when `VersionStatus` says so. A date that is not a release date, or only an estimate, says so.
 
 ## Keyboard and accessibility
 

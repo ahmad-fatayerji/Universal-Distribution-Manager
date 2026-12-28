@@ -1,11 +1,12 @@
-//! The add-ons of the chosen profile, in their order, and the stored ones it
-//! does not use.
+//! The add-ons with their switches: those of the chosen profile in their order,
+//! then the stored ones it does not list.
 
 use gpui_kit::assets::IconName as Icons;
+use gpui_kit::component::Disableable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu};
 use gpui_kit::component::switch::Switch;
-use gpui_kit::component::{Disableable as _, Icon};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use udm_api::{PackageFit, PackageId, PackageInfo, ProfileId, ProfileInfo};
@@ -15,7 +16,7 @@ use super::model::{self, Entries};
 use super::reveal::Reveal;
 use crate::store::perform;
 use crate::theme::{TextRole as _, dp, tokens};
-use crate::ui::{ConfirmSpec, confirm, menu_item};
+use crate::ui::{ConfirmSpec, Tone, confirm, dot, icon, menu_item};
 
 /// An add-on on its way to another place in the list.
 #[derive(Clone)]
@@ -34,43 +35,58 @@ impl Render for DragPreview {
         div()
             .px(dp(12.0))
             .py(dp(8.0))
-            .rounded(dp(8.0))
-            .bg(t.raised)
+            .rounded(px(8.0))
+            .bg(t.surface_raised)
             .border_1()
-            .border_color(t.link)
-            .text_color(t.foreground)
+            .border_color(t.accent)
+            .text_color(t.fg)
             .text_item_name()
             .child(self.0.clone())
     }
 }
 
-/// "212 files replaced · 70 added · 6.0 GB", which may wrap between the facts only.
-fn facts(parts: Vec<String>) -> Div {
-    let last = parts.len().saturating_sub(1);
-    let parts = parts.into_iter().enumerate();
-    div().flex().flex_wrap().gap_x(dp(4.0)).children(
-        parts.map(|(at, part)| div().whitespace_nowrap().child(if at < last { format!("{part} ·") } else { part })),
-    )
+/// What the muted line below a name says.
+struct Note {
+    text: String,
+    /// Somebody should decide what happens with it: a dot stands in front.
+    decide: bool,
+    /// Shown under the pointer: which files are meant.
+    files: Option<SharedString>,
 }
 
-/// The name, what it changes, and whatever else should be known about it.
-fn description(package: &PackageInfo, notes: Vec<(String, Hsla)>, cx: &App) -> Div {
+/// The name and one muted line: why it cannot be used or what else should be
+/// known, and otherwise what it changes.
+fn description(package: &PackageInfo, note: Option<Note>, cx: &App) -> Stateful<Div> {
     let t = tokens(cx);
     let name = match &package.version {
         Some(version) => format!("{} {version}", package.name),
         None => package.name.clone(),
     };
+    let note = note.unwrap_or_else(|| Note { text: model::changes(package).join(" · "), decide: false, files: None });
     div()
+        .id("about")
         .flex_1()
         .min_w_0()
         .child(div().text_item_name().line_clamp(2).child(name))
-        .child(facts(model::changes(package)).text_support().text_color(t.secondary))
-        .children(notes.into_iter().map(|(note, ink)| div().text_support().text_color(ink).child(note)))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(dp(8.0))
+                .text_support()
+                .text_color(t.fg_muted)
+                .children(note.decide.then(|| dot(Tone::Warning.color(&t))))
+                .child(div().min_w_0().line_clamp(2).child(note.text)),
+        )
+        .when_some(note.files, |text, files| {
+            text.tooltip(move |window, cx| Tooltip::new(files.clone()).build(window, cx))
+        })
 }
 
+/// The handle to the left of a row, in the room its padding leaves.
+const GRIP: f32 = 18.0;
+
 impl ProfilesTab {
-    /// Moves an add-on, and keeps the focus on its row: the arrow that was
-    /// pressed may not be possible any more.
     fn move_addon(
         &mut self,
         profile: ProfileId,
@@ -80,58 +96,57 @@ impl ProfilesTab {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some([up, down]) = self.arrows.get(&package) {
-            if to == 0 && up.is_focused(window) {
-                down.focus(window, cx);
-            } else if to + 1 == list.len() && down.is_focused(window) {
-                up.focus(window, cx);
-            }
-        }
         self.reveal = Some(Reveal::Addon(package));
         self.set_entries(profile, model::placed(list.clone(), package, to), window, cx);
     }
 
-    pub(super) fn entry_row(
+    /// One add-on: its switch in `chosen`, what it is, and its menu. Those that the
+    /// profile does not list are simply off; switching one on adds it. Without a
+    /// profile there is nothing to switch.
+    pub(super) fn addon_row(
         &mut self,
-        profile: &ProfileInfo,
-        list: &Entries,
-        at: usize,
+        package: &PackageInfo,
+        chosen: Option<(&ProfileInfo, &Entries)>,
         packages: &[PackageInfo],
         cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        let &(id, enabled) = list.get(at)?;
-        let package = packages.iter().find(|p| p.id == id)?;
-        let t = tokens(cx);
+    ) -> AnyElement {
+        let id = package.id;
         let key = id.0.as_u128() as u64;
+        let t = tokens(cx);
         let name: SharedString = package.name.clone().into();
-        let profile_id = profile.id;
         let fits = package.fit == PackageFit::Fits;
-        let protected = matches!(package.fit, PackageFit::Protected { .. });
-
-        let by_update = !enabled && profile.packages.iter().any(|e| e.package == id && e.switched_off_by_update);
-        let mut notes = Vec::new();
-        match model::cannot_enable(&package.fit, by_update) {
-            Some(reason) => notes.push((reason, t.warning)),
+        let place = chosen.and_then(|(profile, list)| {
+            let at = list.iter().position(|(listed, _)| *listed == id)?;
+            Some((profile.id, list.clone(), at))
+        });
+        let enabled = place.as_ref().is_some_and(|(_, list, at)| list[*at].1);
+        let by_update = chosen
+            .filter(|_| !enabled)
+            .is_some_and(|(p, _)| p.packages.iter().any(|e| e.package == id && e.switched_off_by_update));
+        let note = match model::cannot_enable(&package.fit, by_update) {
+            Some(text) => Some(Note {
+                text: text.into(),
+                decide: by_update,
+                files: model::changed_files(&package.fit).map(Into::into),
+            }),
             None if by_update => {
-                notes.push(("Switched off by an update. It fits again: switch it on to use it.".to_string(), t.warning))
+                Some(Note { text: "Switched off by an update, fits again".into(), decide: true, files: None })
             }
-            None => {}
-        }
-        if enabled {
-            notes.extend(model::overlap_notes(profile, packages, id).into_iter().map(|note| (note, t.foreground)));
-        }
+            None => chosen
+                .filter(|_| enabled)
+                .and_then(|(profile, _)| model::overlap_note(profile, packages, id))
+                .map(|text| Note { text, decide: false, files: None }),
+        };
 
-        let lead = div().w(dp(36.0)).flex_none().flex().justify_center();
-        let lead = if protected {
-            lead.child(Icon::new(Icons::ShieldAlert).size(dp(20.0)).text_color(t.warning))
-        } else {
-            let list = list.clone();
+        let switch = chosen.map(|(profile, list)| {
+            let (profile, list, at) = (profile.id, list.clone(), place.as_ref().map(|(_, _, at)| *at));
             let set = move |tab: &mut Self, on: bool, window: &mut Window, cx: &mut Context<Self>| {
                 let mut list = list.clone();
-                if let Some(entry) = list.get_mut(at) {
-                    entry.1 = on;
+                match at.and_then(|at| list.get_mut(at)) {
+                    Some(entry) => entry.1 = on,
+                    None => list.push((id, on)),
                 }
-                tab.set_entries(profile_id, list, window, cx);
+                tab.set_entries(profile, list, window, cx);
             };
             let switch = Switch::new(("use", key))
                 .checked(enabled && fits)
@@ -142,97 +157,69 @@ impl ProfilesTab {
                     cx.listener(move |tab, on: &bool, window, cx| set(tab, *on, window, cx))
                 });
             // The switch is only 20 pixels high: a click right above or below it counts too.
-            let area = div().id(("use-area", key)).h(dp(36.0)).flex().items_center().when(fits, |area| {
+            let area = div().id(("use-area", key)).flex_none().h(dp(36.0)).flex().items_center();
+            let area = area.when(fits, |area| {
                 area.on_click(cx.listener(move |tab, _, window, cx| set(tab, !enabled, window, cx)))
             });
-            lead.child(area.child(switch))
-        };
+            area.child(switch)
+        });
 
-        let row = div().id(("addon", key)).role(Role::Group).aria_label(name.clone()).flex().items_center();
-        let without: Entries = list.iter().copied().filter(|(package, _)| *package != id).collect();
-        if protected {
-            let remove =
-                Button::new(("remove", key)).label("Remove").accessibility_label(format!("Remove: {name}")).on_click(
-                    cx.listener(move |tab, _, window, cx| tab.set_entries(profile_id, without.clone(), window, cx)),
-                );
-            let row = row.gap(dp(12.0)).pl(dp(28.0)).child(lead).child(description(package, notes, cx)).child(remove);
-            return Some(row.into_any_element());
-        }
+        let in_use = self.data(cx).is_some_and(|data| {
+            let used = |profile: &ProfileInfo| profile.packages.iter().any(|e| e.package == id && e.enabled);
+            data.profiles.iter().any(|profile| profile.is_active && used(profile))
+        });
+        let more = self.addon_menu(&name, id, place.clone(), in_use, cx);
+        let group = SharedString::from(format!("addon-{key}"));
+        let line = div()
+            .id(("addon", key))
+            .role(Role::Group)
+            .aria_label(name.clone())
+            .group(group.clone())
+            .relative()
+            .flex()
+            .items_center()
+            .gap(dp(12.0))
+            .min_h(dp(56.0))
+            .py(dp(6.0))
+            .pl(dp(GRIP))
+            .pr(dp(8.0))
+            .rounded(px(6.0))
+            .children(self.reveal_here(Reveal::Addon(id), cx))
+            .children(switch)
+            // What cannot be used stands back.
+            .child(description(package, note, cx).when(!fits, |text| text.opacity(0.6)))
+            .child(more);
+        let Some((profile, list, at)) = place else { return line.into_any_element() };
 
-        let arrows = self.arrows.entry(id).or_insert_with(|| [cx.focus_handle(), cx.focus_handle()]).clone();
-        let [up, down] = arrows;
-        let step = |id_part: &'static str, handle: &FocusHandle, to: Option<usize>, cx: &mut Context<Self>| {
-            let list = list.clone();
-            let to = to.filter(|to| *to < list.len());
-            let (icon, label, keys) = match id_part {
-                "up" => (Icons::ArrowUp, "Move up", "Alt+Up"),
-                _ => (Icons::ArrowDown, "Move down", "Alt+Down"),
-            };
-            Button::new((id_part, key))
-                .ghost()
-                .w(dp(32.0))
-                .track_focus(handle)
-                .icon(icon)
-                .accessibility_label(format!("{label}: {name}"))
-                .tooltip(format!("{label} ({keys})"))
-                .disabled(to.is_none())
-                .on_click(cx.listener(move |tab, _, window, cx| {
-                    if let Some(to) = to {
-                        tab.move_addon(profile_id, &list, id, to, window, cx);
-                    }
-                }))
-        };
-        let up = step("up", &up, at.checked_sub(1), cx);
-        let down = step("down", &down, Some(at + 1), cx);
-
-        let (tab, menu_name) = (cx.weak_entity(), name.clone());
-        let in_use = profile.is_active && enabled;
-        let more = Button::new(("addon-more", key))
-            .ghost()
-            .w(dp(32.0))
-            .icon(Icons::Ellipsis)
-            .accessibility_label(format!("More actions: {name}"))
-            .tooltip("More actions")
-            .dropdown_menu(move |menu, _, _| {
-                let (tab, list) = (tab.clone(), without.clone());
-                let menu = menu.item(menu_item("Remove from this profile").on_click(move |_, window, cx| {
-                    let _ = tab.update(cx, |tab, cx| tab.set_entries(profile_id, list.clone(), window, cx));
-                }));
-                stored_menu(menu, id, &menu_name, in_use)
-            });
-
-        let dragged = Dragged { profile: profile_id, package: id, name: name.clone() };
+        // Shown under the pointer only: the menu and Alt with the arrows move
+        // it too.
+        let dragged = Dragged { profile, package: id, name };
         let grip = div()
             .id("grip")
+            .absolute()
+            .left_0()
+            .top_0()
+            .bottom_0()
+            .w(dp(GRIP))
             .flex()
-            .flex_none()
             .items_center()
             .justify_center()
-            .w(dp(16.0))
-            .h(dp(32.0))
             .cursor_grab()
-            .child(Icon::new(Icons::GripVertical).size(dp(16.0)).text_color(t.secondary))
+            .opacity(0.)
+            .group_hover(group, |grip| grip.opacity(1.))
+            .child(icon(Icons::GripVertical, 14.0, t.fg_muted))
             .on_drag(dragged, |dragged, _, _, cx| {
                 let name = dragged.name.clone();
                 cx.new(|_| DragPreview(name))
             });
-
-        let (dropped, keyed) = (list.clone(), list.clone());
-        let row = row
-            .gap(dp(12.0))
-            .rounded(dp(6.0))
-            .relative()
-            .children(self.reveal_here(Reveal::Addon(id), cx))
-            .child(grip)
-            .child(lead)
-            .child(description(package, notes, cx))
-            .child(div().flex().flex_none().child(up).child(down).child(more))
+        let (dropped, keyed) = (list.clone(), list);
+        line.child(grip)
             .drag_over::<Dragged>(move |style, dragged, _, _| {
-                if dragged.profile == profile_id && dragged.package != id { style.bg(t.muted) } else { style }
+                if dragged.profile == profile && dragged.package != id { style.bg(t.surface_sunken) } else { style }
             })
             .on_drop(cx.listener(move |tab, dragged: &Dragged, window, cx| {
-                if dragged.profile == profile_id && dragged.package != id {
-                    tab.move_addon(profile_id, &dropped, dragged.package, at, window, cx);
+                if dragged.profile == profile && dragged.package != id {
+                    tab.move_addon(profile, &dropped, dragged.package, at, window, cx);
                 }
             }))
             .on_key_down(cx.listener(move |tab, event: &KeyDownEvent, window, cx| {
@@ -243,62 +230,47 @@ impl ProfilesTab {
                 };
                 if let Some(to) = to.filter(|_| event.keystroke.modifiers.alt) {
                     cx.stop_propagation();
-                    tab.move_addon(profile_id, &keyed, id, to, window, cx);
+                    tab.move_addon(profile, &keyed, id, to, window, cx);
                 }
-            }));
-        Some(row.into_any_element())
+            }))
+            .into_any_element()
     }
 
-    /// A stored add-on that the chosen profile does not use. `add_to` is that
-    /// profile, or nothing when the original files are chosen.
-    pub(super) fn stored_row(
+    /// Its place in the profile that lists it, then what concerns the add-on itself.
+    fn addon_menu(
         &self,
-        package: &PackageInfo,
-        add_to: Option<(&ProfileInfo, &Entries)>,
+        name: &SharedString,
+        id: PackageId,
+        place: Option<(ProfileId, Entries, usize)>,
+        in_use: bool,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let t = tokens(cx);
-        let id = package.id;
-        let key = id.0.as_u128() as u64;
-        let name = package.name.clone();
-        let notes = model::cannot_enable(&package.fit, false).map(|reason| (reason, t.warning)).into_iter().collect();
-        let usable = !matches!(package.fit, PackageFit::Protected { .. });
-        let add = add_to.filter(|_| usable).map(|(profile, list)| {
-            let (profile_id, list, fits) = (profile.id, list.clone(), package.fit == PackageFit::Fits);
-            Button::new(("add-to-profile", key))
-                .flex_none()
-                .label("Add to profile")
-                .accessibility_label(format!("Add to profile: {name}"))
-                .on_click(cx.listener(move |tab, _, window, cx| {
-                    let mut list = list.clone();
-                    list.push((id, fits));
-                    tab.set_entries(profile_id, list, window, cx);
-                }))
-        });
-        let in_use = self.data(cx).is_some_and(|data| {
-            let used = |profile: &ProfileInfo| profile.packages.iter().any(|e| e.package == id && e.enabled);
-            data.profiles.iter().any(|profile| profile.is_active && used(profile))
-        });
-        let menu_name = name.clone();
-        let more = Button::new(("stored-more", key))
+    ) -> impl IntoElement + use<> {
+        let (tab, menu_name) = (cx.weak_entity(), name.clone());
+        Button::new(("addon-more", id.0.as_u128() as u64))
             .ghost()
             .flex_none()
-            .w(dp(32.0))
+            .h(dp(28.0))
+            .w(dp(28.0))
+            .px(dp(0.0))
             .icon(Icons::Ellipsis)
             .accessibility_label(format!("More actions: {name}"))
             .tooltip("More actions")
-            .dropdown_menu(move |menu, _, _| stored_menu(menu, id, &menu_name, in_use));
-        div()
-            .id(("stored", key))
-            .role(Role::Group)
-            .aria_label(name)
-            .flex()
-            .items_center()
-            .gap(dp(12.0))
-            .child(description(package, notes, cx))
-            .children(add)
-            .child(more)
-            .into_any_element()
+            .dropdown_menu(move |mut menu, _, _| {
+                if let Some((profile, list, at)) = place.clone().filter(|(_, list, _)| list.len() > 1) {
+                    for (label, to) in [("Move up (Alt+Up)", at.checked_sub(1)), ("Move down (Alt+Down)", Some(at + 1))]
+                    {
+                        let (tab, list) = (tab.clone(), list.clone());
+                        let to = to.filter(|to| *to < list.len());
+                        menu = menu.item(menu_item(label).disabled(to.is_none()).on_click(move |_, window, cx| {
+                            if let Some(to) = to {
+                                let _ = tab.update(cx, |tab, cx| tab.move_addon(profile, &list, id, to, window, cx));
+                            }
+                        }));
+                    }
+                    menu = menu.separator();
+                }
+                stored_menu(menu, id, &menu_name, in_use)
+            })
     }
 }
 

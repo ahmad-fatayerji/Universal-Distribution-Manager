@@ -35,8 +35,11 @@ pub fn fade_when_more(content: impl IntoElement) -> impl IntoElement {
         let height = dp(FADE).to_pixels(window.rem_size()).min(visible.size.height);
         let edge = Bounds::new(point(bounds.left(), visible.bottom() - height), size(bounds.size.width, height));
         let t = tokens(cx);
-        let gradient =
-            linear_gradient(180.0, linear_color_stop(t.raised.opacity(0.0), 0.0), linear_color_stop(t.raised, 1.0));
+        let gradient = linear_gradient(
+            180.0,
+            linear_color_stop(t.surface_raised.opacity(0.0), 0.0),
+            linear_color_stop(t.surface_raised, 1.0),
+        );
         window.paint_quad(fill(edge, gradient));
         let line = point(edge.left(), visible.bottom() - px(1.0));
         window.paint_quad(fill(Bounds::new(line, size(edge.size.width, px(1.0))), t.border));

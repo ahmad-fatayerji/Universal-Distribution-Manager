@@ -78,6 +78,7 @@ impl State {
                 events.push(Event::LibraryChanged);
                 JobOutcome::Done
             }
+            Effect::Patch(request) if self.identical(&request) => JobOutcome::NothingToPatch,
             Effect::Patch(request) => JobOutcome::PatchCreated(PatchSummary {
                 path: request.output,
                 patch_bytes: GB * 14 / 10,

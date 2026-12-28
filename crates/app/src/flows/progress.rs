@@ -1,18 +1,18 @@
-//! One job up close, opened from the library, a folder or Transfers. It says
+//! One job up close, opened from Home, a folder or Activity. It says
 //! what the job itself knows, and tries it again in place. Closing the dialog
 //! does not stop the job.
 
-use gpui_kit::component::Disableable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::*;
 use udm_api::{ErrorKind, Failure, JobId, JobState};
 
-use super::parts::view_folder;
+use super::parts::show_folder;
 use super::run::{Expected, JobRun, RunEvent};
 use crate::dialogs::{DialogView, close_button};
 use crate::nav::{self, Dialog};
 use crate::store::run_in;
-use crate::ui::{ErrorNotice, answer_footer, dialog_body};
+use crate::theme::tokens;
+use crate::ui::{ButtonExt as _, ErrorNotice, answer_footer, dialog_body};
 
 pub struct ProgressDialog {
     run: Entity<JobRun>,
@@ -76,7 +76,11 @@ impl DialogView for ProgressDialog {
         let active = run.is_active();
         let mut buttons = run.controls();
         if run.has_succeeded() {
-            buttons.extend(run.job().and_then(|job| job.collection).map(view_folder));
+            buttons.extend(run.job().and_then(|job| job.collection).map(|id| {
+                Button::new("open-folder")
+                    .label("Open folder")
+                    .on_click(move |_, window, cx| show_folder(id, window, cx))
+            }));
         }
         let again = run.job().filter(|job| job.can_retry && !job.state.is_active()).map(|job| job.id);
         // An update that is no longer the same has to be looked at again first.
@@ -95,7 +99,7 @@ impl DialogView for ProgressDialog {
                     .primary()
                     .label("Try again")
                     .loading(self.retrying.is_some())
-                    .disabled(self.retrying.is_some())
+                    .off(self.retrying.is_some(), &tokens(cx))
                     .on_click(cx.listener(move |dialog, _, window, cx| dialog.retry(job, window, cx))),
             );
         }
@@ -113,10 +117,6 @@ impl DialogView for ProgressDialog {
     /// Not the first button: that one pauses the job.
     fn initial_focus(&self, _: &App) -> Option<FocusHandle> {
         Some(self.close.clone())
-    }
-
-    fn width(&self) -> f32 {
-        560.0
     }
 }
 

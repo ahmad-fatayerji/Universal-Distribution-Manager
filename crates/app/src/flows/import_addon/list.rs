@@ -14,8 +14,10 @@ use gpui_kit::*;
 use udm_api::{ImportChange, ImportFile, format};
 
 use super::model::{self, File, Group, Line, Shown, Total};
+use crate::flows::choose::SEARCH_FROM;
+use crate::flows::parts::muted;
 use crate::theme::{TextRole as _, dp, tokens, window_size};
-use crate::ui::text_input;
+use crate::ui::{dot, text_input};
 
 /// Design pixels.
 const HEADING: f32 = 34.0;
@@ -33,6 +35,8 @@ pub struct Files {
     ticked_shown: [usize; 4],
     /// The line that Space acts on.
     cursor: usize,
+    /// What all lines take, before anything was searched for.
+    all_lines: f32,
     /// One size per line, for the text size they were made for.
     sizes: Option<(Pixels, Rc<Vec<Size<Pixels>>>)>,
     pub search: Entity<InputState>,
@@ -73,6 +77,7 @@ impl Files {
             shown: Arc::default(),
             ticked_shown: [0; 4],
             cursor: 0,
+            all_lines: 0.0,
             sizes: None,
             search,
             scroll: VirtualListScrollHandle::new(),
@@ -81,6 +86,7 @@ impl Files {
             _search,
         };
         list.show(prepared.shown, cx);
+        list.all_lines = list.shown.lines.iter().map(|line| list.height_of(*line)).sum();
         list
     }
 
@@ -88,8 +94,9 @@ impl Files {
         self.files.len()
     }
 
-    pub fn choosable(&self) -> bool {
-        self.choosable
+    /// Whether something was left out because it looks private.
+    pub fn has_private(&self) -> bool {
+        self.choosable && self.files.iter().any(|file| file.private.is_some())
     }
 
     pub fn total(&self) -> Total {
@@ -229,11 +236,11 @@ impl Files {
                     .flex()
                     .gap(dp(12.0))
                     .child(div().flex_1().min_w_0().truncate().text_ellipsis_middle().child(file.name.clone()))
-                    .child(div().flex_none().text_color(t.secondary).child(size));
-                let content = div()
-                    .text_support()
-                    .child(name)
-                    .children(why.map(|why| div().text_color(t.warning).truncate().child(why)));
+                    .child(div().flex_none().text_color(t.fg_muted).child(size));
+                let content = div().text_support().child(name).children(why.map(|why| {
+                    let why = muted(why, cx).min_w_0().truncate();
+                    div().flex().items_center().gap(dp(6.0)).child(dot(t.warning)).child(why)
+                }));
                 (label, content, ticked, false)
             }
         };
@@ -244,9 +251,9 @@ impl Files {
             .w_full()
             .flex()
             .items_center()
-            .px(dp(12.0))
-            .when(indent, |row| row.pl(dp(32.0)))
-            .when(marked, |row| row.bg(t.muted));
+            .px(dp(8.0))
+            .when(indent, |row| row.pl(dp(28.0)))
+            .when(marked, |row| row.bg(t.surface_sunken));
         Some(match self.choosable {
             true => row
                 .child(
@@ -271,10 +278,11 @@ impl Files {
 
 impl Render for Files {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = tokens(cx);
         let sizes = self.sizes(window);
         let has_focus = self.focus.is_focused(window) && window.last_input_was_keyboard();
-        let height = if window_size(window).1 < 700.0 { 180.0 } else { 260.0 };
+        // As high as it needs, and no lower while a search leaves less.
+        let height = self.all_lines.min(if window_size(window).1 < 700.0 { 180.0 } else { 260.0 });
+        let search = (self.len() >= SEARCH_FROM).then(|| text_input(&self.search, "Search these files", cx));
         let name = match self.choosable {
             true => "Files of the add-on. Arrows move, Space ticks.",
             false => "Files of the add-on",
@@ -288,10 +296,9 @@ impl Render for Files {
             .on_key_down(cx.listener(|list, event, _, cx| list.on_key(event, cx)))
             .relative()
             .h(dp(height))
+            // The names stand where the text above them does.
+            .mx(dp(-8.0))
             .rounded(dp(6.0))
-            .border_1()
-            .border_color(t.border)
-            .bg(t.surface)
             .when(has_focus, |list| list.focus_ring_style(window, cx))
             .child(
                 v_virtual_list(cx.entity(), "lines", sizes, |list, range, window, cx| {
@@ -306,6 +313,6 @@ impl Render for Files {
                 list.child(div().absolute().top_0().p(dp(12.0)).text_support().child("No file has that name."))
             })
             .test_support();
-        div().flex().flex_col().gap(dp(8.0)).child(text_input(&self.search, "Search these files", cx)).child(list)
+        div().flex().flex_col().gap(dp(8.0)).children(search).child(list)
     }
 }

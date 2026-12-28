@@ -4,9 +4,7 @@
 use std::sync::Arc;
 
 use gpui_kit::assets::IconName as Icons;
-use gpui_kit::component::Disableable as _;
-use gpui_kit::component::Icon;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -15,7 +13,7 @@ use udm_api::{CollectionId, FileScope, FolderSuggestion, format};
 use super::{Detail, waiting, words};
 use crate::store::{Loaded, StoreEvent, perform};
 use crate::theme::{TextRole as _, dp, tokens};
-use crate::ui::{FormField, Section, card, rows, text_input};
+use crate::ui::{ButtonExt as _, Disclosure, FormField, IconButton, surface, text_input};
 
 /// Enough to recognise what a pattern does, without a list nobody reads.
 const EXAMPLES: usize = 8;
@@ -30,6 +28,8 @@ pub struct FilesTab {
     draft: Option<Vec<String>>,
     input: Entity<InputState>,
     error: Option<&'static str>,
+    /// Which files are meant, shown on request.
+    open: bool,
     _subscriptions: [Subscription; 4],
 }
 
@@ -63,7 +63,7 @@ impl FilesTab {
                 _ => {}
             }),
         ];
-        Self { item, detail, scope, suggestion, draft: None, input, error: None, _subscriptions }
+        Self { item, detail, scope, suggestion, draft: None, input, error: None, open: false, _subscriptions }
     }
 
     fn patterns(&self, cx: &App) -> Vec<String> {
@@ -109,57 +109,33 @@ impl FilesTab {
         perform(window, cx, Some("Reading the files again"), move |b| b.set_exclusions(id, patterns));
     }
 
-    fn tracked(&self, scope: &FileScope, cx: &App) -> Section {
-        let t = tokens(cx);
-        Section::new("Files in this folder").child(
-            card(cx)
-                .p(dp(16.0))
-                .child(div().text_section_title().child(format!(
-                    "{} · {}",
-                    format::plural(scope.tracked_files, "file", "files"),
-                    format::bytes(scope.tracked_bytes)
-                )))
-                .child(
-                    div()
-                        .text_support()
-                        .text_color(t.secondary)
-                        .child("These files are recorded in versions and are what others can receive."),
-                ),
-        )
-    }
-
-    fn exclusions(&self, scope: &FileScope, idle: bool, cx: &mut Context<Self>) -> Section {
+    fn exclusions(&self, idle: bool, cx: &mut Context<Self>) -> Div {
         let t = tokens(cx);
         let patterns = self.patterns(cx);
         let edited = self.draft.is_some();
-        let list: Vec<AnyElement> = patterns
-            .iter()
-            .enumerate()
-            .map(|(at, pattern)| {
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(dp(12.0))
-                    .child(Icon::new(Icons::EyeOff).flex_none().size(dp(16.0)).text_color(t.secondary))
-                    .child(div().flex_1().min_w_0().truncate().text_body().child(pattern.clone()))
-                    .child(
-                        Button::new(("remove-pattern", at))
-                            .ghost()
-                            .flex_none()
-                            .icon(Icons::X)
-                            .accessibility_label(format!("Include again: {pattern}"))
-                            .tooltip("Include these files again")
-                            .on_click(cx.listener(move |tab, _, _, cx| {
-                                let mut patterns = tab.patterns(cx);
-                                if at < patterns.len() {
-                                    patterns.remove(at);
-                                    tab.set_patterns(patterns, cx);
-                                }
-                            })),
-                    )
-                    .into_any_element()
-            })
-            .collect();
+        let muted = |text: String| div().text_support().text_color(t.fg_muted).child(text);
+        let list = patterns.iter().enumerate().map(|(at, pattern)| {
+            div()
+                .flex()
+                .items_center()
+                .gap(dp(12.0))
+                .h(dp(44.0))
+                .pl(dp(12.0))
+                .pr(dp(8.0))
+                .child(div().flex_1().min_w_0().truncate().text_body().child(pattern.clone()))
+                .child(
+                    IconButton::new(("remove-pattern", at), Icons::X, format!("Include again: {pattern}"))
+                        .small()
+                        .tooltip("Include these files again")
+                        .on_click(cx.listener(move |tab, _, _, cx| {
+                            let mut patterns = tab.patterns(cx);
+                            if at < patterns.len() {
+                                patterns.remove(at);
+                                tab.set_patterns(patterns, cx);
+                            }
+                        })),
+                )
+        });
         let suggestions: Vec<String> = self
             .suggestion
             .read(cx)
@@ -167,135 +143,124 @@ impl FilesTab {
             .map(|s| s.suggested_exclusions.iter().filter(|p| !patterns.contains(p)).cloned().collect())
             .unwrap_or_default();
 
-        let add_field = card(cx)
-            .p(dp(16.0))
-            .gap(dp(12.0))
-            .child(
-                div()
-                    .flex()
-                    .items_start()
-                    .gap(dp(8.0))
-                    .child(
-                        div().flex_1().min_w_0().child(
-                            FormField::new("Leave out more files")
-                                .help("* stands for any name, ** for any folders below.")
-                                .error(self.error)
-                                .child(text_input(&self.input, "Pattern to leave out", cx)),
-                        ),
-                    )
-                    .child(
-                        div().pt(dp(25.0)).child(
+        let field = div().flex().items_end().gap(dp(8.0)).child(
+            div().flex_1().min_w_0().child(
+                FormField::new("Leave out").help("* is any name, ** any folders below.").error(self.error).child(
+                    div()
+                        .flex()
+                        .gap(dp(8.0))
+                        .child(div().flex_1().min_w_0().child(text_input(&self.input, "Pattern to leave out", cx)))
+                        .child(
                             Button::new("add-pattern")
                                 .label("Add")
                                 .accessibility_label("Add pattern")
+                                .sized()
                                 .on_click(cx.listener(|tab, _, window, cx| tab.add_typed(window, cx))),
                         ),
-                    ),
+                ),
+            ),
+        );
+        let suggested = (!suggestions.is_empty()).then(|| {
+            div().flex().flex_wrap().items_center().gap(dp(8.0)).child(muted("Often left out here:".into())).children(
+                suggestions.into_iter().enumerate().map(|(at, pattern)| {
+                    Button::new(("suggestion", at))
+                        .label(pattern.clone())
+                        .accessibility_label(format!("Leave out {pattern}"))
+                        .slim()
+                        .on_click(cx.listener(move |tab, _, _, cx| {
+                            tab.add(&pattern, cx);
+                        }))
+                }),
             )
-            .when(!suggestions.is_empty(), |field| {
-                field.child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .gap(dp(8.0))
-                        .child(div().text_support().text_color(t.secondary).child("Often left out here:"))
-                        .children(suggestions.into_iter().enumerate().map(|(at, pattern)| {
-                            Button::new(("suggestion", at))
-                                .icon(Icons::Plus)
-                                .label(pattern.clone())
-                                .accessibility_label(format!("Leave out {pattern}"))
-                                .on_click(cx.listener(move |tab, _, _, cx| {
-                                    tab.add(&pattern, cx);
-                                }))
-                        })),
-                )
-            });
+        });
 
         let apply = edited.then(|| {
             div()
                 .flex()
                 .flex_wrap()
+                .items_center()
                 .gap(dp(8.0))
                 .child(
                     div()
-                        .w_full()
-                        .text_support()
-                        .text_color(t.warning)
-                        .child("Not saved yet. Saving reads the files again; none are deleted."),
+                        .flex_1()
+                        .min_w(dp(240.0))
+                        .child(muted("Saving reads the files again. None are deleted.".into())),
                 )
-                .child(Button::new("discard").label("Discard").on_click(cx.listener(|tab, _, _, cx| {
+                .child(Button::new("discard").label("Discard").sized().on_click(cx.listener(|tab, _, _, cx| {
                     tab.draft = None;
                     tab.error = None;
                     cx.notify();
                 })))
                 .child(
                     Button::new("save-patterns")
-                        .primary()
                         .label("Save and read again")
-                        .disabled(!idle)
+                        .sized()
+                        .off(!idle, &tokens(cx))
                         .on_click(cx.listener(|tab, _, window, cx| tab.save(window, cx))),
                 )
         });
 
-        let examples = (scope.excluded_files > 0 && !edited).then(|| {
-            let shown = scope.excluded_examples.iter().take(EXAMPLES);
-            let more = scope.excluded_files.saturating_sub(shown.len() as u64);
-            card(cx)
-                .p(dp(16.0))
-                .gap(dp(4.0))
-                .child(div().text_body().font_weight(FontWeight::MEDIUM).child(format!(
-                    "{} left out now, for example:",
-                    format::plural(scope.excluded_files, "file is", "files are")
-                )))
-                .children(shown.map(|path| {
-                    div().text_support().text_color(t.secondary).truncate().child(path.as_str().to_string())
-                }))
-                .when(more > 0, |card| {
-                    card.child(
-                        div().text_support().text_color(t.secondary).child(format!("and {} more", format::count(more))),
-                    )
-                })
-        });
-
-        Section::new("Left out")
-            .description("Files matching these patterns are not recorded, not shared and never changed by an update.")
-            .when(!list.is_empty(), |section| section.child(rows(list, cx)))
-            .when(patterns.is_empty(), |section| {
-                section.child(div().text_body().text_color(t.secondary).child("Nothing is left out."))
-            })
-            .child(add_field)
+        div()
+            .flex()
+            .flex_col()
+            .gap(dp(12.0))
+            .when(!patterns.is_empty(), |part| part.child(surface(cx).children(list)))
+            .child(field)
+            .children(suggested)
             .children(apply)
-            .children(examples)
     }
 
-    fn unsupported(&self, scope: &FileScope, cx: &App) -> Option<Section> {
-        if scope.unsupported.is_empty() {
+    /// Which files are left out now and which cannot be recorded, behind one line.
+    fn details(&self, scope: &FileScope, cx: &mut Context<Self>) -> Option<Div> {
+        let excluded = if self.draft.is_some() { 0 } else { scope.excluded_files };
+        if excluded == 0 && scope.unsupported.is_empty() {
             return None;
         }
         let t = tokens(cx);
-        let list = scope.unsupported.iter().take(UNSUPPORTED).map(|(path, reason)| {
+        let open = self.open;
+        let toggle = Disclosure::new("file-details", "Details", open).accessible_name("Details: files").on_toggle(
+            cx.listener(|tab, _, _, cx| {
+                tab.open = !tab.open;
+                cx.notify();
+            }),
+        );
+        let details = div().flex().flex_col().items_start().gap(dp(12.0)).child(toggle);
+        if !open {
+            return Some(details);
+        }
+        let muted = |text: String| div().text_support().text_color(t.fg_muted).child(text);
+        let examples = (excluded > 0).then(|| {
+            let shown = scope.excluded_examples.iter().take(EXAMPLES);
+            let more = excluded.saturating_sub(shown.len() as u64);
             div()
                 .flex()
-                .items_center()
-                .gap(dp(12.0))
-                .child(Icon::new(Icons::FileX).flex_none().size(dp(16.0)).text_color(t.warning))
+                .flex_col()
+                .gap(dp(4.0))
                 .child(
                     div()
-                        .min_w_0()
-                        .child(div().text_body().truncate().child(path.clone()))
-                        .child(div().text_support().text_color(t.secondary).child(reason.clone())),
+                        .text_body()
+                        .child(format!("{} left out now", format::plural(excluded, "file is", "files are"))),
                 )
+                .children(shown.map(|path| muted(path.as_str().to_string()).truncate()))
+                .when(more > 0, |part| part.child(muted(format!("and {} more", format::count(more)))))
         });
-        let more = scope.unsupported.len().saturating_sub(UNSUPPORTED);
-        Some(
-            Section::new("Cannot be recorded")
-                .description("These stay where they are but are not part of any version.")
-                .child(rows(list, cx))
-                .when(more > 0, |section| {
-                    section.child(div().text_support().text_color(t.secondary).child(format!("and {more} more")))
-                }),
-        )
+        let unsupported = (!scope.unsupported.is_empty()).then(|| {
+            let more = scope.unsupported.len().saturating_sub(UNSUPPORTED);
+            div()
+                .flex()
+                .flex_col()
+                .gap(dp(4.0))
+                .child(div().text_body().child("Cannot be part of a version"))
+                .children(
+                    scope
+                        .unsupported
+                        .iter()
+                        .take(UNSUPPORTED)
+                        .map(|(path, reason)| muted(format!("{path} · {reason}"))),
+                )
+                .when(more > 0, |part| part.child(muted(format!("and {more} more"))))
+        });
+        Some(details.children(examples).children(unsupported))
     }
 }
 
@@ -308,13 +273,15 @@ impl Render for FilesTab {
         }
         let Some(scope) = self.scope.read(cx).ready().cloned() else { return Empty.into_any_element() };
         let idle = self.detail.read(cx).ready().is_some_and(|d| words::is_idle(&d.item.status));
+        // The size is at the top of the page already.
+        let count = format::plural(scope.tracked_files, "file", "files");
         div()
             .flex()
             .flex_col()
-            .gap(dp(32.0))
-            .child(self.tracked(&scope, cx))
-            .child(self.exclusions(&scope, idle, cx))
-            .children(self.unsupported(&scope, cx))
+            .gap(dp(16.0))
+            .child(div().text_support().text_color(tokens(cx).fg_muted).child(count))
+            .child(self.exclusions(idle, cx))
+            .children(self.details(&scope, cx))
             .into_any_element()
     }
 }

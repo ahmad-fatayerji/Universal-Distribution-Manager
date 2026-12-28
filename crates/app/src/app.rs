@@ -18,11 +18,13 @@ use udm_api::{Backend, Error, Settings};
 use crate::backend::{Engine, Opened, Opener};
 use crate::cli::Cli;
 use crate::instance::{self, Listener, PipeInstances, Request, Startup};
+use crate::shell::session::{self, Session};
 use crate::shell::{Ready, Shell, Start, StartupScreen};
 use crate::store::AppStore;
+use crate::system;
 
 const DEFAULT_SIZE: (f32, f32) = (1120.0, 760.0);
-const MINIMUM_SIZE: (f32, f32) = (860.0, 560.0);
+const MINIMUM_SIZE: (f32, f32) = (760.0, 560.0);
 /// Requests of other starts that may wait; more are dropped.
 const WAITING_REQUESTS: usize = 8;
 
@@ -47,12 +49,12 @@ pub fn store(cx: &App) -> Entity<AppStore> {
 pub fn init_ui(cx: &mut App) {
     gpui_kit::init(cx);
     crate::theme::init(cx);
+    crate::ui::init(cx);
 }
 
 /// What the app's windows need beyond [`init_ui`].
 fn init_services(backend: Arc<dyn Backend>, settings: Option<Settings>, cx: &mut App) {
     crate::nav::init(cx);
-    crate::pages::library::init(cx);
     let store = cx.new(|cx| AppStore::new(backend.clone(), settings, cx));
     cx.set_global(Services { backend, store });
 }
@@ -197,13 +199,17 @@ pub fn run(mut cli: Cli) {
 /// Opens the data in the background, then the window that fits the outcome.
 fn start(cli: Cli, open: Opener, main: Main, cx: &mut App) {
     let attempt = open.clone();
-    let opened = cx.background_spawn(async move { attempt() });
+    let opened = cx.background_spawn(async move { (attempt(), system::read()) });
     cx.spawn(async move |cx| {
-        let opened = opened.await;
-        cx.update(|cx| match opened {
-            Ok(Opened::Ready(engine)) => show_app(cli, engine, main, cx).detach(),
-            Ok(Opened::HandedOver) => cx.quit(),
-            Err(error) => show_startup_screen(cli, error, open, main, cx),
+        let (opened, system) = opened.await;
+        cx.update(|cx| {
+            // Before any window, so that none changes its colours.
+            crate::theme::set_system(system, cx);
+            match opened {
+                Ok(Opened::Ready(engine)) => show_app(cli, engine, main, cx).detach(),
+                Ok(Opened::HandedOver) => cx.quit(),
+                Err(error) => show_startup_screen(cli, error, open, main, cx),
+            }
         });
     })
     .detach();
@@ -243,7 +249,18 @@ fn show_startup_screen(cli: Cli, error: Error, open: Opener, main: Main, cx: &mu
 
 fn show_app(cli: Cli, engine: Engine, main: Main, cx: &mut App) -> Task<()> {
     let source = engine.backend.clone();
+    // Sample data leaves nothing behind.
+    let demo = cli.demo;
     let settings = cx.background_spawn(async move { source.settings().ok() });
+    // A small file of our own: waited for however long the engine takes, so that
+    // the tabs are never dropped because it is slow.
+    let session = cx.background_spawn(async move {
+        (!demo).then(crate::backend::data_folder).and_then(Result::ok).map(|folder| {
+            let path = folder.join(session::FILE_NAME);
+            let restored = Session::load(&path);
+            (path, restored)
+        })
+    });
     cx.spawn(async move |cx| {
         // Known before the first frame, so that a window never opens in one
         // theme and then turns to another.
@@ -252,8 +269,12 @@ fn show_app(cli: Cli, engine: Engine, main: Main, cx: &mut App) -> Task<()> {
             Either::Left((settings, _)) => settings,
             Either::Right(_) => None,
         };
+        let session = session.await;
         let window = cx.update(|cx| {
-            let start = Start::new(&cli, engine.is_sample);
+            let mut start = Start::new(&cli, engine.is_sample);
+            if let Some((path, restored)) = session {
+                (start.session, start.restored) = (Some(path), restored);
+            }
             init_services(engine.backend, settings, cx);
             let options = window_options(&cli, cx);
             gpui_kit::open_window(options, cx, move |window, cx| {
@@ -263,6 +284,7 @@ fn show_app(cli: Cli, engine: Engine, main: Main, cx: &mut App) -> Task<()> {
         });
         match window.await {
             Ok((window, shell)) => {
+                cx.update(|cx| follow_system(window, shell.clone(), cx));
                 let waiting = {
                     let mut main = main.borrow_mut();
                     (main.window, main.shell) = (Some(window), Some(shell));
@@ -275,6 +297,43 @@ fn show_app(cli: Cli, engine: Engine, main: Main, cx: &mut App) -> Task<()> {
             Err(error) => cx.update(|cx| end_without_window(error, cx)),
         }
     })
+}
+
+/// Takes over the accent colour and the animation setting when Windows says
+/// they changed, and looks again whenever the window becomes the active one: a
+/// change of the animation setting alone is not told. Until the window is gone.
+fn follow_system(window: AnyWindowHandle, shell: Entity<Shell>, cx: &mut App) {
+    let (mut changes, mut changed) = mpsc::channel(1);
+    let mut looked = changes.clone();
+    let _ = window.update(cx, |_, window, cx| {
+        shell.update(cx, |_, cx| {
+            cx.observe_window_activation(window, move |_, window, _| {
+                if window.is_window_active() {
+                    // Full means that it is about to look anyway.
+                    let _ = looked.try_send(());
+                }
+            })
+            .detach();
+        })
+    });
+    system::watch(move || !changes.is_closed() && !matches!(changes.try_send(()), Err(e) if e.is_disconnected()));
+    cx.spawn(async move |cx| {
+        while changed.next().await.is_some() {
+            let now = cx.background_spawn(async { system::read() }).await;
+            let applied = cx.update(|cx| {
+                let changed = crate::theme::set_system(now, cx);
+                window.update(cx, |_, window, cx| {
+                    if changed {
+                        shell.update(cx, |shell, cx| shell.apply_appearance(window, cx));
+                    }
+                })
+            });
+            if applied.is_err() {
+                break;
+            }
+        }
+    })
+    .detach();
 }
 
 /// Without a window there is nothing to run, and nobody could end it.

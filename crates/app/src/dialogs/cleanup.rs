@@ -6,16 +6,17 @@ use gpui_kit::TestSupportExt as _;
 use gpui_kit::assets::IconName as Icons;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::scroll::{Scrollbar, ScrollbarHandle as _};
-use gpui_kit::component::{Disableable as _, Icon, VirtualListScrollHandle, WindowExt as _, v_virtual_list};
+use gpui_kit::component::{Icon, VirtualListScrollHandle, WindowExt as _, v_virtual_list};
 use gpui_kit::*;
 use udm_api::{Backend, CleanupPreview, CollectionId, Failure, JobInfo, JobState, UpdateSource, format};
 use udm_core::Result;
 
 use super::{DialogView, close_button};
+use crate::flows::parts::muted;
 use crate::nav::{self, Dialog};
 use crate::store::{JobWatch, Loadable, Loaded, StoreEvent, run_in};
 use crate::theme::{TextRole as _, dp, tokens};
-use crate::ui::{ErrorNotice, Notice, SkeletonRows, dialog_body, dialog_footer};
+use crate::ui::{ButtonExt as _, ErrorNotice, Notice, SkeletonRows, dialog_body, dialog_footer};
 
 /// Design pixels.
 const LINE: f32 = 28.0;
@@ -204,19 +205,20 @@ impl CleanupDialog {
             .h(dp(height + 8.0))
             .py(dp(3.0))
             .rounded(dp(6.0))
-            .border_1()
-            .border_color(t.border)
-            .focus_visible(|style| style.border_2().border_color(t.link))
+            .focus_visible({
+                let ring = t.focus_ring_inside();
+                move |style| style.shadow(ring)
+            })
             .child(
                 v_virtual_list(cx.entity(), "removed-lines", sizes, |dialog, range, _, cx| {
                     let t = tokens(cx);
                     range
                         .filter_map(|at| dialog.lines.get(at))
                         .map(|line| {
-                            let row = div().h(dp(LINE)).w_full().flex().items_center().px(dp(12.0));
+                            let row = div().h(dp(LINE)).w_full().flex().items_center();
                             match line {
                                 Line::Folder(name) => {
-                                    row.child(div().text_badge().text_color(t.secondary).truncate().child(name.clone()))
+                                    row.child(div().text_small().text_color(t.fg_muted).truncate().child(name.clone()))
                                 }
                                 Line::Version(version) => row
                                     .gap(dp(8.0))
@@ -237,6 +239,7 @@ impl CleanupDialog {
 impl DialogView for CleanupDialog {
     fn title(&self, cx: &App) -> SharedString {
         let name = self.item.and_then(|id| crate::app::store(cx).read(cx).item(id).map(|item| item.name.clone()));
+        // The folder's name is in the title only where it is not obvious.
         match name {
             Some(name) => format!("Free up space: {name}").into(),
             None => "Free up space".into(),
@@ -252,7 +255,7 @@ impl DialogView for CleanupDialog {
             .danger()
             .label(format!("Free up {}", format::bytes(freed)))
             .loading(busy)
-            .disabled(busy)
+            .off(busy, &tokens(cx))
             .on_click(cx.listener(|dialog, _, window, cx| dialog.run(window, cx)));
         dialog_footer(None, [self.leave_button("Cancel", cx), go])
     }
@@ -261,17 +264,12 @@ impl DialogView for CleanupDialog {
         // Enter must never remove anything by accident.
         Some(self.cancel.clone())
     }
-
-    fn width(&self) -> f32 {
-        520.0
-    }
 }
 
 impl Render for CleanupDialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = tokens(cx);
         let body = dialog_body();
-        let (freed_bytes, temporary_bytes, wanted) = match self.preview.read(cx).value() {
+        let (temporary_bytes, wanted) = match self.preview.read(cx).value() {
             Loadable::Loading => return body.child(SkeletonRows::new(3)),
             Loadable::Failed(failure) => {
                 let preview = self.preview.clone();
@@ -280,48 +278,27 @@ impl Render for CleanupDialog {
                         .on_retry(move |_, cx| preview.update(cx, |preview, cx| preview.reload(cx))),
                 );
             }
-            Loadable::Ready(found) => (found.preview.freed_bytes, found.preview.temporary_bytes, found.wanted.clone()),
+            Loadable::Ready(found) => (found.preview.temporary_bytes, found.wanted.clone()),
         };
         if self.freed(cx).is_none() {
-            return body.child(div().text_body().child(
-                "There is nothing to free up. Only the installed versions and what you chose to keep are stored.",
-            ));
+            let text = "There is nothing to free up. Only installed versions and what you chose to keep are stored.";
+            return body.child(div().text_body().child(text));
         }
-        let temporary = (temporary_bytes > 0).then(|| {
-            let text = format!(
-                "{} of leftover and partly downloaded files will be removed. Nothing you use is among them.",
-                format::bytes(temporary_bytes)
-            );
-            div().text_body().child(text)
+        let temporary = (temporary_bytes > 0)
+            .then(|| muted(format!("{} is left over from downloads.", format::bytes(temporary_bytes)), cx));
+        let versions = (!self.lines.is_empty()).then(|| {
+            let warning = match wanted {
+                Some(wanted) => {
+                    Notice::warning("cleanup-wanted", format!("This also removes {wanted}, which you want to use"))
+                        .text("Going back to it would then need somebody who has it.")
+                        .into_any_element()
+                }
+                None => muted("You cannot go back to these afterwards:", cx).into_any_element(),
+            };
+            (warning, self.list(window, cx))
         });
-        let versions = if self.lines.is_empty() {
-            None
-        } else {
-            Some((
-                match wanted {
-                    Some(wanted) => {
-                        Notice::warning("cleanup-wanted", format!("This also removes {wanted}, which you want to use"))
-                            .text("Going back to it would then need somebody who has it. Your folders do not change.")
-                    }
-                    None => Notice::warning("cleanup-warning", "You will not be able to go back to these versions")
-                        .text("You can only get them again from someone who has them. Your folders do not change."),
-                },
-                self.list(window, cx),
-            ))
-        };
-        let body = body.child(
-            div()
-                .id("cleanup-total")
-                .role(Role::Group)
-                .aria_label(format!("{} will be freed", format::bytes(freed_bytes)))
-                .flex()
-                .items_end()
-                .gap(dp(8.0))
-                .child(div().text_page_title().child(format::bytes(freed_bytes)))
-                .child(div().pb(dp(5.0)).text_support().text_color(t.secondary).child("will be freed")),
-        );
         let body = match versions {
-            Some((notice, list)) => body.child(notice).child(list).children(temporary),
+            Some((warning, list)) => body.child(div().child(warning).child(list)).children(temporary),
             None => body.children(temporary),
         };
         body.children(self.failure.clone().map(|failure| ErrorNotice::new("cleanup-failed", failure)))

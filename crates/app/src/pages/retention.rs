@@ -35,11 +35,29 @@ pub fn retention_words(policy: RetentionPolicy) -> (String, &'static str) {
     }
 }
 
+/// Whether versions that `now` keeps might not be kept with `next`.
+pub fn may_keep_fewer(now: RetentionPolicy, next: RetentionPolicy) -> bool {
+    let count = |policy| match policy {
+        RetentionPolicy::KeepPrevious => Some(1),
+        RetentionPolicy::KeepLast(count) => Some(count),
+        _ => None,
+    };
+    match (now, next) {
+        (_, RetentionPolicy::KeepAll) => false,
+        (RetentionPolicy::Budget { max_bytes: now }, RetentionPolicy::Budget { max_bytes: next }) => next < now,
+        _ => match (count(now), count(next)) {
+            (Some(now), Some(next)) => next < now,
+            // By number, by space or by mark: nobody knows which keeps more.
+            _ => now != next,
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use udm_api::RetentionPolicy;
 
-    use super::{RETENTION, retention_words};
+    use super::{RETENTION, may_keep_fewer, retention_words};
 
     #[test]
     fn every_policy_has_a_name_and_a_meaning() {
@@ -50,5 +68,23 @@ mod tests {
         }
         assert_eq!(retention_words(others[0]).0, "The last 5");
         assert_eq!(retention_words(others[1]).0, "Up to 50 GB");
+    }
+
+    #[test]
+    fn keeping_fewer_is_noticed() {
+        use RetentionPolicy::*;
+        for (now, next) in [
+            (KeepAll, KeepLast(3)),
+            (KeepLast(3), KeepPrevious),
+            (KeepPrevious, LatestOnly),
+            (KeepLast(3), Budget { max_bytes: 20 << 30 }),
+            (Budget { max_bytes: 2 }, Budget { max_bytes: 1 }),
+            (PinnedOnly, ListOnly),
+        ] {
+            assert!(may_keep_fewer(now, next), "{now:?} to {next:?}");
+        }
+        for (now, next) in [(LatestOnly, KeepAll), (KeepPrevious, KeepLast(3)), (KeepLast(3), KeepLast(3))] {
+            assert!(!may_keep_fewer(now, next), "{now:?} to {next:?}");
+        }
     }
 }

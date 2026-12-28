@@ -7,20 +7,20 @@ use clap::{Parser, ValueEnum};
 use udm_api::{TextScale, ThemeChoice};
 
 #[derive(Debug, Clone, Parser)]
-#[command(name = "udm", about = "Update, share and keep versions of large folders")]
+#[command(name = "udm", about = "Small patches for big folders")]
 pub struct Cli {
     /// A patch (.udmpatch), add-on (.udmaddon) or file list (.udmlist) to open.
     pub file: Option<PathBuf>,
     /// Use sample data and touch nothing on this computer.
     #[arg(long)]
     pub demo: bool,
-    /// library, item, friends, transfers, settings, gallery
+    /// home, folder, new-patch, apply-patch, people, activity, settings
     #[arg(long)]
     pub page: Option<PageArg>,
-    /// Which library item `--page item` and item dialogs refer to.
+    /// Which folder `--page folder` and folder dialogs refer to.
     #[arg(long, default_value_t = 0)]
     pub item: usize,
-    /// overview, versions, profiles, files; or a settings section.
+    /// versions, profiles (add-ons), files; or a settings section.
     #[arg(long)]
     pub tab: Option<String>,
     /// Opens a dialog at start.
@@ -33,7 +33,7 @@ pub struct Cli {
     /// Window size as WIDTHxHEIGHT.
     #[arg(long, value_parser = parse_size)]
     pub size: Option<(f32, f32)>,
-    #[arg(long, default_value = "full")]
+    #[arg(long, default_value = "calm")]
     pub demo_state: DemoState,
     /// Open without taking focus.
     #[arg(long)]
@@ -42,12 +42,13 @@ pub struct Cli {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum PageArg {
-    Library,
-    Item,
-    Friends,
-    Transfers,
+    Home,
+    Folder,
+    NewPatch,
+    ApplyPatch,
+    People,
+    Activity,
     Settings,
-    Gallery,
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -86,7 +87,10 @@ impl From<ScaleArg> for TextScale {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, ValueEnum)]
 pub enum DemoState {
+    /// A few folders on an ordinary day: nothing is wrong and nothing runs.
     #[default]
+    Calm,
+    /// Everything at once: a folder in every state and a task of every kind.
     Full,
     Empty,
     Loading,

@@ -7,8 +7,9 @@ use gpui_kit::{AppContext as _, Context, Window};
 use udm_api::{Backend, CollectionId, TextScale, ThemeChoice, UpdateSource};
 
 use super::Shell;
+use super::session::Session;
 use crate::cli::{Cli, PageArg};
-use crate::nav::{Dialog, ItemTab, Page, SettingsSection};
+use crate::nav::{Dialog, ItemTab, Panel, PatchSides, Place, SettingsSection};
 
 #[derive(Clone, Default)]
 pub struct Start {
@@ -24,6 +25,10 @@ pub struct Start {
     pub directory: Option<Arc<dyn Backend>>,
     /// The data is invented, see [`crate::backend::Engine::is_sample`].
     pub is_sample: bool,
+    /// Where the tabs are kept, if they are.
+    pub session: Option<PathBuf>,
+    /// What was open the last time.
+    pub restored: Session,
 }
 
 impl Start {
@@ -38,49 +43,57 @@ impl Start {
             text_scale: cli.text_scale.map(Into::into),
             directory: crate::backend::directory(cli),
             is_sample,
-        }
-    }
-
-    /// The page to open at once. An item has to be looked up first.
-    pub(super) fn first_page(&self) -> Option<Page> {
-        let section = || self.tab.as_deref().and_then(SettingsSection::parse).unwrap_or_default();
-        match self.page? {
-            PageArg::Library | PageArg::Item => None,
-            PageArg::Friends => Some(Page::Friends),
-            PageArg::Transfers => Some(Page::Transfers),
-            PageArg::Settings => Some(Page::Settings(section())),
-            PageArg::Gallery => Some(Page::Gallery),
+            session: None,
+            restored: Session::default(),
         }
     }
 
     pub(super) fn run(self, window: &mut Window, cx: &mut Context<Shell>) {
-        if let Some(page) = self.first_page() {
-            cx.defer_in(window, move |shell, window, cx| shell.go(page, window, cx));
+        match self.page {
+            Some(PageArg::Home) => cx.defer_in(window, |shell, window, cx| shell.go(Place::Home, window, cx)),
+            Some(PageArg::NewPatch) => cx.defer_in(window, |shell, window, cx| {
+                shell.go(Place::NewPatch(PatchSides::default()), window, cx);
+            }),
+            Some(PageArg::ApplyPatch) if self.file.is_none() => cx.defer_in(window, |shell, window, cx| {
+                shell.go(Place::ApplyPatch { file: None }, window, cx);
+            }),
+            Some(PageArg::People) => {
+                cx.defer_in(window, |shell, window, cx| shell.open_panel(Panel::People, window, cx));
+            }
+            Some(PageArg::Activity) => {
+                cx.defer_in(window, |shell, window, cx| shell.open_panel(Panel::Activity, window, cx));
+            }
+            Some(PageArg::Settings) => {
+                let section = self.tab.as_deref().and_then(SettingsSection::parse).unwrap_or_default();
+                cx.defer_in(window, move |shell, window, cx| {
+                    shell.open_dialog(Dialog::Settings(section), window, cx);
+                });
+            }
+            Some(PageArg::ApplyPatch | PageArg::Folder) | None => {}
         }
         if let Some(path) = self.file {
             cx.defer_in(window, move |shell, window, cx| shell.open_path(&path, window, cx));
             return;
         }
-        let wants_item = self.page == Some(PageArg::Item);
+        let wants_item = self.page == Some(PageArg::Folder);
         if !wants_item && self.dialog.is_none() {
             return;
         }
         let backend = self.directory.unwrap_or_else(|| crate::app::backend(cx));
         cx.spawn_in(window, async move |shell, cx| {
-            let (page, dialog) = cx
+            let (place, dialog) = cx
                 .background_spawn(async move {
                     let item = backend.library().ok().and_then(|library| library.get(self.item).map(|item| item.id));
                     let wanted = self.tab.as_deref();
                     let tab = wanted.and_then(ItemTab::parse).unwrap_or_default();
-                    let page = item.filter(|_| wants_item).map(|id| Page::Item { id, tab });
+                    let place = item.filter(|_| wants_item).map(|id| Place::Folder { id, tab });
                     let dialog = self.dialog.and_then(|name| resolve_dialog(&name, item, wanted, backend.as_ref()));
-                    (page, dialog)
+                    (place, dialog)
                 })
                 .await;
             let _ = shell.update_in(cx, |shell, window, cx| {
-                // Through `go`, so that an item opened at start has a way back.
-                if let Some(page) = page {
-                    shell.go(page, window, cx);
+                if let Some(place) = place {
+                    shell.go(place, window, cx);
                 }
                 if let Some(dialog) = dialog {
                     shell.open_dialog(dialog, window, cx);
@@ -97,8 +110,7 @@ pub const DIALOG_NAMES: &[&str] = &[
     "preview",
     "progress",
     "recovery",
-    "patch-create",
-    "patch-open",
+    "settings",
     "import-addon",
     "new-addon",
     "version-info",
@@ -135,8 +147,7 @@ fn resolve_dialog(
         }
         "progress" => Dialog::Progress(backend.jobs().ok()?.iter().find(|j| j.state.is_active())?.id),
         "recovery" => Dialog::Recovery(backend.interrupted_updates().ok()?.first()?.id),
-        "patch-create" => Dialog::PatchCreate { item, file_list: None },
-        "patch-open" => Dialog::PatchOpen { file: None },
+        "settings" => Dialog::Settings(wanted.and_then(SettingsSection::parse).unwrap_or_default()),
         "import-addon" => Dialog::ImportAddon { file: PathBuf::from("Better Lighting.udmaddon"), item: None },
         "new-addon" => Dialog::NewAddon { item: item?, profile: None },
         "version-info" => {

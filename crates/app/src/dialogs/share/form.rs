@@ -8,17 +8,6 @@ use gpui_kit::*;
 use udm_api::{Audience, CalendarDate, Channel, Confidence, SharePreview, ShareRequest, VersionEdit};
 use udm_core::version::Resolved;
 
-/// Which release date goes out with the version.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DateChoice {
-    /// Nobody says when it was released.
-    Unknown,
-    /// The date that was found. For a mere estimate, the person confirmed it.
-    Suggested,
-    /// The person picked a day.
-    Other,
-}
-
 pub struct Form {
     pub preview: SharePreview,
     /// Whom to add to those who have access. One per `preview.audiences`;
@@ -26,10 +15,12 @@ pub struct Form {
     pub chosen: Vec<bool>,
     pub consent: bool,
     pub follows: bool,
-    pub date: DateChoice,
-    pub picked: Option<CalendarDate>,
+    /// The release date that goes out with the version, as the picker shows it.
+    /// `None` while nobody says when it was released.
+    pub released: Option<CalendarDate>,
     pub picker: Entity<DatePickerState>,
-    /// Whether name, number and notes are shown.
+    pub channel: Channel,
+    /// Whether what is rarely needed is shown.
     pub details: bool,
     pub name: Entity<InputState>,
     pub number: Entity<InputState>,
@@ -42,17 +33,22 @@ pub struct Draft {
     chosen: Vec<Audience>,
     consent: bool,
     follows: bool,
-    date: DateChoice,
-    picked: Option<CalendarDate>,
+    released: Option<CalendarDate>,
+    channel: Channel,
     details: bool,
     name: String,
     number: String,
     notes: String,
 }
 
-/// An estimate is only a guess until somebody confirms it.
-pub fn is_estimate(preview: &SharePreview) -> bool {
-    preview.suggested_date.as_ref().is_some_and(|date| date.confidence < Confidence::Detected)
+/// The date to fill in. An estimate is only a guess until somebody confirms it,
+/// so it is offered beside the field and not in it.
+fn certain(date: Option<&Resolved<CalendarDate>>) -> Option<CalendarDate> {
+    date.filter(|date| date.confidence >= Confidence::Detected).map(|date| date.value)
+}
+
+fn shown_in_picker(date: Option<CalendarDate>) -> Date {
+    Date::Single(date.and_then(|date| date.iso().parse().ok()))
 }
 
 fn text_of(field: &Option<Resolved<String>>) -> &str {
@@ -67,41 +63,42 @@ impl Form {
         window: &mut Window,
         cx: &mut Context<V>,
     ) -> Self {
-        let mut field = |value: &Option<Resolved<String>>, cx: &mut Context<V>| {
+        let mut field = |value: &Option<Resolved<String>>, placeholder: SharedString, cx: &mut Context<V>| {
             let value = text_of(value).to_string();
-            cx.new(|cx| InputState::new(window, cx).placeholder("Optional").default_value(value))
+            cx.new(|cx| InputState::new(window, cx).placeholder(placeholder).default_value(value))
         };
-        let name = field(&preview.version.custom_name, cx);
-        let number = field(&preview.version.number, cx);
+        // Without a name of its own it goes by this.
+        let otherwise = preview.version.label().title().to_string().into();
+        let name = field(&preview.version.custom_name, otherwise, cx);
+        let number = field(&preview.version.number, "Optional".into(), cx);
         let notes = text_of(&preview.version.notes).to_string();
         let notes = cx.new(|cx| {
             TextareaState::new(window, cx).auto_grow(2, 4).placeholder("What changed? Optional").default_value(notes)
         });
+        let released = certain(preview.suggested_date.as_ref());
         let picker = cx.new(|cx| DatePickerState::new(window, cx).date_format("%B %-d, %Y"));
-        if let Some(suggested) = &preview.suggested_date {
-            let date = Date::Single(suggested.value.iso().parse().ok());
-            picker.update(cx, |picker, cx| picker.set_date(date, window, cx));
-        }
-        let _subscriptions = vec![cx.subscribe(&picker, move |view, _, event: &DatePickerEvent, cx| {
+        picker.update(cx, |picker, cx| picker.set_date(shown_in_picker(released), window, cx));
+        let _subscriptions = vec![cx.subscribe_in(&picker, window, move |view, picker, event, window, cx| {
             let DatePickerEvent::Change(value) = event;
-            if let Some(form) = find(view) {
-                form.picked = value.format("%Y-%m-%d").and_then(|text| CalendarDate::parse_iso(&text));
-                cx.notify();
+            let Some(form) = find(view) else { return };
+            form.released = value.format("%Y-%m-%d").and_then(|text| CalendarDate::parse_iso(&text));
+            // Sharing cannot take back a date that is recorded, so the field does
+            // not look as if it did; the Delete key empties it.
+            if form.released.is_none() && form.recorded().is_some() {
+                form.released = form.recorded();
+                let shown = shown_in_picker(form.released);
+                picker.update(cx, |picker, cx| picker.set_date(shown, window, cx));
             }
+            cx.notify();
         })];
-        let date = match &preview.suggested_date {
-            Some(_) if !is_estimate(&preview) => DateChoice::Suggested,
-            _ => DateChoice::Unknown,
-        };
         Self {
             chosen: vec![false; preview.audiences.len()],
             consent: preview.uploads_allowed,
             follows: false,
-            date,
-            picked: preview.suggested_date.as_ref().map(|date| date.value),
+            released,
             picker,
-            // A version that nobody named needs a name most.
-            details: preview.version.title.is_none(),
+            channel: preview.version.channel.unwrap_or(Channel::Stable),
+            details: false,
             name,
             number,
             notes,
@@ -128,8 +125,8 @@ impl Form {
             chosen: chosen.map(|(audience, _)| audience.clone()).collect(),
             consent: self.consent,
             follows: self.follows,
-            date: self.date,
-            picked: self.picked,
+            released: self.released,
+            channel: self.channel,
             details: self.details,
             name: self.name.read(cx).value().to_string(),
             number: self.number.read(cx).value().to_string(),
@@ -141,13 +138,9 @@ impl Form {
         self.chosen = self.preview.audiences.iter().map(|audience| draft.chosen.contains(audience)).collect();
         self.consent = draft.consent || self.preview.uploads_allowed;
         self.follows = draft.follows;
-        self.date = draft.date;
-        self.picked = draft.picked;
+        self.channel = draft.channel;
         self.details = draft.details;
-        if let Some(picked) = draft.picked {
-            let date = Date::Single(picked.iso().parse().ok());
-            self.picker.update(cx, |picker, cx| picker.set_date(date, window, cx));
-        }
+        self.release(draft.released, window, cx);
         self.name.update(cx, |name, cx| name.set_value(draft.name, window, cx));
         self.number.update(cx, |number, cx| number.set_value(draft.number, window, cx));
         self.notes.update(cx, |notes, cx| notes.set_value(draft.notes, window, cx));
@@ -161,23 +154,25 @@ impl Form {
             Some("Choose at least one friend or group")
         } else if !self.consent {
             Some("Allow downloads from this PC to share")
-        } else if self.date == DateChoice::Other && self.picked.is_none() {
-            Some("Choose the release date, or leave it unknown")
         } else {
             None
         }
     }
 
-    /// The date to record, if it is not recorded already.
-    fn release_date(&self) -> Option<CalendarDate> {
-        let recorded = self.preview.version.dates.released.as_ref();
-        let certain = recorded.filter(|date| date.confidence >= Confidence::Detected).map(|date| date.value);
-        match self.date {
-            DateChoice::Unknown => None,
-            DateChoice::Suggested => self.preview.suggested_date.as_ref().map(|date| date.value),
-            DateChoice::Other => self.picked,
-        }
-        .filter(|date| Some(*date) != certain)
+    pub fn release(&mut self, date: Option<CalendarDate>, window: &mut Window, cx: &mut App) {
+        self.released = date;
+        self.picker.update(cx, |picker, cx| picker.set_date(shown_in_picker(date), window, cx));
+    }
+
+    /// The date that this PC has on record.
+    pub fn recorded(&self) -> Option<CalendarDate> {
+        certain(self.preview.version.dates.released.as_ref())
+    }
+
+    /// The day the files suggest, as long as nobody has said when it was.
+    pub fn guess(&self) -> Option<CalendarDate> {
+        let guess = self.preview.suggested_date.as_ref().filter(|date| date.confidence < Confidence::Detected)?;
+        self.released.is_none().then_some(guess.value)
     }
 
     /// Only what was changed, so that nothing is claimed that nobody said.
@@ -193,11 +188,11 @@ impl Form {
             version: VersionEdit {
                 number: changed(self.number.read(cx).value(), &version.number),
                 name: changed(self.name.read(cx).value(), &version.custom_name),
-                release_date: self.release_date(),
+                release_date: self.released.filter(|date| Some(*date) != self.recorded()),
                 notes: changed(self.notes.read(cx).value(), &version.notes),
             },
             follows: predecessor.map(|before| before.build).into_iter().collect(),
-            channel: version.channel.unwrap_or(Channel::Stable),
+            channel: self.channel,
             allow_uploads: self.consent,
         }
     }

@@ -7,24 +7,34 @@ pub mod group;
 pub mod invite;
 pub mod link_item;
 pub mod relate;
+pub mod settings;
 pub mod share;
+pub mod shortcuts;
 pub mod version_info;
 
+use gpui_kit::assets::IconName;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::Button;
 use gpui_kit::*;
 
 use crate::flows;
 use crate::nav::Dialog;
-use crate::theme::{dp, tokens};
+use crate::theme::dp;
+use crate::ui::{IconButton, dialog_title};
 
 pub trait DialogView: Render + Sized {
     fn title(&self, cx: &App) -> SharedString;
 
-    /// The button row, rebuilt with the view. By default just *Close*. Always
-    /// offer a way out here: there is no other close button.
+    /// Whether there is a button row. Without one the X in the title row and
+    /// Escape are the ways out, which every dialog has.
+    const HAS_FOOTER: bool = true;
+
+    /// Whether the view goes to the edges below the title row and scrolls by itself.
+    const FILLS: bool = false;
+
+    /// The button row, rebuilt with the view.
     fn footer(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> AnyElement {
-        crate::ui::dialog_footer(None, [close_button("Close")])
+        Empty.into_any_element()
     }
 
     /// Enter was pressed outside a button. Do the primary action unless it is
@@ -45,9 +55,16 @@ pub trait DialogView: Render + Sized {
     }
 }
 
-/// A button that closes the open dialog.
+/// A button that leaves a form: it closes the open dialog, or the tab that holds
+/// the form.
 pub fn close_button(label: &'static str) -> Button {
-    Button::new("close-dialog").label(label).on_click(|_, window, cx| window.close_dialog(cx))
+    Button::new("close-dialog").label(label).on_click(|_, window, cx| {
+        if window.has_active_dialog(cx) {
+            window.close_dialog(cx);
+        } else {
+            crate::nav::close_tab(window, cx);
+        }
+    })
 }
 
 /// The library draws open dialogs with every frame of the window, so the builder
@@ -59,19 +76,21 @@ fn show<V: DialogView>(view: Entity<V>, window: &mut Window, cx: &mut App) {
         let width = dp(view.read(cx).width()).to_pixels(window.rem_size());
         let footer = view.update(cx, |view, cx| view.footer(window, cx));
         let confirmed = view.clone();
-        dialog
-            .title(title)
-            .bg(tokens(cx).raised)
-            .w(width)
-            .overlay_closable(false)
-            .close_button(false)
+        let heading = div().flex().items_center().justify_between().gap(dp(16.0)).child(dialog_title(title)).child(
+            IconButton::new("dialog-close", IconName::X, "Close dialog")
+                .on_click(|_, window, cx| window.close_dialog(cx)),
+        );
+        let dialog = crate::ui::dialog_frame(dialog, cx).title(heading).w(width);
+        let dialog = match V::FILLS {
+            true => dialog.pb(px(0.0)).child(div().mx(dp(-24.0)).child(view.clone())),
             // The library sets the title close to the text below it.
-            .child(div().pt(dp(8.0)).child(crate::ui::fade_when_more(view.clone())))
-            .footer(footer)
-            .on_ok(move |_, window, cx| {
-                confirmed.update(cx, |view, cx| view.confirm(window, cx));
-                false
-            })
+            false => dialog.child(div().pt(dp(8.0)).child(crate::ui::fade_when_more(view.clone()))),
+        };
+        let dialog = dialog.on_ok(move |_, window, cx| {
+            confirmed.update(cx, |view, cx| view.confirm(window, cx));
+            false
+        });
+        if V::HAS_FOOTER { dialog.footer(footer) } else { dialog }
     });
     if let Some(first) = first {
         first.focus(window, cx);
@@ -88,13 +107,10 @@ pub fn open(dialog: Dialog, window: &mut Window, cx: &mut App) {
     }
     match dialog {
         Dialog::AddFolder { path } => show!(flows::add_folder::AddFolderDialog, path),
-        Dialog::Preview(source) => show!(flows::preview::PreviewDialog, source),
+        Dialog::Preview(source) => show!(flows::change::ChangeDialog, source),
         Dialog::Progress(job) => show!(flows::progress::ProgressDialog, job),
         Dialog::Recovery(transaction) => show!(flows::recovery::RecoveryDialog, transaction),
-        Dialog::PatchCreate { item, file_list } => {
-            show!(flows::patch_create::PatchCreateDialog, item, file_list)
-        }
-        Dialog::PatchOpen { file } => show!(flows::patch_open::PatchOpenDialog, file),
+        Dialog::Settings(section) => show!(settings::SettingsDialog, section),
         Dialog::ImportAddon { file, item } => {
             let view = cx.new(|cx| flows::import_addon::ImportAddonDialog::opened(file, item, window, cx));
             show(view, window, cx)
@@ -108,6 +124,6 @@ pub fn open(dialog: Dialog, window: &mut Window, cx: &mut App) {
         Dialog::Group { id } => show!(group::GroupDialog, id),
         Dialog::LinkItem { collection } => show!(link_item::LinkItemDialog, collection),
         Dialog::Cleanup { item, back_to } => show!(cleanup::CleanupDialog, item, back_to),
-        Dialog::Shortcuts => show!(crate::pages::settings::ShortcutsDialog),
+        Dialog::Shortcuts => show!(shortcuts::ShortcutsDialog),
     }
 }

@@ -5,15 +5,14 @@ use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use gpui_kit::assets::IconName as Icons;
-use gpui_kit::component::button::Button;
-use gpui_kit::component::{Disableable as _, Icon, TitleBar};
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::*;
 use udm_api::{Error, ErrorKind, Failure, explain};
 
 use crate::backend::{Opened, Opener};
-use crate::theme::{TextRole as _, dp, tokens};
-use crate::ui::{ErrorNotice, page_body};
+use crate::shell::window_controls::window_controls;
+use crate::theme::{TITLE_BAR, TextRole as _, dp, tokens};
+use crate::ui::{ButtonExt as _, FailureDetails, watermark};
 
 /// Goes on with the app once it has opened.
 pub type Ready = Rc<dyn Fn(Opened, &mut Window, &mut App)>;
@@ -39,8 +38,6 @@ fn failure(error: &Error) -> Failure {
         ErrorKind::Internal => failure.advice = ASK_FOR_HELP.into(),
         _ => {}
     }
-    // Whatever it was, the user may have done something about it.
-    failure.can_retry = true;
     failure
 }
 
@@ -164,59 +161,89 @@ fn write_details(path: &Path, text: &str) -> udm_api::Result<()> {
 }
 
 impl Render for StartupScreen {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = tokens(cx);
-        let screen = cx.weak_entity();
-        let notice = ErrorNotice::new("startup-error", self.failure.clone()).on_retry(move |window, cx| {
-            let _ = screen.update(cx, |screen, cx| screen.retry(window, cx));
+        let busy = self.trying.is_some();
+        // What is going on, or what became of saving.
+        let news = if busy { Some("Trying again…".into()) } else { self.saved.clone() };
+        let news = news.map(|words: SharedString| {
+            div().id("startup-news").role(Role::Status).aria_label(words.clone()).text_support().child(words)
         });
+        let heading = |id: &'static str, text: SharedString| {
+            div().id(id).role(Role::Heading).aria_label(text.clone()).child(text)
+        };
         let content = div()
             .flex()
             .flex_col()
             .items_start()
             .gap(dp(16.0))
+            .child(heading("startup-title", "UDM could not start".into()).aria_level(1).text_page_title())
+            .child(
+                div()
+                    .id("startup-failure")
+                    .role(Role::Alert)
+                    .aria_label(format!("{}. {}", self.failure.title, self.failure.advice))
+                    .flex()
+                    .flex_col()
+                    .gap(dp(4.0))
+                    .child(div().text_item_name().child(self.failure.title.clone()))
+                    .child(div().text_color(t.fg_muted).child(self.failure.advice.clone())),
+            )
             .child(
                 div()
                     .flex()
-                    .items_center()
-                    .gap(dp(12.0))
-                    .child(Icon::new(Icons::PowerOff).size(dp(24.0)).text_color(t.secondary))
+                    .flex_wrap()
+                    .gap(dp(8.0))
+                    // Not switched off while it tries, or the keyboard would lose
+                    // its place; a second press does nothing.
                     .child(
-                        div()
-                            .id("startup-title")
-                            .role(Role::Heading)
-                            .aria_level(1)
-                            .aria_label("UDM could not start")
-                            .text_page_title()
-                            .child("UDM could not start"),
+                        Button::new("retry")
+                            .primary()
+                            .label("Try again")
+                            .sized()
+                            .on_click(cx.listener(|screen, _, window, cx| screen.retry(window, cx))),
+                    )
+                    .child(
+                        Button::new("save-details")
+                            .label("Save details…")
+                            .sized()
+                            .off(busy || self.saving.is_some(), &t)
+                            .on_click(cx.listener(|screen, _, window, cx| screen.save_details(window, cx))),
                     ),
             )
-            .child(div().w_full().child(notice))
-            .child(
-                Button::new("save-details")
-                    .label("Save details…")
-                    .h(dp(32.0))
-                    .disabled(self.trying.is_some() || self.saving.is_some())
-                    .on_click(cx.listener(|screen, _, window, cx| screen.save_details(window, cx))),
-            )
-            .children(self.trying.is_some().then(|| {
-                let words = "Trying again…";
-                div().id("startup-trying").role(Role::Status).aria_label(words).text_support().child(words)
-            }))
-            .children(self.saved.clone().map(|words| {
-                div().id("startup-saved").role(Role::Status).aria_label(words.clone()).text_support().child(words)
-            }));
+            .children(news)
+            .child(div().w_full().child(FailureDetails::new("startup-details", &self.failure)));
         div()
             .id("startup")
             .track_focus(&self.focus)
             .size_full()
             .flex()
             .flex_col()
-            .bg(t.background)
-            .text_color(t.foreground)
+            .bg(t.bg)
+            .text_color(t.fg)
             .text_body()
-            .child(TitleBar::new().child(div().text_badge().child("UDM")))
-            .child(div().flex_1().min_h_0().child(page_body("startup-body", &self.scroll, content)))
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .h(dp(TITLE_BAR))
+                    .bg(t.surface_sunken)
+                    .child(div().flex_1().h_full().window_control_area(WindowControlArea::Drag))
+                    .child(window_controls(window, cx)),
+            )
+            .child(
+                div().relative().flex_1().min_h_0().child(watermark()).child(
+                    div()
+                        .id("startup-body")
+                        .size_full()
+                        .overflow_y_scroll()
+                        .track_scroll(&self.scroll)
+                        .flex()
+                        .flex_col()
+                        .p(dp(24.0))
+                        .child(div().w_full().max_w(dp(480.0)).m_auto().child(content)),
+                ),
+            )
     }
 }
 
@@ -260,7 +287,6 @@ mod tests {
             for wrong in ["This folder", "Settings", "Restart the app", "Check files", "Ask for it", "current task"] {
                 assert!(!text.contains(wrong), "{kind:?}: {text}");
             }
-            assert!(failure.can_retry);
         }
         assert_eq!(said(Busy, "").title, "UDM is already running");
     }

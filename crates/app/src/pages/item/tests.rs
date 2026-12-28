@@ -2,11 +2,11 @@
 
 use gpui_kit::test::{TestEventExt as _, TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{MouseButton, TestAppContext, Window, px};
-use udm_api::{Backend, BuildId, CollectionId, FollowMode, ProfileInfo, Relationship, RetentionPolicy};
+use udm_api::{Backend, BuildId, CollectionId, PatchBase, PatchTarget, ProfileInfo, Relationship, RetentionPolicy};
 use udm_core::version::RelationBasis;
 
 use crate::cli::DemoState;
-use crate::nav::{Dialog, ItemTab, Page};
+use crate::nav::{Dialog, ItemTab, PatchSides, Place};
 use crate::testing::App;
 
 /// Opened on a tab of the sample item `at` in the order of `--item`, in a window
@@ -18,7 +18,7 @@ async fn open(cx: &mut TestAppContext, at: usize, tab: ItemTab) -> (App, Collect
 async fn open_sized(cx: &mut TestAppContext, at: usize, tab: ItemTab, height: f32) -> (App, CollectionId) {
     let app = App::open(cx, height).await;
     let id = app.backend.library().expect("sample library")[at].id;
-    app.go(cx, Page::Item { id, tab });
+    app.go(cx, Place::Folder { id, tab });
     (app, id)
 }
 
@@ -40,40 +40,50 @@ impl App {
 
 #[gpui_kit::test]
 async fn a_folder_is_renamed_in_place_and_escape_keeps_the_old_name(cx: &mut TestAppContext) {
-    let (app, id) = open(cx, 0, ItemTab::Overview).await;
+    let (app, id) = open(cx, 0, ItemTab::Versions).await;
     let name = |app: &App| app.backend.item(id).expect("item").item.name;
-    app.click(cx, "Rename");
+    let rename = |cx: &mut TestAppContext| {
+        app.click(cx, "More actions");
+        app.click(cx, "Rename…");
+    };
+    rename(cx);
     app.input(cx, "HD");
     app.press(cx, "escape");
     assert_eq!(name(&app), "Project Meridian");
-    assert!(app.shows(cx, "Rename"));
 
     // The old name is selected, so typing replaces it.
-    app.click(cx, "Rename");
+    rename(cx);
     app.input(cx, "Meridian Gold");
     app.press(cx, "enter");
     assert_eq!(name(&app), "Meridian Gold");
 }
 
 #[gpui_kit::test]
-async fn both_directions_of_the_comparison_lead_on(cx: &mut TestAppContext) {
-    let (app, _) = open(cx, 0, ItemTab::Overview).await;
-    // Both directions are offered, side by side.
-    assert_eq!(app.top_of(cx, "Share my version"), app.top_of(cx, "Receive this version"));
-    app.click(cx, "Receive this version");
+async fn the_notice_offers_what_others_have_and_sharing_stays_beside_it(cx: &mut TestAppContext) {
+    let (app, _) = open(cx, 4, ItemTab::Versions).await;
+    assert!(!app.is_disabled(cx, "Share this folder"));
+    app.click(cx, "Get it: Sam's colour-graded copy");
     assert!(app.has_dialog(cx));
-    app.press(cx, "escape");
-    // The header adds nothing to these two, and the tab is right below it.
-    assert!(!app.shows(cx, "See versions"));
 }
 
 #[gpui_kit::test]
-async fn the_header_offers_only_what_the_tab_does_not(cx: &mut TestAppContext) {
-    let (app, id) = open(cx, 1, ItemTab::Overview).await;
-    let offers = |cx: &mut TestAppContext| app.act(cx, |window, _| window.find_all_by_label("Record changes…").len());
-    assert_eq!(offers(cx), 1, "in the notice about the changes");
-    app.go(cx, Page::Item { id, tab: ItemTab::Files });
-    assert_eq!(offers(cx), 1, "in the header");
+async fn only_the_most_urgent_notice_is_shown(cx: &mut TestAppContext) {
+    // An add-on was switched off and others have something: one is said.
+    let (app, id) = open(cx, 0, ItemTab::Versions).await;
+    let offered = |app: &App, cx: &mut TestAppContext| {
+        // Once in the notice and once in the row of the version.
+        app.act(cx, |window, _| window.find_all_by_label("Get it: V1.4.2").len())
+    };
+    assert_eq!(offered(&app, cx), 2);
+    assert!(!app.shows(cx, "Review add-ons"));
+    // The other parts of the folder are not about versions.
+    app.go(cx, Place::Folder { id, tab: ItemTab::Files });
+    assert_eq!(offered(&app, cx), 0);
+    app.go(cx, Place::Folder { id, tab: ItemTab::Versions });
+    app.backend.edit_versions(id, |versions| versions.retain(|version| version.peers.is_empty()));
+    cx.run_until_parked();
+    app.click(cx, "Review add-ons");
+    assert!(matches!(app.place(cx), Place::Folder { id: at, tab: ItemTab::Profiles } if at == id));
 }
 
 #[gpui_kit::test]
@@ -88,87 +98,212 @@ async fn an_offered_version_is_announced_with_a_way_to_it(cx: &mut TestAppContex
     // It slides in.
     cx.executor().advance_clock(std::time::Duration::from_millis(500));
     app.click(cx, "View");
-    assert!(matches!(app.page(cx), Page::Item { tab: ItemTab::Overview, .. }));
+    assert!(matches!(app.place(cx), Place::Folder { tab: ItemTab::Versions, .. }));
 }
 
 #[gpui_kit::test]
 async fn changed_files_can_be_recorded_or_put_back(cx: &mut TestAppContext) {
-    let (app, id) = open(cx, 1, ItemTab::Overview).await;
+    let (app, id) = open(cx, 1, ItemTab::Versions).await;
     let before = app.backend.versions(id).expect("versions").len();
-    app.click(cx, "Restore files…");
+    app.click(cx, "Restore files");
     assert!(app.has_dialog(cx), "shows first what is put back");
     app.press(cx, "escape");
-    app.click(cx, "Record changes…");
-    app.click(cx, "Record changes");
+    app.click(cx, "Keep as a new version");
+    app.click(cx, "Keep as a version");
     app.backend.advance(120.0);
     cx.run_until_parked();
     assert_eq!(app.backend.versions(id).expect("versions").len(), before + 1);
-    assert!(!app.shows(cx, "Restore files…"));
+    assert!(!app.shows(cx, "Restore files"));
 }
 
-#[gpui_kit::test]
-async fn versions_are_sorted_by_what_the_button_says(cx: &mut TestAppContext) {
-    let (app, _) = open(cx, 0, ItemTab::Versions).await;
-    let (newest, installed) = ("Receive this version: V1.4.2", "More actions: V1.4.1");
-    let unknown = "Receive this version: Unknown version";
-    assert!(app.top_of(cx, newest) < app.top_of(cx, installed));
-    assert!(app.top_of(cx, "Go back to this version: V1.3.9") < app.top_of(cx, unknown), "unknown dates come last");
-    app.click(cx, "Sort: Release date");
-    app.click(cx, "Installed");
-    assert!(app.shows(cx, "Sort: Installed"));
-    // Only the installed one has such a date.
-    assert!(app.top_of(cx, installed) < app.top_of(cx, newest));
-}
+/// The rows of the sample folder.
+const NEWEST: &str = "V1.4.2, Released December 28, 2026, 1.9 GB";
+const INSTALLED: &str = "V1.4.1, Released November 30, 2026, Installed";
 
 #[gpui_kit::test]
 async fn a_version_opens_its_details_and_offers_the_right_direction(cx: &mut TestAppContext) {
     let (app, _) = open(cx, 0, ItemTab::Versions).await;
-    assert!(app.shows(cx, "Receive this version: V1.4.2"));
-    assert!(app.shows(cx, "Go back to this version: V1.4.0"));
-    assert!(!app.shows(cx, "Go back to this version: V1.4.1"), "the installed one");
-    let (details, edit) = ("Details: V1.4.2, Released: December 28, 2026", "Edit version information: V1.4.2");
+    assert!(app.shows(cx, "Get it: V1.4.2"));
+    assert!(app.shows(cx, "Go back: V1.4.0"));
+    assert!(!app.shows(cx, "Go back: V1.4.1"), "the installed one");
+    assert!(app.top_of(cx, NEWEST) < app.top_of(cx, INSTALLED), "latest release first");
+    let edit = "Edit version information: V1.4.2";
     assert!(!app.shows(cx, edit));
-    app.click(cx, details);
+    app.click(cx, NEWEST);
     app.click(cx, edit);
     assert!(app.has_dialog(cx));
     app.press(cx, "escape");
-    app.click(cx, details);
+    app.click(cx, NEWEST);
     assert!(!app.shows(cx, edit));
 }
 
 #[gpui_kit::test]
-async fn tab_reaches_the_end_of_a_history_that_is_longer_than_the_window(cx: &mut TestAppContext) {
-    let (app, _) = open_sized(cx, 0, ItemTab::Versions, 560.0).await;
-    let last = "Follow new versions: Ahmad: tell me";
-    assert!(!app.shows(cx, last), "far below the window, so it is not drawn");
-    app.tab_to(cx, last);
-    let bottom = app.act(cx, |window, _| window.find_by_label(last).bounds().bottom());
-    assert!(bottom <= px(560.0), "scrolled into view: {bottom:?}");
+async fn two_ticked_versions_make_a_patch_from_the_older_one(cx: &mut TestAppContext) {
+    let (app, id) = open(cx, 0, ItemTab::Versions).await;
+    let build = |title: &str| {
+        let versions = app.backend.versions(id).expect("versions");
+        versions.iter().find(|v| v.title() == title).expect("known").build
+    };
+    let create = "Create patch between the ticked versions";
+    app.click(cx, "Pick for a patch: V1.4.1");
+    assert!(!app.shows(cx, create), "one is not enough");
+    app.click(cx, "Pick for a patch: V1.4.0");
+    app.press(cx, "escape");
+    assert!(!app.shows(cx, create), "Escape clears the ticks");
+
+    // Ticked newer first; the order is known, so it is turned round.
+    app.click(cx, "Pick for a patch: V1.4.1");
+    app.click(cx, "Pick for a patch: V1.4.0");
+    app.click(cx, create);
+    let sides = PatchSides {
+        from: Some(PatchBase::KnownVersion { item: id, build: build("V1.4.0") }),
+        to: Some(PatchTarget::KnownVersion { item: id, build: build("V1.4.1") }),
+    };
+    assert_eq!(app.place(cx), Place::NewPatch(sides));
 }
 
 #[gpui_kit::test]
-async fn what_to_keep_and_whom_to_follow_are_saved(cx: &mut TestAppContext) {
-    let (app, id) = open_sized(cx, 0, ItemTab::Versions, 900.0).await;
-    let item = |app: &App| app.backend.item(id).expect("item");
-    app.tab_to(cx, "Keep previous versions: The last 3");
-    app.press(cx, "enter");
-    app.click(cx, "All of them");
-    assert_eq!(item(&app).retention, RetentionPolicy::KeepAll);
+async fn a_patch_needs_the_files_of_both_versions_here(cx: &mut TestAppContext) {
+    let (app, _) = open(cx, 0, ItemTab::Versions).await;
+    app.click(cx, "Pick for a patch: V1.4.1");
+    app.click(cx, "Pick for a patch: V1.4.2");
+    assert!(app.is_disabled(cx, "Create patch between the ticked versions"));
+}
 
-    app.tab_to(cx, "Follow new versions: Ahmad: tell me");
+#[gpui_kit::test]
+async fn the_list_is_worked_with_the_keyboard(cx: &mut TestAppContext) {
+    let (app, _) = open(cx, 0, ItemTab::Versions).await;
+    app.tab_to(cx, NEWEST);
     app.press(cx, "enter");
-    app.click(cx, "Off");
-    assert!(item(&app).following.is_none());
-    // Installing by itself is never one click away.
-    app.click(cx, "Follow new versions: Off");
-    app.click(cx, "Install Alex's versions automatically…");
-    assert!(item(&app).following.is_none());
+    assert!(app.shows(cx, "Edit version information: V1.4.2"));
     app.press(cx, "enter");
-    assert!(item(&app).following.is_none(), "Enter does not agree to it");
-    app.click(cx, "Follow new versions: Off");
-    app.click(cx, "Install Alex's versions automatically…");
-    app.click(cx, "Install automatically");
-    assert_eq!(item(&app).following.map(|f| f.mode), Some(FollowMode::Install));
+    assert!(!app.shows(cx, "Edit version information: V1.4.2"));
+    app.press(cx, "space");
+    assert!(!app.shows(cx, "Edit version information: V1.4.2"), "Space only ticks");
+    app.press(cx, "down");
+    app.press(cx, "space");
+    assert!(app.shows(cx, "Create patch between the ticked versions"));
+}
+
+#[gpui_kit::test]
+async fn the_keyboard_reaches_the_end_of_a_history_of_a_hundred_versions(cx: &mut TestAppContext) {
+    let (app, id) = open_sized(cx, 8, ItemTab::Versions, 560.0).await;
+    app.backend.edit_versions(id, |versions| {
+        let installed = versions[0].clone();
+        versions.extend((1..=99).map(|n: u8| {
+            let mut version = installed.clone();
+            version.build = BuildId([n; 32]);
+            version.custom_name.as_mut().expect("the sample has a name").value = format!("Kit {n}");
+            version.title = Some(format!("Kit {n}"));
+            // Released on the days before, one after the other.
+            let day = installed.dates.released.as_ref().expect("dated").value.to_unix() - i64::from(n) * 86_400;
+            let released = version.dates.released.as_mut().expect("dated");
+            released.value = udm_api::CalendarDate::from_unix(day).expect("a valid day");
+            version.is_current = false;
+            version.relationship = Relationship::Older(RelationBasis::ReleaseHistory);
+            version.availability = udm_api::Availability::Offline;
+            version
+        }));
+    });
+    cx.run_until_parked();
+    let rows = |app: &App, cx: &mut TestAppContext| {
+        let named = |n| format!("Go back: Kit {n}");
+        (1..=99).filter(|n| app.shows(cx, &named(*n))).collect::<Vec<_>>()
+    };
+    let drawn = rows(&app, cx);
+    assert!(drawn.first() == Some(&1) && drawn.len() < 40, "only what is near is drawn: {drawn:?}");
+    app.press(cx, "tab");
+    for _ in 0..40 {
+        if app.has_focus(cx, "Winter refresh, Released September 29, 2026, Installed") {
+            break;
+        }
+        app.press(cx, "tab");
+    }
+    for _ in 0..99 {
+        app.press(cx, "down");
+    }
+    let last = app.find(cx, "Go back: Kit 99").expect("the last one is drawn");
+    assert!(last.visible() && last.bounds().bottom() <= px(560.0), "and in view: {:?}", last.bounds());
+    // One of the first and the last make a patch, whatever lies between them.
+    app.press(cx, "space");
+    app.press(cx, "up");
+    app.press(cx, "space");
+    app.click(cx, "Create patch between the ticked versions");
+    let from = Some(PatchBase::KnownVersion { item: id, build: BuildId([99; 32]) });
+    let to = Some(PatchTarget::KnownVersion { item: id, build: BuildId([98; 32]) });
+    assert_eq!(app.place(cx), Place::NewPatch(PatchSides { from, to }));
+}
+
+#[gpui_kit::test]
+async fn the_focus_stays_on_the_parts_while_the_arrows_go_through_them(cx: &mut TestAppContext) {
+    let (app, id) = open(cx, 0, ItemTab::Versions).await;
+    for _ in 0..40 {
+        if app.has_focus(cx, "Versions") {
+            break;
+        }
+        app.press(cx, "tab");
+    }
+    for (key, tab, label) in [
+        ("right", ItemTab::Profiles, "Add-ons"),
+        ("right", ItemTab::Files, "Files"),
+        ("left", ItemTab::Profiles, "Add-ons"),
+        ("left", ItemTab::Versions, "Versions"),
+    ] {
+        app.press(cx, key);
+        assert_eq!(app.place(cx), Place::Folder { id, tab });
+        assert!(app.has_focus(cx, label), "{label}");
+    }
+    app.press(cx, "tab");
+    assert!(app.has_focus(cx, NEWEST), "then into the list");
+}
+
+#[gpui_kit::test]
+async fn one_fast_scroll_goes_to_the_end_of_a_long_history(cx: &mut TestAppContext) {
+    let (app, _) = open_sized(cx, 2, ItemTab::Versions, 560.0).await;
+    assert!(app.shows(cx, "Go back: Delivery 99") && !app.shows(cx, "Go back: Delivery 1"));
+    app.scroll_down(cx, 20_000.0);
+    cx.run_until_parked();
+    let last = app.find(cx, "Go back: Delivery 1").expect("the last one is drawn");
+    assert!(last.visible() && last.bounds().bottom() <= px(560.0), "and in view: {:?}", last.bounds());
+}
+
+#[gpui_kit::test]
+async fn a_single_version_has_nothing_to_tick(cx: &mut TestAppContext) {
+    let (app, _) = open(cx, 8, ItemTab::Versions).await;
+    assert!(app.shows(cx, "Winter refresh, Released September 29, 2026, Installed"));
+    assert!(!app.shows(cx, "Pick for a patch: Winter refresh"));
+}
+
+#[gpui_kit::test]
+async fn a_disputed_release_date_is_not_shown_as_a_date(cx: &mut TestAppContext) {
+    let (app, _) = open(cx, 0, ItemTab::Versions).await;
+    app.click(cx, "V1.3.9, Release date disputed, On this PC");
+    app.click(cx, "Choose which is right: V1.3.9");
+    assert!(app.shows(cx, "September 9, 2026 · from Alex"));
+}
+
+#[gpui_kit::test]
+async fn how_many_versions_stay_is_chosen_in_the_menu(cx: &mut TestAppContext) {
+    let (app, id) = open_sized(cx, 0, ItemTab::Versions, 1000.0).await;
+    let kept = |app: &App| app.backend.item(id).expect("item").retention;
+    assert_ne!(kept(&app), RetentionPolicy::KeepAll);
+    app.click(cx, "More actions");
+    app.click(cx, "Keep previous versions");
+    app.click(cx, "All of them");
+    assert_eq!(kept(&app), RetentionPolicy::KeepAll, "nothing can be lost by keeping more");
+
+    // Keeping fewer can cost V1.3.9, so it is asked, and Enter does not agree.
+    let fewer = |cx: &mut TestAppContext| {
+        app.click(cx, "More actions");
+        app.click(cx, "Keep previous versions");
+        app.click(cx, "Only the installed one");
+    };
+    fewer(cx);
+    app.press(cx, "enter");
+    assert_eq!(kept(&app), RetentionPolicy::KeepAll);
+    fewer(cx);
+    app.click(cx, "Keep fewer");
+    assert_eq!(kept(&app), RetentionPolicy::LatestOnly);
 }
 
 #[gpui_kit::test]
@@ -194,9 +329,9 @@ async fn information_that_cannot_be_saved_stays_in_the_form(cx: &mut TestAppCont
     app.input(cx, "Harbour Fix");
     app.backend.set_mode(DemoState::Error);
     app.press(cx, "enter");
-    assert!(app.shows(cx, "Details"), "says what went wrong");
+    assert!(app.tells_failure(cx), "says what went wrong");
     app.backend.set_mode(DemoState::Full);
-    app.click(cx, "Save information");
+    app.click(cx, "Save");
     assert!(!app.has_dialog(cx));
     assert_eq!(app.title(id, build), "Harbour Fix");
 }
@@ -226,7 +361,7 @@ async fn a_disputed_date_is_settled_by_choosing(cx: &mut TestAppContext) {
     let build = disputed.expect("one is disputed").build;
     app.dialog(cx, Dialog::VersionInfo { item: id, build });
     app.click(cx, "September 9, 2026 · from Alex");
-    app.click(cx, "Save information");
+    app.click(cx, "Save");
     assert!(!app.has_dialog(cx));
     let settled = app.backend.versions(id).expect("versions").into_iter().find(|v| v.build == build);
     let settled = settled.expect("still known");
@@ -264,7 +399,7 @@ async fn a_statement_about_another_version_changes_what_is_offered(cx: &mut Test
     app.click(cx, "Save");
     assert!(!app.has_dialog(cx));
     assert_eq!(relationship(&app, other), Relationship::Older(RelationBasis::Person));
-    assert!(app.shows(cx, "Go back to this version: December Update"));
+    assert!(app.shows(cx, "Go back: December Update"));
 }
 
 #[gpui_kit::test]
@@ -292,20 +427,16 @@ async fn changing_a_switch_on_the_active_profile_asks_to_apply(cx: &mut TestAppC
 }
 
 #[gpui_kit::test]
-async fn add_ons_are_reordered_by_button_key_and_dragging(cx: &mut TestAppContext) {
+async fn add_ons_are_reordered_by_menu_key_and_dragging(cx: &mut TestAppContext) {
     let (app, id) = open(cx, 0, ItemTab::Profiles).await;
     let order = |app: &App| app.profile(id, 0).packages.iter().map(|e| e.package).collect::<Vec<_>>();
     let [textures, lighting, hud] = order(&app)[..] else { panic!("three add-ons") };
 
-    app.tab_to(cx, "Move down: HD Texture Pack");
-    app.press(cx, "enter");
+    app.click(cx, "More actions: HD Texture Pack");
+    app.click(cx, "Move down (Alt+Down)");
     assert_eq!(order(&app), [lighting, textures, hud]);
-    // At the end the pressed button is no longer possible; the other one has the focus.
-    app.press(cx, "enter");
-    assert_eq!(order(&app), [lighting, hud, textures]);
-    assert!(app.has_focus(cx, "Move up: HD Texture Pack"));
 
-    app.press(cx, "alt-up");
+    app.tab_to(cx, "Use HD Texture Pack");
     app.press(cx, "alt-up");
     app.press(cx, "alt-up");
     assert_eq!(order(&app), [textures, lighting, hud]);
@@ -314,10 +445,10 @@ async fn add_ons_are_reordered_by_button_key_and_dragging(cx: &mut TestAppContex
     assert_eq!(order(&app), [textures, lighting, hud], "only together with Alt");
 
     app.act(cx, |window, cx| {
-        // The handle is to the left of the switch.
+        // The handle is beside the switch, in the room to its left.
         let grip = |window: &Window, switch| {
             let switch = window.find_by_label(switch).bounds();
-            gpui_kit::point(switch.left() - px(20.0), switch.center().y)
+            gpui_kit::point(switch.left() - px(9.0), switch.center().y)
         };
         let (from, to) = (grip(window, "Use Old HUD"), grip(window, "Use HD Texture Pack"));
         window.drag(from, to, cx);
@@ -325,32 +456,41 @@ async fn add_ons_are_reordered_by_button_key_and_dragging(cx: &mut TestAppContex
     assert_eq!(order(&app), [hud, textures, lighting]);
 }
 
+/// Chooses another profile in the menu that is named after the one shown.
+fn show_profile(app: &App, cx: &mut TestAppContext, shown: &str, name: &str) {
+    app.click(cx, &format!("Profile: {shown}"));
+    app.click(cx, name);
+    assert!(app.shows(cx, &format!("Profile: {name}")));
+}
+
 #[gpui_kit::test]
 async fn a_profile_is_renamed_duplicated_and_deleted(cx: &mut TestAppContext) {
     let (app, id) = open(cx, 0, ItemTab::Profiles).await;
     let names = |app: &App| app.backend.profiles(id).expect("profiles").into_iter().map(|p| p.name).collect::<Vec<_>>();
-    app.click(cx, "Profile actions: Photo mode");
+    show_profile(&app, cx, "HD textures", "Photo mode");
+    app.click(cx, "Profile actions");
     app.click(cx, "Rename…");
     app.input(cx, "Screenshots");
     app.press(cx, "enter");
     assert_eq!(names(&app), ["HD textures", "Screenshots"]);
 
-    app.click(cx, "Profile actions: Screenshots");
+    app.click(cx, "Profile actions");
     app.click(cx, "Duplicate…");
     app.press(cx, "enter");
     assert_eq!(names(&app), ["HD textures", "Screenshots", "Screenshots copy"]);
 
-    app.click(cx, "Profile actions: Screenshots copy");
+    app.click(cx, "Profile actions");
     app.click(cx, "Delete profile…");
     app.press(cx, "enter");
     assert_eq!(names(&app).len(), 3, "Enter does not delete");
-    app.click(cx, "Profile actions: Screenshots copy");
+    app.click(cx, "Profile actions");
     app.click(cx, "Delete profile…");
     app.click(cx, "Delete profile");
     assert_eq!(names(&app), ["HD textures", "Screenshots"]);
 
     // The one in use cannot be deleted.
-    app.click(cx, "Profile actions: HD textures");
+    assert!(app.shows(cx, "Profile: HD textures"), "the one in use is shown again");
+    app.click(cx, "Profile actions");
     app.click(cx, "Delete profile (in use)");
     assert!(!app.has_dialog(cx));
 }
@@ -358,12 +498,13 @@ async fn a_profile_is_renamed_duplicated_and_deleted(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 async fn a_form_that_failed_stays_open_and_says_why(cx: &mut TestAppContext) {
     let (app, id) = open(cx, 0, ItemTab::Profiles).await;
-    app.click(cx, "Profile actions: Photo mode");
+    show_profile(&app, cx, "HD textures", "Photo mode");
+    app.click(cx, "Profile actions");
     app.click(cx, "Rename…");
     app.input(cx, "Photo mode two");
     app.backend.set_mode(DemoState::Error);
     app.press(cx, "enter");
-    assert!(app.shows(cx, "Details"), "says what went wrong");
+    assert!(app.tells_failure(cx), "says what went wrong");
     app.backend.set_mode(DemoState::Full);
     app.press(cx, "enter");
     assert!(!app.shows(cx, "Name of the profile"));
@@ -375,16 +516,16 @@ async fn an_add_on_that_is_made_joins_the_profile_switched_off(cx: &mut TestAppC
     let (app, id) = open(cx, 1, ItemTab::Profiles).await;
     app.backend.create_profile(id, "Tuned", &[]).expect("created");
     cx.run_until_parked();
-    app.click(cx, "Show Tuned");
+    show_profile(&app, cx, "Original files", "Tuned");
     app.click(cx, "Add add-on…");
-    app.click(cx, "What is changed in this folder now");
-    app.click(cx, "Review files");
+    app.click(cx, "Other ways to add one");
+    app.click(cx, "What changed in this folder");
     app.advance(cx, 2.0);
     app.click(cx, "Add add-on");
     app.advance(cx, 10.0);
-    // The profile that was open is the one that is offered.
-    app.click(cx, "Add it to a profile");
-    app.click(cx, "Add to profile");
+    // The profile that was open is the one offered first.
+    app.click(cx, "Add to a profile");
+    app.click(cx, "Tuned");
     let entries = app.profile(id, 0).packages;
     assert_eq!(entries.len(), 1);
     assert!(!entries[0].enabled, "nothing is switched on by itself");
@@ -394,6 +535,7 @@ async fn an_add_on_that_is_made_joins_the_profile_switched_off(cx: &mut TestAppC
 async fn a_new_profile_needs_a_name_of_its_own(cx: &mut TestAppContext) {
     let (app, id) = open(cx, 0, ItemTab::Profiles).await;
     let count = |app: &App| app.backend.profiles(id).expect("profiles").len();
+    app.click(cx, "Profile actions");
     app.click(cx, "New profile…");
     app.press(cx, "enter");
     app.input(cx, "Photo mode");
@@ -403,7 +545,7 @@ async fn a_new_profile_needs_a_name_of_its_own(cx: &mut TestAppContext) {
     app.press(cx, "enter");
     assert_eq!(count(&app), 3);
     // The new one is shown.
-    assert!(app.shows(cx, "Profile actions: Photo mode two"));
+    assert!(app.shows(cx, "Profile: Photo mode two"));
 }
 
 #[gpui_kit::test]
@@ -420,7 +562,7 @@ async fn patterns_are_checked_before_they_are_saved(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 async fn removing_from_the_library_asks_first_and_says_the_files_stay(cx: &mut TestAppContext) {
-    let (app, id) = open(cx, 0, ItemTab::Overview).await;
+    let (app, id) = open(cx, 0, ItemTab::Versions).await;
     app.click(cx, "More actions");
     app.click(cx, "Remove from library…");
     assert!(app.has_dialog(cx));
@@ -431,7 +573,7 @@ async fn removing_from_the_library_asks_first_and_says_the_files_stay(cx: &mut T
     app.click(cx, "Remove from library…");
     app.click(cx, "Remove from library");
     assert!(app.backend.item(id).is_err());
-    assert_eq!(app.page(cx), Page::Library);
+    assert_eq!(app.place(cx), Place::Home);
 }
 
 #[gpui_kit::test]
@@ -442,9 +584,9 @@ async fn an_empty_folder_says_so_and_offers_nothing_that_cannot_work(cx: &mut Te
     let id = offer.collection;
     app.backend.link_shared_item(id, udm_api::LinkTarget::NewFolder("D:/Games/new".into())).expect("linked");
     cx.run_until_parked();
-    app.go(cx, Page::Item { id, tab: ItemTab::Overview });
+    app.go(cx, Place::Folder { id, tab: ItemTab::Versions });
     assert!(app.is_disabled(cx, "Share this folder"));
-    app.click(cx, "See versions");
-    app.go(cx, Page::Item { id, tab: ItemTab::Profiles });
+    assert!(app.is_disabled(cx, "Create patch"));
+    app.go(cx, Place::Folder { id, tab: ItemTab::Profiles });
     assert!(!app.shows(cx, "Add add-on…"));
 }

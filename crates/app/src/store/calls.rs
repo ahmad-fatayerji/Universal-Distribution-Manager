@@ -69,7 +69,7 @@ pub fn perform<T: Send + 'static>(
 ) {
     perform_then(window, cx, work, move |_, window, cx| {
         if let Some(text) = confirmation {
-            crate::ui::toast(window, cx, text);
+            crate::nav::report(text, window, cx);
         }
     });
 }

@@ -202,7 +202,7 @@ impl State {
         }
     }
 
-    /// Installs what `preview` says, and remembers it for the Transfers page.
+    /// Installs what `preview` says, and remembers it for the *Activity* panel.
     pub fn start_install(
         &mut self,
         preview: &UpdatePreview,

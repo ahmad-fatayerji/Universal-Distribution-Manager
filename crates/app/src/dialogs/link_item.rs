@@ -4,7 +4,6 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use gpui_kit::component::Disableable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::radio::{Radio, RadioGroup};
@@ -18,10 +17,10 @@ use udm_api::{
 use super::{DialogView, close_button};
 use crate::nav::{self, Dialog};
 use crate::store::{StoreEvent, run_in};
-use crate::theme::dp;
+use crate::theme::{dp, tokens};
 use crate::ui::{
-    ErrorNotice, FormField, PathChanged, PathField, PathKind, VersionTitle, answer_footer, card, dialog_footer,
-    dialog_part, hint,
+    ButtonExt as _, Disclosure, ErrorNotice, FormField, PathChanged, PathField, VersionTitle, answer_footer,
+    date_words, dialog_footer, dialog_part, hint,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -42,6 +41,8 @@ pub struct LinkItemDialog {
     existing: Entity<PathField>,
     new_folder: Entity<PathField>,
     follow: bool,
+    /// The rarer choices are shown.
+    details: bool,
     /// The path asked about and what is there.
     inspected: Option<(PathBuf, udm_api::Result<FolderSuggestion>)>,
     inspecting: Option<Task<()>>,
@@ -53,8 +54,8 @@ pub struct LinkItemDialog {
 
 impl LinkItemDialog {
     pub fn new(collection: CollectionId, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let existing = cx.new(|cx| PathField::new(PathKind::Folder, "Folder you already have", window, cx));
-        let new_folder = cx.new(|cx| PathField::new(PathKind::Folder, "New folder", window, cx));
+        let existing = cx.new(|cx| PathField::new("Folder you already have", window, cx));
+        let new_folder = cx.new(|cx| PathField::new("New folder", window, cx));
         let store = crate::app::store(cx);
         let mut _subscriptions = vec![cx.subscribe(&store, |dialog: &mut Self, _, event: &StoreEvent, cx| {
             if matches!(event, StoreEvent::Library) {
@@ -76,6 +77,7 @@ impl LinkItemDialog {
             existing,
             new_folder,
             follow: false,
+            details: false,
             inspected: None,
             inspecting: None,
             linking: None,
@@ -246,9 +248,9 @@ impl LinkItemDialog {
             peers => format!("{} · {} can send it", format::bytes(version.full_size), peer_names(peers)),
         };
         if let [only] = offer.versions.as_slice() {
-            return dialog_part("What you receive", "What you receive").child(
-                card(cx).p(dp(12.0)).child(VersionTitle::new(only.label()).wrap()).child(hint(about(only), cx)),
-            );
+            return dialog_part("What you get", "What you get")
+                .child(VersionTitle::new(only.label()).wrap())
+                .child(hint(about(only), cx));
         }
         let builds: Vec<BuildId> = offer.versions.iter().map(|version| version.build).collect();
         let list = RadioGroup::vertical("versions")
@@ -262,7 +264,7 @@ impl LinkItemDialog {
                 Radio::new(SharedString::from(format!("version-{}", version.build)))
                     .label(version.title().to_string())
                     .py(dp(6.0))
-                    .child(hint(format!("{} · {}", version.dates.headline(), about(version)), cx))
+                    .child(hint(format!("{} · {}", date_words(&version.dates.headline()), about(version)), cx))
             }));
         dialog_part("Which version?", "Which version?").child(list)
     }
@@ -346,7 +348,7 @@ impl DialogView for LinkItemDialog {
             .primary()
             .label("Compare and continue")
             .loading(self.linking.is_some())
-            .disabled(missing.is_some())
+            .off(missing.is_some(), &tokens(cx))
             .track_focus(&self.primary)
             .on_click(cx.listener(|dialog, _, window, cx| dialog.go_on(window, cx)));
         answer_footer(
@@ -384,16 +386,25 @@ impl Render for LinkItemDialog {
             .child(self.versions(&offer, cx))
             .child(self.places(&offer, cx))
             .when_some(publisher, |body, name| {
-                body.child(
-                    Checkbox::new("follow")
-                        .label(format!("Tell me when {name} shares a new version"))
-                        .checked(self.follow)
-                        .py(dp(8.0))
-                        .on_change(cx.listener(|dialog, on: &bool, _, cx| {
-                            dialog.follow = *on;
-                            cx.notify();
-                        })),
-                )
+                let open = self.details;
+                let toggle = Disclosure::new("link-details", "Details", open)
+                    .accessible_name("Details: more choices")
+                    .on_toggle(cx.listener(|dialog, _, _, cx| {
+                        dialog.details = !dialog.details;
+                        cx.notify();
+                    }));
+                body.child(toggle).when(open, |body| {
+                    body.child(
+                        Checkbox::new("follow")
+                            .label(format!("Tell me when {name} shares a new version"))
+                            .checked(self.follow)
+                            .py(dp(8.0))
+                            .on_change(cx.listener(|dialog, on: &bool, _, cx| {
+                                dialog.follow = *on;
+                                cx.notify();
+                            })),
+                    )
+                })
             })
     }
 }

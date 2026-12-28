@@ -1,119 +1,100 @@
-//! The steps of the add-on dialog as they look.
+//! The add-on dialog as it looks.
 
 use gpui_kit::TestSupportExt as _;
+use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::radio::{Radio, RadioGroup};
-use gpui_kit::component::select::Select;
-use gpui_kit::component::{Disableable as _, WindowExt as _};
-use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::*;
 
-use super::super::parts::say;
+use super::super::parts::{muted, say};
 use super::after::After;
 use super::{ImportAddonDialog, Source, Stage};
 use crate::dialogs::{DialogView, close_button};
-use crate::nav::{self, ItemTab, Page};
-use crate::theme::{dp, tokens};
+use crate::nav::{self, ItemTab, Place};
+use crate::theme::tokens;
 use crate::ui::{
-    ErrorNotice, FormField, Notice, SkeletonRows, answer_footer, dialog_body, dialog_part, hint, text_input,
+    ButtonExt as _, DropZone, ErrorNotice, FormField, SkeletonRows, answer_footer, dialog_body, menu_item, text_input,
 };
 
-/// What each source is called and what it means, in one sentence.
-fn words(source: Source) -> (&'static str, &'static str) {
-    match source {
-        Source::Folder => (
-            "A folder with changed files",
-            "Its files are laid over your original files, and only what differs is kept.",
-        ),
-        Source::Copy => ("A modified copy", "A whole copy that you changed; files missing from it count as removed."),
-        Source::Changes => (
-            "What is changed in this folder now",
-            "The files that differ from the installed version become the add-on.",
-        ),
-        Source::File => ("An add-on file", "Made by somebody with this app; it is taken as it is."),
-    }
-}
-
-/// What happens to the folder when its own changes become an add-on.
-const CHANGES_STAY: &str = "Your folder is not changed: your changes stay where they are and a copy of them is \
-                            stored. To have the original files back afterwards, use Restore files on the Overview tab.";
-
-const NOT_IN_USE: &str = "It is stored but not in use. Nothing is switched on, and your files have not changed.";
-
 impl ImportAddonDialog {
-    fn choosing(&self, cx: &mut Context<Self>) -> Div {
-        if self.opened.is_some() {
-            let empty = crate::app::store(cx).read(cx).library().ready().is_some_and(|items| items.is_empty());
-            return dialog_body().child(say("import-what", self.about_file())).child(
-                FormField::new("Folder it is for")
-                    .help("The one that it was made for. Its files are compared with that folder.")
-                    .error(empty.then_some("Your library is empty. Add the folder first, then open this file again."))
-                    .child(
-                        Select::new(&self.items)
-                            .placeholder("Choose a folder")
-                            .accessibility_label("Folder it is for")
-                            .bg(tokens(cx).surface),
-                    ),
-            );
+    fn choosing(&self, cx: &mut Context<Self>) -> AnyElement {
+        if self.ask_folder {
+            return self.folders();
         }
-        let sources = Source::ALL.map(|source| {
-            let (label, help) = words(source);
-            Radio::new(label).label(label).py(dp(6.0)).child(hint(help, cx))
-        });
-        let selected = Source::ALL.iter().position(|source| *source == self.source);
-        let radios = RadioGroup::vertical("addon-source")
-            .gap(dp(4.0))
-            .selected_index(selected)
-            .on_change(cx.listener(|dialog, at: &usize, _, cx| {
-                dialog.source = Source::ALL[(*at).min(Source::ALL.len() - 1)];
-                dialog.failure = None;
-                cx.notify();
-            }))
-            .children(sources);
-        let label = words(self.source).0;
-        dialog_body()
-            .child(dialog_part("source", "Where do its files come from?").child(radios))
-            .children(self.path_field().map(|field| FormField::new(label).child(field.clone())))
-            .when(self.source == Source::Changes, |body| body.child(say("changes-stay", CHANGES_STAY)))
+        let dialog = cx.entity();
+        let drop = DropZone::new("addon-drop", "Drop a folder of changed files here", {
+            let dialog = dialog.clone();
+            move |paths, window, cx| {
+                let Some(path) = paths.into_iter().next() else { return };
+                let is_addon = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("udmaddon"));
+                let source = if is_addon { Source::File } else { Source::Folder };
+                dialog.update(cx, |dialog, cx| dialog.take(source, Some(path), window, cx));
+            }
+        })
+        .action(
+            Button::new("addon-folder")
+                .label("Choose folder")
+                .sized()
+                .track_focus(&self.primary)
+                .on_click(cx.listener(|dialog, _, window, cx| dialog.browse(Source::Folder, window, cx))),
+        )
+        .action(
+            Button::new("addon-other")
+                .label("Other ways")
+                .accessibility_label("Other ways to add one")
+                .sized()
+                .dropdown_caret(true)
+                .dropdown_menu(move |menu, _, _| {
+                    let entry = |label: &'static str, source: Source| -> PopupMenuItem {
+                        let dialog = dialog.clone();
+                        menu_item(label).on_click(move |_, window, cx| {
+                            dialog.update(cx, |dialog, cx| match source {
+                                Source::Changes => dialog.take(source, None, window, cx),
+                                _ => dialog.browse(source, window, cx),
+                            })
+                        })
+                    };
+                    menu.item(entry("A modified copy…", Source::Copy))
+                        .item(entry("What changed in this folder", Source::Changes))
+                        .item(entry("An add-on file…", Source::File))
+                }),
+        );
+        dialog_body().child(drop).into_any_element()
     }
 
-    fn about_file(&self) -> String {
-        let file = self.opened.as_deref().and_then(|file| file.file_name());
-        let file = file.map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
-        format!("{file} is an add-on. Adding it does not change your files.")
+    /// Which folder an opened file is for, which the file does not say.
+    fn folders(&self) -> AnyElement {
+        let body = dialog_body();
+        let body = match &self.folders {
+            None => body.child(SkeletonRows::new(3)),
+            Some((_, ids)) if ids.is_empty() => {
+                body.child(say("import-none", "Add the folder it was made for first, then open this file again."))
+            }
+            Some((list, _)) => {
+                body.child(say("import-which", "Which folder is it for?").test_support()).child(list.clone())
+            }
+        };
+        body.into_any_element()
     }
 
     fn review_body(&self, files: &Entity<super::list::Files>, cx: &mut Context<Self>) -> Div {
         let list = files.read(cx);
         if list.len() == 0 {
-            return dialog_body().child(
-                Notice::info("addon-nothing", "Nothing is different")
-                    .text("There are no files here that differ from your folder, so there is no add-on to make."),
-            );
+            let text = "Nothing there differs from your folder, so there is no add-on to make.";
+            return dialog_body().child(say("addon-nothing", text));
         }
-        let (total, count, choosable) = (list.total(), list.len(), list.choosable());
-        let intro = match (choosable, self.opened.is_some()) {
-            (_, true) => self.about_file(),
-            (false, false) => "An add-on file is taken as it is. These are the files in it.".into(),
-            (true, false) => {
-                "These files make up the add-on. Files that look private are left out unless you tick them.".into()
-            }
-        };
+        let (total, count) = (list.total(), list.len());
+        let changes = matches!(self.reviewed, Some(udm_api::PackageSource::CurrentChanges));
+        let private = list.has_private();
         dialog_body()
-            .child(say("addon-intro", intro))
+            .children(changes.then(|| muted("Your folder stays as it is; a copy of your changes is stored.", cx)))
+            .child(files.clone())
             .child(
                 div()
-                    .flex()
-                    .flex_col()
-                    .gap(dp(8.0))
-                    .child(files.clone())
-                    .child(say("addon-total", total.words(count)).test_support()),
+                    .child(say("addon-total", total.words(count)).test_support())
+                    .children(private.then(|| muted("Private-looking files are left out unless ticked.", cx))),
             )
-            .child(
-                FormField::new("Name")
-                    .help("How it is listed among your add-ons.")
-                    .child(text_input(&self.name, "Name", cx)),
-            )
+            .child(FormField::new("Name").child(text_input(&self.name, "Name", cx)))
     }
 
     fn adding_body(&self, run: &Entity<super::super::run::JobRun>, cx: &mut Context<Self>) -> Div {
@@ -122,36 +103,11 @@ impl ImportAddonDialog {
             return body;
         }
         match &self.after {
-            After::Added(profile) => body.child(say(
-                "import-placed",
-                format!(
-                    "It is in {profile}, switched off. Switch it on there; you see what changes before it is applied."
-                ),
-            )),
-            After::Choosing { profiles, chosen } => {
-                let name = self.name.read(cx).value();
-                let new = format!("A new profile called {}", name.trim());
-                let radios = RadioGroup::vertical("addon-profile")
-                    .gap(dp(0.0))
-                    .selected_index(Some(*chosen))
-                    .on_change(cx.listener(|dialog, at: &usize, _, cx| {
-                        if let After::Choosing { chosen, .. } = &mut dialog.after {
-                            *chosen = *at;
-                            cx.notify();
-                        }
-                    }))
-                    .children(
-                        profiles
-                            .iter()
-                            .map(|(id, name)| {
-                                Radio::new(("profile", id.0.as_u128() as u64)).label(name.clone()).py(dp(8.0))
-                            })
-                            .chain([Radio::new("profile-new").label(new).py(dp(8.0))]),
-                    );
-                body.child(say("import-off", NOT_IN_USE))
-                    .child(dialog_part("which-profile", "Which profile gets it?").child(radios))
+            After::Added(profile) => body.child(say("import-placed", format!("It is in {profile}, switched off."))),
+            After::Choosing { list, .. } => {
+                body.child(say("which-profile", "Which profile gets it?")).child(list.clone())
             }
-            _ => body.child(say("import-off", NOT_IN_USE)),
+            _ => body.child(say("import-off", "It is not switched on yet.")),
         }
     }
 }
@@ -164,45 +120,39 @@ impl DialogView for ImportAddonDialog {
     fn footer(&mut self, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let failure = self.failure.clone().map(|failure| ErrorNotice::new("import-error", failure));
         let back = |cx: &mut Context<Self>| {
-            Button::new("import-back").label("Back").on_click(cx.listener(|dialog, _, window, cx| {
-                dialog.back(window, cx);
-            }))
+            Button::new("import-back")
+                .label("Back")
+                .on_click(cx.listener(|dialog, _, window, cx| dialog.back(window, cx)))
         };
         let primary = |label: &'static str, focus: &FocusHandle| {
             Button::new("import-next").primary().label(label).track_focus(focus)
         };
-        let (reason, buttons) = match &self.stage {
-            Stage::Choosing => {
-                let reason = self.from(cx).err();
-                let go = primary("Review files", &self.primary)
-                    .disabled(reason.is_some())
-                    .on_click(cx.listener(|dialog, _, window, cx| dialog.review(window, cx)));
-                (reason, vec![close_button("Cancel"), go])
-            }
-            Stage::Reading => (None, vec![close_button("Cancel")]),
+        let mut reason = None;
+        let buttons = match &self.stage {
+            Stage::Choosing => vec![close_button("Cancel")],
+            Stage::Reading => vec![close_button("Cancel").track_focus(&self.primary)],
             Stage::Failed(_) => {
                 let back = self.can_go_back().then(|| back(cx));
-                (None, back.into_iter().chain([close_button("Close")]).collect())
+                back.into_iter().chain([close_button("Close").track_focus(&self.primary)]).collect()
             }
             Stage::Review(files) => {
                 let files = files.clone();
                 let mut buttons: Vec<Button> = self.can_go_back().then(|| back(cx)).into_iter().collect();
                 let list = files.read(cx);
                 if list.len() == 0 {
-                    buttons.push(close_button("Close"));
-                    (None, buttons)
+                    buttons.push(close_button("Close").track_focus(&self.primary));
                 } else {
-                    let reason = self.missing(list, cx);
+                    reason = self.missing(list, cx);
                     let busy = self.request.is_some();
                     buttons.push(close_button("Cancel"));
                     buttons.push(
                         primary("Add add-on", &self.primary)
                             .loading(busy)
-                            .disabled(reason.is_some() || busy)
+                            .off(reason.is_some() || busy, &tokens(cx))
                             .on_click(cx.listener(|dialog, _, window, cx| dialog.add(window, cx))),
                     );
-                    (reason, buttons)
                 }
+                buttons
             }
             Stage::Adding(_, run) => {
                 let run = run.read(cx);
@@ -214,57 +164,42 @@ impl DialogView for ImportAddonDialog {
                         After::NotAsked | After::Loading => {
                             buttons.push(close_button("Done"));
                             buttons.push(
-                                primary("Add it to a profile", &self.primary)
+                                primary("Add to a profile", &self.primary)
                                     .loading(matches!(self.after, After::Loading))
                                     .on_click(cx.listener(|dialog, _, window, cx| dialog.ask_profile(window, cx))),
                             );
                         }
                         After::Choosing { .. } | After::Saving => {
-                            buttons.push(close_button("Done"));
-                            buttons.push(
-                                primary("Add to profile", &self.primary)
-                                    .loading(matches!(self.after, After::Saving))
-                                    .on_click(cx.listener(|dialog, _, window, cx| dialog.add_to_profile(window, cx))),
-                            );
+                            buttons.push(close_button("Done").track_focus(&self.primary));
                         }
                         After::Added(_) => {
                             let item = self.item;
                             buttons.push(close_button("Done").track_focus(&self.primary));
-                            buttons.push(Button::new("import-show").primary().label("Show profiles").on_click(
+                            buttons.push(Button::new("import-show").label("Show add-ons").on_click(
                                 move |_, window, cx| {
                                     window.close_dialog(cx);
                                     if let Some(id) = item {
-                                        nav::go(Page::Item { id, tab: ItemTab::Profiles }, window, cx);
+                                        nav::go(Place::Folder { id, tab: ItemTab::Profiles }, window, cx);
                                     }
                                 },
                             ));
                         }
                     }
                 }
-                (None, buttons)
+                buttons
             }
         };
         answer_footer(failure, reason, buttons, cx)
     }
 
     fn confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        match self.stage {
-            Stage::Choosing => self.review(window, cx),
-            Stage::Review(_) => self.add(window, cx),
-            _ => {}
+        if matches!(self.stage, Stage::Review(_)) {
+            self.add(window, cx);
         }
     }
 
     fn initial_focus(&self, cx: &App) -> Option<FocusHandle> {
-        Some(match &self.stage {
-            Stage::Choosing if self.opened.is_some() => self.items.focus_handle(cx),
-            Stage::Choosing => self.folder.read(cx).focus_handle(cx),
-            _ => self.primary.clone(),
-        })
-    }
-
-    fn width(&self) -> f32 {
-        600.0
+        Some(self.starting_focus(cx))
     }
 }
 
@@ -273,16 +208,19 @@ impl Render for ImportAddonDialog {
         match &self.stage {
             Stage::Choosing => self.choosing(cx),
             Stage::Reading => dialog_body()
-                .child(say("addon-reading", "Working out what would be in it. Your files are only read."))
-                .child(SkeletonRows::new(3)),
-            Stage::Failed(failure) => dialog_body().child(ErrorNotice::new("addon-error", failure.clone())),
+                .child(say("addon-reading", "Looking at the files. They are only read."))
+                .child(SkeletonRows::new(3))
+                .into_any_element(),
+            Stage::Failed(failure) => {
+                dialog_body().child(ErrorNotice::new("addon-error", failure.clone())).into_any_element()
+            }
             Stage::Review(files) => {
                 let files = files.clone();
-                self.review_body(&files, cx)
+                self.review_body(&files, cx).into_any_element()
             }
             Stage::Adding(_, run) => {
                 let run = run.clone();
-                self.adding_body(&run, cx)
+                self.adding_body(&run, cx).into_any_element()
             }
         }
     }

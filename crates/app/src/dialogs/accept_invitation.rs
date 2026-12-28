@@ -2,7 +2,6 @@
 //! what, and only then accept.
 
 use gpui_kit::assets::IconName as Icons;
-use gpui_kit::component::Disableable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::spinner::Spinner;
@@ -11,13 +10,11 @@ use gpui_kit::*;
 use udm_api::{ErrorKind, Failure, InvitationInfo, JobId, JobState};
 
 use super::{DialogView, close_button};
-use crate::pages::friends::sharing_is_off;
-use crate::pages::friends::words;
+use crate::panels::people::sharing_is_off;
+use crate::panels::people::{avatar, words};
 use crate::store::{JobWatch, perform, run, run_in};
 use crate::theme::{TextRole as _, dp, tokens};
-use crate::ui::{
-    ErrorNotice, FormField, IconTile, KeyValueList, Notice, answer_footer, card, dialog_footer, hint, text_input,
-};
+use crate::ui::{ButtonExt as _, ErrorNotice, FormField, Notice, answer_footer, dialog_footer, hint, text_input};
 
 /// What the text in the field turned out to be.
 enum Inspection {
@@ -183,23 +180,14 @@ impl AcceptInvitationDialog {
             .is_some()
             .then(|| format!("{}. {}", words::role_name(info.role), words::role_ability(info.role)));
         let expires = words::day(info.expires).map_or_else(String::new, |day| day.to_string());
-        card(cx)
-            .p(dp(16.0))
-            .gap(dp(16.0))
-            .child(
-                div().flex().items_center().gap(dp(12.0)).child(IconTile::new(info.from.clone())).child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .child(div().text_item_name().child(format!("{} invites you", info.from)))
-                        .child(hint(what, cx)),
-                ),
-            )
-            .child(
-                role.into_iter()
-                    .fold(KeyValueList::new(), |list, role| list.row("Your role", role))
-                    .row("Valid until", expires),
-            )
+        div().flex().items_center().gap(dp(12.0)).child(avatar(&info.from, true, cx)).child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .child(div().text_item_name().child(format!("{} invites you {what}", info.from)))
+                .children(role.map(|role| hint(format!("Your role: {role}"), cx)))
+                .child(hint(format!("Valid until {expires}"), cx)),
+        )
     }
 
     fn entering(&self, cx: &mut Context<Self>) -> Div {
@@ -269,7 +257,7 @@ impl DialogView for AcceptInvitationDialog {
                     .primary()
                     .label("Accept invitation")
                     .loading(self.accepting)
-                    .disabled(self.usable().is_none())
+                    .off(self.usable().is_none(), &tokens(cx))
                     .track_focus(&self.primary)
                     .on_click(cx.listener(|dialog, _, window, cx| dialog.accept(window, cx)));
                 answer_footer(

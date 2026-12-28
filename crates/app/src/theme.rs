@@ -1,46 +1,60 @@
-//! The tokens of `docs/design/MASTER.md`. This is the only file with literal
-//! colours. They are written onto gpui-component's theme so that its controls
-//! follow them, and the extra ones are read through [`tokens`].
+//! The colours, type and measures of `docs/design/MASTER.md`, which follow Veil
+//! (`veil-theme`). This is the only file with literal colours. The tokens are
+//! written onto gpui-component's theme so that its controls follow them, and are
+//! read through [`tokens`].
 
 use std::sync::{Arc, LazyLock};
 
+use gpui_kit::component::Edges;
 use gpui_kit::component::theme::{Theme, ThemeColor, ThemeMode};
-use gpui_kit::{Anchor, App, FontFeatures, Global, Hsla, Rems, Window, WindowAppearance, px, rems, rgb, rgba};
+use gpui_kit::{
+    Anchor, App, BoxShadow, FontFeatures, Global, Hsla, Rems, Rgba, Window, WindowAppearance, point, px, rems, rgb,
+    rgba,
+};
 use udm_api::{Settings, TextScale, ThemeChoice};
+
+use crate::system::{AccentPalette, System};
 
 /// Base rem size; gpui-component measures its controls in rems, so scaling it
 /// scales text and controls together.
 const BASE_FONT: f32 = 16.0;
 
-/// In design pixels; see [`dp`].
-pub const SIDEBAR_WIDTH: f32 = 208.0;
 /// Content is at most this wide, and centred from there on.
-pub const CONTENT_WIDTH: f32 = 960.0;
+pub const CONTENT_WIDTH: f32 = 760.0;
+/// The side panel.
+pub const PANEL_WIDTH: f32 = 300.0;
+pub const TITLE_BAR: f32 = 40.0;
+pub const STATUS_BAR: f32 = 36.0;
 
-/// Colours that gpui-component has no slot for.
-#[derive(Debug, Clone, Copy)]
+pub const FONT_UI: &str = "Segoe UI Variable Text";
+pub const FONT_DISPLAY: &str = "Segoe UI Variable Display";
+pub const FONT_MONO: &str = "Cascadia Code";
+
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Tokens {
-    pub background: Hsla,
+    pub dark: bool,
+    pub bg: Hsla,
     pub surface: Hsla,
-    pub raised: Hsla,
-    pub muted: Hsla,
-    pub foreground: Hsla,
-    pub secondary: Hsla,
+    pub surface_raised: Hsla,
+    pub surface_sunken: Hsla,
+    pub fg: Hsla,
+    pub fg_muted: Hsla,
     pub border: Hsla,
-    pub control_border: Hsla,
-    pub primary: Hsla,
-    pub on_primary: Hsla,
-    pub link: Hsla,
+    pub border_strong: Hsla,
+    pub hover: Hsla,
+    pub pressed: Hsla,
+    pub accent: Hsla,
+    pub accent_hover: Hsla,
+    pub on_accent: Hsla,
+    pub accent_soft: Hsla,
+    pub danger: Hsla,
+    pub danger_hover: Hsla,
+    pub on_danger: Hsla,
+    pub caption_close: Hsla,
+    pub on_caption_close: Hsla,
     pub success: Hsla,
     pub warning: Hsla,
-    pub danger: Hsla,
-    pub bar_here: Hsla,
-    pub bar_download: Hsla,
-    /// Kept versions: on this PC like `bar_here`, so a quieter tone of it.
-    pub bar_kept: Hsla,
-    pub bar_other: Hsla,
-    /// Quiet tint and its ink for item tiles, picked by name.
-    pub tiles: [(Hsla, Hsla); 6],
+    pub scrim: Hsla,
 }
 
 impl Global for Tokens {}
@@ -53,189 +67,310 @@ fn hex(value: u32) -> Hsla {
     rgb(value).into()
 }
 
-fn light() -> Tokens {
-    Tokens {
-        background: hex(0xF6F8FB),
-        surface: hex(0xFFFFFF),
-        raised: hex(0xFFFFFF),
-        muted: hex(0xEDF1F7),
-        foreground: hex(0x0F172A),
-        secondary: hex(0x475569),
-        border: hex(0xD5DDE8),
-        control_border: hex(0x75839A),
-        primary: hex(0x2563EB),
-        on_primary: hex(0xFFFFFF),
-        link: hex(0x1D4ED8),
-        success: hex(0x047857),
-        warning: hex(0x9A4A05),
-        danger: hex(0xB91C1C),
-        bar_here: hex(0x0F766E),
-        bar_download: hex(0xD97706),
-        bar_kept: hex(0x4F9C94),
-        bar_other: hex(0x6B7A90),
-        tiles: [
-            (hex(0xDBEAFE), hex(0x1E40AF)),
-            (hex(0xCCFBF1), hex(0x115E59)),
-            (hex(0xFEF3C7), hex(0x92400E)),
-            (hex(0xEDE9FE), hex(0x5B21B6)),
-            (hex(0xFFE4E6), hex(0x9F1239)),
-            (hex(0xE2E8F0), hex(0x334155)),
-        ],
-    }
+fn alpha(value: u32) -> Hsla {
+    rgba(value).into()
 }
 
-impl Tokens {
-    /// Behind a row of a list under the pointer. Weaker than `muted`, so that the
-    /// badges on the row stay visible.
-    pub fn row_hover(&self) -> Hsla {
-        self.surface.blend(self.muted.opacity(0.5))
+fn light() -> Tokens {
+    Tokens {
+        dark: false,
+        bg: hex(0xF3F3F3),
+        surface: hex(0xFFFFFF),
+        surface_raised: hex(0xFFFFFF),
+        surface_sunken: hex(0xEBEBEB),
+        fg: hex(0x1A1A1A),
+        fg_muted: hex(0x5C5C5C),
+        border: hex(0xE5E5E5),
+        border_strong: hex(0xD1D1D1),
+        hover: alpha(0x0000000A),
+        pressed: alpha(0x00000012),
+        accent: hex(0x0F62D6),
+        accent_hover: hex(0x0D55BB),
+        on_accent: hex(0xFFFFFF),
+        accent_soft: hex(0xE8F0FC),
+        danger: hex(0xC42B1C),
+        danger_hover: hex(0xA92416),
+        on_danger: hex(0xFFFFFF),
+        caption_close: hex(0xC42B1C),
+        on_caption_close: hex(0xFFFFFF),
+        success: hex(0x0F7B0F),
+        warning: hex(0x9D5D00),
+        scrim: alpha(0x00000066),
     }
 }
 
 fn dark() -> Tokens {
     Tokens {
-        background: hex(0x0B1120),
-        surface: hex(0x131C2E),
-        raised: hex(0x1B2740),
-        muted: hex(0x1E2A42),
-        foreground: hex(0xF1F5F9),
-        secondary: hex(0xA3B1C6),
-        border: hex(0x2A3852),
-        control_border: hex(0x66768F),
-        primary: hex(0x2F6BF0),
-        on_primary: hex(0xFFFFFF),
-        link: hex(0x7FB0FF),
-        success: hex(0x4ADE9B),
-        warning: hex(0xFBBF4A),
-        danger: hex(0xFF8A8A),
-        bar_here: hex(0x14A394),
-        bar_download: hex(0xFBBF4A),
-        bar_kept: hex(0x0F766A),
-        bar_other: hex(0x7D8CA3),
-        tiles: [
-            (hex(0x1E3A6E), hex(0xBFD6FF)),
-            (hex(0x0F3D3A), hex(0x99F6E4)),
-            (hex(0x45330F), hex(0xFDE68A)),
-            (hex(0x312653), hex(0xDDD6FE)),
-            (hex(0x4A1D2C), hex(0xFECDD3)),
-            (hex(0x26344D), hex(0xCBD5E1)),
-        ],
+        dark: true,
+        bg: hex(0x1C1C1C),
+        surface: hex(0x242424),
+        surface_raised: hex(0x2C2C2C),
+        surface_sunken: hex(0x171717),
+        fg: hex(0xF0F0F0),
+        fg_muted: hex(0xA8A8A8),
+        border: hex(0x333333),
+        border_strong: hex(0x454545),
+        hover: alpha(0xFFFFFF0F),
+        pressed: alpha(0xFFFFFF17),
+        accent: hex(0x6EA8FF),
+        accent_hover: hex(0x8CBAFF),
+        on_accent: hex(0x0B1A33),
+        accent_soft: hex(0x1F2F47),
+        danger: hex(0xFF99A4),
+        danger_hover: hex(0xFFB3BB),
+        on_danger: hex(0x2B0A0E),
+        caption_close: hex(0xC42B1C),
+        on_caption_close: hex(0xFFFFFF),
+        success: hex(0x6CCB5F),
+        warning: hex(0xFCE100),
+        scrim: alpha(0x00000099),
     }
 }
 
-/// The colours of one theme, whatever is applied now: for a preview of it.
-pub fn palette(dark_theme: bool) -> Tokens {
-    if dark_theme { dark() } else { light() }
+/// The tokens of one theme with the Windows accent, if there is one.
+pub fn palette(dark_theme: bool, accent: Option<&AccentPalette>) -> Tokens {
+    let mut t = if dark_theme { dark() } else { light() };
+    if let Some(accent) = accent {
+        let shades = accent_shades(accent, dark_theme);
+        let color = |[r, g, b]: Color| Hsla::from(Rgba { r: channel(r), g: channel(g), b: channel(b), a: 1.0 });
+        t.accent = color(shades.accent);
+        t.accent_hover = color(shades.accent_hover);
+        t.on_accent = color(shades.on_accent);
+        t.accent_soft = color(shades.accent_soft);
+    }
+    t
 }
 
-fn apply_colors(c: &mut ThemeColor, t: &Tokens, is_dark: bool) {
-    let clear: Hsla = rgba(0x00000000).into();
-    // Hover and pressed states shade towards the text colour.
-    let shade = |color: Hsla, amount: f32| {
-        let mut shaded = color;
-        shaded.l = if is_dark { (color.l + amount).min(1.0) } else { (color.l - amount).max(0.0) };
-        shaded
-    };
-    let on_primary = t.on_primary;
-    let on_status = if is_dark { t.background } else { hex(0xFFFFFF) };
+type Color = [u8; 3];
 
-    c.background = t.background;
-    c.foreground = t.foreground;
+fn channel(value: u8) -> f32 {
+    f32::from(value) / 255.0
+}
+
+struct Shades {
+    accent: Color,
+    accent_hover: Color,
+    on_accent: Color,
+    accent_soft: Color,
+}
+
+/// Veil's `accent_shades` for the Windows accent: Windows uses Dark1 as the
+/// accent in light mode and Light2 in dark mode, and both are moved until text
+/// in them has 4.5:1. Unlike Veil it is measured against the darkest light and
+/// the lightest dark surface text sits on, not only the window.
+fn accent_shades(ramp: &AccentPalette, dark_theme: bool) -> Shades {
+    const WHITE: Color = [0xFF; 3];
+    const BLACK: Color = [0x00; 3];
+    if dark_theme {
+        let ink: Color = [0x11; 3];
+        let readable_on_surface = readable(ramp[1], WHITE, [0x2C; 3]);
+        let accent = readable(readable_on_surface, WHITE, ink);
+        Shades {
+            accent,
+            accent_hover: mix(accent, WHITE, 0.16),
+            on_accent: ink,
+            accent_soft: mix([0x1C; 3], accent, 0.22),
+        }
+    } else {
+        let accent = readable(ramp[4], BLACK, [0xF3; 3]);
+        Shades {
+            accent,
+            accent_hover: mix(accent, BLACK, 0.14),
+            on_accent: WHITE,
+            accent_soft: mix(WHITE, accent, 0.12),
+        }
+    }
+}
+
+/// Each channel moved `amount` toward `other`.
+fn mix(color: Color, other: Color, amount: f64) -> Color {
+    let at = |i: usize| {
+        let (a, b) = (f64::from(color[i]), f64::from(other[i]));
+        (a + (b - a) * amount + 0.5).floor().clamp(0.0, 255.0) as u8
+    };
+    [at(0), at(1), at(2)]
+}
+
+fn luminance(color: Color) -> f64 {
+    let [r, g, b] = color.map(|value| {
+        let c = f64::from(value) / 255.0;
+        if c <= 0.03928 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+    });
+    0.2126 * r + 0.7152 * g + 0.0722 * b
+}
+
+fn contrast(a: Color, b: Color) -> f64 {
+    let (x, y) = (luminance(a), luminance(b));
+    (x.max(y) + 0.05) / (x.min(y) + 0.05)
+}
+
+/// Moves `color` toward `target` until it reaches 4.5:1 against `against`.
+fn readable(color: Color, target: Color, against: Color) -> Color {
+    (0..=25)
+        .map(|step| mix(color, target, f64::from(step) * 0.04))
+        .find(|candidate| contrast(*candidate, against) >= 4.5)
+        .unwrap_or(target)
+}
+
+impl Tokens {
+    /// Behind a row or a flat button under the pointer.
+    pub fn row_hover(&self) -> Hsla {
+        self.surface.blend(self.hover)
+    }
+
+    /// The surface of a group of rows inside a dialog: Veil's settings card.
+    pub fn raised_card(&self) -> Hsla {
+        self.surface_raised.blend(self.fg.opacity(0.02))
+    }
+
+    /// The overlay for a hovered control, `amount` of the way in.
+    pub fn hover_fill(&self, amount: f32) -> Hsla {
+        let hover = if self.dark { self.pressed } else { self.hover };
+        hover.opacity(amount)
+    }
+
+    /// The brand mark behind Home. Fainter than Veil's V, because it is two filled
+    /// shapes rather than strokes.
+    pub fn watermark(&self) -> Hsla {
+        self.accent.opacity(if self.dark { 0.055 } else { 0.05 })
+    }
+
+    /// Neutral button fills (normal, hover, pressed). In the dark theme buttons
+    /// sit on raised cards, so they start a step above them.
+    pub fn button_fills(&self) -> (Hsla, Hsla, Hsla) {
+        let base = if self.dark { self.surface_raised.blend(self.fg.opacity(0.05)) } else { self.surface };
+        (base, base.blend(self.fg.opacity(0.05)), base.blend(self.fg.opacity(0.08)))
+    }
+
+    /// Under menus, dialogs and a card under the pointer; nothing else has one.
+    pub fn shadow(&self, depth: f32) -> Vec<BoxShadow> {
+        let ink: Hsla = alpha(if self.dark { 0x00000066 } else { 0x00000024 });
+        vec![BoxShadow {
+            color: ink,
+            offset: point(px(0.), px(depth)),
+            blur_radius: px(depth * 3.),
+            spread_radius: px(0.),
+            inset: false,
+        }]
+    }
+
+    /// The ring of the keyboard focus around something we draw ourselves.
+    pub fn focus_ring(&self) -> Vec<BoxShadow> {
+        self.ring(false)
+    }
+
+    /// The same inside the edge, for rows that touch each other.
+    pub fn focus_ring_inside(&self) -> Vec<BoxShadow> {
+        self.ring(true)
+    }
+
+    fn ring(&self, inset: bool) -> Vec<BoxShadow> {
+        vec![BoxShadow {
+            color: self.accent,
+            offset: point(px(0.), px(0.)),
+            blur_radius: px(0.),
+            spread_radius: px(2.),
+            inset,
+        }]
+    }
+}
+
+fn apply_colors(c: &mut ThemeColor, t: &Tokens) {
+    let clear: Hsla = alpha(0x00000000);
+    let (button, button_hover, button_active) = t.button_fills();
+
+    c.background = t.bg;
+    c.foreground = t.fg;
     c.border = t.border;
-    c.input = t.control_border;
-    c.ring = t.link;
-    c.caret = t.foreground;
-    c.selection = t.primary.opacity(0.35);
-    c.muted = t.muted;
-    c.muted_foreground = t.secondary;
-    c.accent = t.muted;
-    c.accent_foreground = t.foreground;
-    c.popover = t.raised;
-    c.popover_foreground = t.foreground;
+    c.input = t.border_strong;
+    c.ring = t.accent;
+    c.caret = t.fg;
+    c.selection = t.accent.opacity(0.3);
+    c.muted = t.surface_sunken;
+    c.muted_foreground = t.fg_muted;
+    // gpui-component halves this for ghost buttons in the dark theme, so it gets
+    // the stronger overlay to keep hover visible.
+    c.accent = if t.dark { t.pressed } else { t.hover };
+    c.accent_foreground = t.fg;
+    c.popover = t.surface_raised;
+    c.popover_foreground = t.fg;
     c.group_box = t.surface;
-    c.group_box_foreground = t.foreground;
-    c.overlay = rgba(if is_dark { 0x00000099 } else { 0x0F172A66 }).into();
-    c.window_border = t.border;
-    c.drag_border = t.primary;
-    c.drop_target = t.primary.opacity(0.12);
+    c.group_box_foreground = t.fg;
+    c.overlay = t.scrim;
+    c.window_border = t.border_strong;
+    c.drag_border = t.accent;
+    c.drop_target = t.accent.opacity(0.12);
     c.skeleton = t.border;
 
-    c.primary = t.primary;
-    c.primary_hover = shade(t.primary, 0.05);
-    c.primary_active = shade(t.primary, 0.1);
-    c.primary_foreground = on_primary;
-    c.button_primary = c.primary;
-    c.button_primary_hover = c.primary_hover;
-    c.button_primary_active = c.primary_active;
-    c.button_primary_foreground = on_primary;
+    c.primary = t.accent;
+    c.primary_hover = t.accent_hover;
+    c.primary_active = t.accent_hover;
+    c.primary_foreground = t.on_accent;
+    c.button_primary = t.accent;
+    c.button_primary_hover = t.accent_hover;
+    c.button_primary_active = t.accent_hover;
+    c.button_primary_foreground = t.on_accent;
 
-    c.secondary = t.surface;
-    c.secondary_hover = t.muted;
-    c.secondary_active = shade(t.muted, 0.05);
-    c.secondary_foreground = t.foreground;
-    c.button = t.surface;
-    c.button_hover = t.muted;
-    c.button_active = shade(t.muted, 0.05);
-    c.button_foreground = t.foreground;
-    c.button_secondary = t.surface;
-    c.button_secondary_hover = t.muted;
-    c.button_secondary_active = c.button_active;
-    c.button_secondary_foreground = t.foreground;
+    c.secondary = button;
+    c.secondary_hover = button_hover;
+    c.secondary_active = button_active;
+    c.secondary_foreground = t.fg;
+    c.button = button;
+    c.button_hover = button_hover;
+    c.button_active = button_active;
+    c.button_foreground = t.fg;
+    c.button_secondary = button;
+    c.button_secondary_hover = button_hover;
+    c.button_secondary_active = button_active;
+    c.button_secondary_foreground = t.fg;
 
-    c.link = t.link;
-    c.link_hover = t.link;
-    c.link_active = t.link;
+    c.link = t.accent;
+    c.link_hover = t.accent_hover;
+    c.link_active = t.accent_hover;
 
     c.danger = t.danger;
-    c.danger_hover = shade(t.danger, 0.05);
-    c.danger_active = shade(t.danger, 0.1);
-    c.danger_foreground = on_status;
-    c.button_danger = c.danger;
-    c.button_danger_hover = c.danger_hover;
-    c.button_danger_active = c.danger_active;
-    c.button_danger_foreground = on_status;
+    c.danger_hover = t.danger_hover;
+    c.danger_active = t.danger_hover;
+    c.danger_foreground = t.on_danger;
+    c.button_danger = t.danger;
+    c.button_danger_hover = t.danger_hover;
+    c.button_danger_active = t.danger_hover;
+    c.button_danger_foreground = t.on_danger;
     c.success = t.success;
-    c.success_hover = shade(t.success, 0.05);
-    c.success_active = shade(t.success, 0.1);
-    c.success_foreground = on_status;
+    c.success_hover = t.success;
+    c.success_active = t.success;
+    c.success_foreground = t.bg;
     c.warning = t.warning;
-    c.warning_hover = shade(t.warning, 0.05);
-    c.warning_active = shade(t.warning, 0.1);
-    c.warning_foreground = on_status;
-    c.info = t.primary;
-    c.info_hover = c.primary_hover;
-    c.info_active = c.primary_active;
-    c.info_foreground = on_primary;
+    c.warning_hover = t.warning;
+    c.warning_active = t.warning;
+    c.warning_foreground = t.bg;
+    c.info = t.accent;
+    c.info_hover = t.accent_hover;
+    c.info_active = t.accent_hover;
+    c.info_foreground = t.on_accent;
 
-    c.title_bar = t.surface;
+    c.title_bar = t.surface_sunken;
     c.title_bar_border = t.border;
-    c.sidebar = t.surface;
-    c.sidebar_border = t.border;
-    c.sidebar_foreground = t.foreground;
-    c.sidebar_accent = t.muted;
-    c.sidebar_accent_foreground = t.foreground;
-    c.sidebar_primary = t.primary;
-    c.sidebar_primary_foreground = on_primary;
 
     c.list = t.surface;
-    c.list_hover = t.muted;
-    c.list_active = t.muted;
-    c.list_active_border = t.primary;
+    c.list_hover = t.hover;
+    c.list_active = t.accent_soft;
+    c.list_active_border = t.accent;
 
     c.tab = clear;
     c.tab_bar = clear;
-    c.tab_foreground = t.secondary;
-    c.tab_active = t.background;
-    c.tab_active_foreground = t.foreground;
+    c.tab_foreground = t.fg_muted;
+    c.tab_active = t.bg;
+    c.tab_active_foreground = t.fg;
 
-    c.switch = t.control_border;
-    c.switch_thumb = hex(0xFFFFFF);
-    c.progress_bar = t.primary;
-    c.slider_bar = t.primary;
-    c.slider_thumb = on_primary;
+    c.switch = t.border_strong;
+    c.switch_thumb = t.surface;
+    c.progress_bar = t.accent;
+    c.slider_bar = t.accent;
+    c.slider_thumb = t.accent;
     c.scrollbar = clear;
-    c.scrollbar_thumb = t.control_border.opacity(0.55);
-    c.scrollbar_thumb_hover = t.control_border;
+    c.scrollbar_thumb = t.fg_muted.opacity(0.35);
+    c.scrollbar_thumb_hover = t.fg_muted.opacity(0.6);
 }
 
 pub fn scale_factor(scale: TextScale) -> f32 {
@@ -249,12 +384,26 @@ pub fn scale_factor(scale: TextScale) -> f32 {
 /// What the theme was last built from, to do nothing when that did not change:
 /// building it redraws every window.
 #[derive(Clone, Copy, PartialEq)]
-struct Applied(ThemeMode, TextScale, bool);
+struct Applied {
+    mode: ThemeMode,
+    scale: TextScale,
+    reduce_motion: bool,
+    accent: Option<AccentPalette>,
+}
 
 impl Global for Applied {}
 
 pub fn init(cx: &mut App) {
-    apply_parts(Applied(ThemeMode::Light, TextScale::Normal, false), cx);
+    cx.set_global(System::default());
+    apply_parts(Applied { mode: ThemeMode::Light, scale: TextScale::Normal, reduce_motion: false, accent: None }, cx);
+}
+
+/// What Windows says about colour and motion, and whether that is news. It takes
+/// effect with the next [`apply`].
+pub fn set_system(system: System, cx: &mut App) -> bool {
+    let news = cx.try_global::<System>() != Some(&system);
+    cx.set_global(system);
+    news
 }
 
 /// Applies the user's appearance settings. `window` supplies the system theme.
@@ -267,7 +416,13 @@ pub fn apply(settings: &Settings, window: Option<&Window>, cx: &mut App) {
             _ => ThemeMode::Light,
         },
     };
-    let wanted = Applied(mode, settings.text_scale, settings.reduce_motion);
+    let system = *cx.global::<System>();
+    let wanted = Applied {
+        mode,
+        scale: settings.text_scale,
+        reduce_motion: settings.reduce_motion || system.reduce_motion,
+        accent: system.accent,
+    };
     if cx.try_global::<Applied>() != Some(&wanted) {
         apply_parts(wanted, cx);
     }
@@ -275,21 +430,28 @@ pub fn apply(settings: &Settings, window: Option<&Window>, cx: &mut App) {
 
 fn apply_parts(wanted: Applied, cx: &mut App) {
     cx.set_global(wanted);
-    let Applied(mode, scale, reduce_motion) = wanted;
-    let tokens = if mode.is_dark() { dark() } else { light() };
-    cx.set_global(tokens);
-    cx.set_reduce_motion(reduce_motion);
-    Theme::change(mode, None, cx);
+    let t = palette(wanted.mode.is_dark(), wanted.accent.as_ref());
+    cx.set_global(t);
+    cx.set_reduce_motion(wanted.reduce_motion);
+    Theme::change(wanted.mode, None, cx);
     Theme::update(cx, |theme| {
-        apply_colors(&mut theme.colors, &tokens, mode.is_dark());
+        apply_colors(&mut theme.colors, &t);
+        theme.font_family = FONT_UI.into();
+        theme.mono_font_family = FONT_MONO.into();
         theme.radius = px(6.0);
-        theme.radius_lg = px(10.0);
-        theme.font_size = px(BASE_FONT * scale_factor(scale));
+        theme.radius_lg = px(8.0);
+        theme.font_size = px(BASE_FONT * scale_factor(wanted.scale));
         theme.shadow = false;
         theme.focus_ring = true;
-        // Away from the main actions of a page, which are at the top right.
+        let scale = scale_factor(wanted.scale);
         theme.notification.placement = Anchor::BottomRight;
-        theme.notification.width = px(382.0 * scale_factor(scale));
+        theme.notification.width = px(360.0 * scale);
+        // Above the status bar, which goes on saying what is running.
+        theme.notification.margins = Edges {
+            top: px((TITLE_BAR + 12.0) * scale),
+            bottom: px((STATUS_BAR + 12.0) * scale),
+            ..Edges::all(px(12.0 * scale))
+        };
     });
 }
 
@@ -308,32 +470,44 @@ pub fn window_size(window: &Window) -> (f32, f32) {
 
 /// Room around a page's content, in design pixels.
 pub fn page_padding(window: &Window) -> f32 {
-    match window_size(window).0 {
-        width if width >= 1200.0 => 32.0,
-        width if width < 720.0 => 16.0,
-        _ => 24.0,
-    }
+    if window_size(window).0 >= 1200.0 { 32.0 } else { 24.0 }
 }
 
-/// The type scale of the design system.
+/// The type roles of the design system.
 pub trait TextRole: gpui_kit::Styled + Sized {
+    fn text_home_title(self) -> Self {
+        self.font_family(FONT_DISPLAY)
+            .text_size(dp(28.0))
+            .line_height(dp(36.0))
+            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+    }
+    /// Page and dialog titles.
     fn text_page_title(self) -> Self {
-        self.text_size(dp(24.0)).line_height(dp(32.0)).font_weight(gpui_kit::FontWeight::SEMIBOLD)
+        self.font_family(FONT_DISPLAY)
+            .text_size(dp(20.0))
+            .line_height(dp(28.0))
+            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+    }
+    fn text_card_title(self) -> Self {
+        self.text_size(dp(16.0)).line_height(dp(22.0)).font_weight(gpui_kit::FontWeight::SEMIBOLD)
     }
     fn text_section_title(self) -> Self {
-        self.text_size(dp(16.0)).line_height(dp(24.0)).font_weight(gpui_kit::FontWeight::SEMIBOLD)
+        self.text_size(dp(14.0)).line_height(dp(20.0)).font_weight(gpui_kit::FontWeight::SEMIBOLD)
     }
+    /// The name of a row.
     fn text_item_name(self) -> Self {
-        self.text_size(dp(15.0)).line_height(dp(22.0)).font_weight(gpui_kit::FontWeight::SEMIBOLD)
+        self.text_size(dp(14.0)).line_height(dp(20.0)).font_weight(gpui_kit::FontWeight::MEDIUM)
     }
     fn text_body(self) -> Self {
-        self.text_size(dp(14.0)).line_height(dp(21.0))
+        self.text_size(dp(14.0)).line_height(dp(20.0))
     }
+    /// Muted lines and segmented controls.
     fn text_support(self) -> Self {
-        self.text_size(dp(13.0)).line_height(dp(19.0))
+        self.text_size(dp(13.0)).line_height(dp(20.0))
     }
-    fn text_badge(self) -> Self {
-        self.text_size(dp(12.0)).line_height(dp(16.0)).font_weight(gpui_kit::FontWeight::MEDIUM)
+    /// Tabs, the status bar and values at the right.
+    fn text_small(self) -> Self {
+        self.text_size(dp(12.0)).line_height(dp(16.0))
     }
     /// Digits of equal width, for numbers that change or stand in a column.
     fn tabular(self) -> Self {
@@ -349,33 +523,61 @@ impl<T: gpui_kit::Styled> TextRole for T {}
 mod tests {
     use super::*;
 
-    fn contrast(a: Hsla, b: Hsla) -> f32 {
-        let luminance = |color: Hsla| {
-            let rgb = color.to_rgb();
-            let channel = |c: f32| if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) };
-            0.2126 * channel(rgb.r) + 0.7152 * channel(rgb.g) + 0.0722 * channel(rgb.b)
-        };
-        let (x, y) = (luminance(a), luminance(b));
-        (x.max(y) + 0.05) / (x.min(y) + 0.05)
+    fn bytes(color: Hsla) -> Color {
+        let color = color.to_rgb();
+        [color.r, color.g, color.b].map(|c| (c * 255.0).round() as u8)
+    }
+
+    fn ratio(a: Hsla, b: Hsla) -> f64 {
+        contrast(bytes(a), bytes(b))
+    }
+
+    /// The Windows Personalisation colour grid.
+    const WINDOWS_COLORS: [u32; 48] = [
+        0xffb900, 0xff8c00, 0xf7630c, 0xca5010, 0xda3b01, 0xef6950, 0xd13438, 0xff4343, 0xe74856, 0xe81123, 0xea005e,
+        0xc30052, 0xe3008c, 0xbf0077, 0xc239b3, 0x9a0089, 0x0078d4, 0x0063b1, 0x8e8cd8, 0x6b69d6, 0x8764b8, 0x744da9,
+        0xb146c2, 0x881798, 0x0099bc, 0x2d7d9a, 0x00b7c3, 0x038387, 0x00b294, 0x018574, 0x00cc6a, 0x10893e, 0x7a7574,
+        0x5d5a58, 0x68768a, 0x515c6b, 0x567c73, 0x486860, 0x498205, 0x107c10, 0x767676, 0x4c4a48, 0x69797e, 0x4a5459,
+        0x647c64, 0x525e54, 0x847545, 0x7e735f,
+    ];
+
+    fn check(t: Tokens, accent: u32) {
+        for ground in [t.bg, t.surface, t.surface_raised] {
+            for ink in [t.fg, t.fg_muted, t.accent, t.danger] {
+                assert!(ratio(ink, ground) >= 4.5, "text of {accent:06x}, dark {}", t.dark);
+            }
+        }
+        assert!(ratio(t.on_accent, t.accent) >= 4.5, "{accent:06x}");
+        assert!(ratio(t.on_danger, t.danger) >= 4.5);
+        assert!(ratio(t.accent, t.accent_soft) >= 3.0, "the glyph on its tile, {accent:06x}");
+        assert!(ratio(t.on_caption_close, t.caption_close) >= 4.5);
     }
 
     #[test]
-    fn text_pairs_stay_readable_in_both_themes() {
-        for t in [light(), dark()] {
-            for ground in [t.background, t.surface, t.raised] {
-                for ink in [t.foreground, t.secondary, t.link, t.success, t.warning, t.danger] {
-                    assert!(contrast(ink, ground) >= 4.5);
-                }
-                assert!(contrast(t.control_border, ground) >= 3.0);
-            }
-            assert!(contrast(t.on_primary, t.primary) >= 4.5);
-            for bar in [t.bar_here, t.bar_download, t.bar_kept, t.bar_other] {
-                assert!(contrast(bar, t.surface) >= 3.0);
-            }
-            assert!(contrast(t.bar_here, t.bar_kept) >= 1.5, "told apart side by side");
-            for (tint, ink) in t.tiles {
-                assert!(contrast(ink, tint) >= 4.5);
+    fn text_stays_readable_with_every_windows_accent() {
+        for dark_theme in [false, true] {
+            check(palette(dark_theme, None), 0);
+            for accent in WINDOWS_COLORS {
+                let [_, r, g, b] = accent.to_be_bytes();
+                check(palette(dark_theme, Some(&[[r, g, b]; 7])), accent);
             }
         }
+    }
+
+    #[test]
+    fn the_windows_ramp_gives_dark1_in_light_and_light2_in_dark() {
+        let ramp: AccentPalette = [
+            [0xfb, 0x9d, 0x8b],
+            [0xf4, 0x67, 0x62],
+            [0xef, 0x27, 0x33],
+            [0xe8, 0x11, 0x23],
+            [0xd2, 0x0e, 0x1e],
+            [0x9e, 0x09, 0x12],
+            [0x6f, 0x03, 0x06],
+        ];
+        // Already readable, so the light accent is Dark1 as it is.
+        assert_eq!(bytes(palette(false, Some(&ramp)).accent), [0xd2, 0x0e, 0x1e]);
+        let dark = bytes(palette(true, Some(&ramp)).accent);
+        assert!(dark[0] >= 0xf4 && dark[1] >= 0x67, "Light2, lifted where needed: {dark:?}");
     }
 }

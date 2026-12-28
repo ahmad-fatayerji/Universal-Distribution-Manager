@@ -12,15 +12,16 @@ use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::component::{VirtualListScrollHandle, v_virtual_list};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use udm_api::{DeviceId, Failure, GroupId, GroupInfo, GroupMember, Role};
+use udm_api::{DeviceId, Failure, GroupId, GroupInfo, GroupMember, Presence, Role};
 
 use super::{DialogView, close_button};
 use crate::nav::{self, Dialog};
-use crate::pages::friends::words;
+use crate::panels::people::{avatar, presence_line, words};
 use crate::store::{Loadable, Loaded, StoreEvent, perform, run_in};
 use crate::theme::{TextRole as _, dp, tokens};
 use crate::ui::{
-    ErrorNotice, FormField, IconTile, SkeletonRows, answer_footer, card, dialog_footer, hint, menu_item, text_input,
+    ButtonExt as _, Disclosure, ErrorNotice, FormField, SkeletonRows, answer_footer, dialog_footer, hint, menu_item,
+    text_input,
 };
 
 const MEMBER_HEIGHT: f32 = 60.0;
@@ -47,6 +48,8 @@ pub struct GroupDialog {
     failure: Option<Failure>,
     groups: Entity<Loaded<Arc<Vec<GroupInfo>>>>,
     asking: Option<Asking>,
+    /// What the roles may do, shown on request.
+    details: bool,
     members: VirtualListScrollHandle,
     primary: FocusHandle,
     keep: FocusHandle,
@@ -63,7 +66,7 @@ impl GroupDialog {
                 cx.notify();
             }),
             cx.subscribe(&name, |dialog: &mut Self, _, event: &InputEvent, cx| {
-                if matches!(event, InputEvent::Change) && dialog.name_missing {
+                if matches!(event, InputEvent::Change) {
                     dialog.name_missing = false;
                     cx.notify();
                 }
@@ -78,6 +81,7 @@ impl GroupDialog {
             failure: None,
             groups,
             asking: None,
+            details: false,
             members: VirtualListScrollHandle::new(),
             primary: cx.focus_handle(),
             keep: cx.focus_handle(),
@@ -143,6 +147,7 @@ impl GroupDialog {
             .primary()
             .label("Create group")
             .loading(self.creating.is_some())
+            .off(self.name.read(cx).value().trim().is_empty(), &tokens(cx))
             .on_click(cx.listener(|dialog, _, window, cx| dialog.create(window, cx)))
     }
 
@@ -169,7 +174,7 @@ impl GroupDialog {
 
     fn member_row(&self, group: &GroupInfo, member: &GroupMember, cx: &mut Context<Self>) -> Div {
         let managed = words::can_manage(group.my_role) && !member.is_me && member.role != Role::Owner;
-        let row = div().flex().items_center().gap(dp(12.0)).px(dp(12.0)).child(who(member, cx));
+        let row = div().flex().items_center().gap(dp(12.0)).child(who(member, cx));
         if managed {
             row.child(role_button(group.id, member)).child(self.remove_button(member, cx))
         } else {
@@ -196,43 +201,45 @@ impl GroupDialog {
         let list = v_virtual_list(cx.entity(), "members", Rc::new(vec![size(px(0.0), line); count]), {
             |dialog, range, _, cx| {
                 let Some(group) = dialog.group(cx).cloned() else { return Vec::new() };
-                let border = tokens(cx).border;
-                let members = group.members.iter().enumerate().skip(range.start).take(range.len());
-                let rows = members.map(|(at, member)| {
-                    let row = dialog.member_row(&group, member, cx).w_full().h(dp(MEMBER_HEIGHT));
-                    row.when(at > 0, |row| row.border_t_1().border_color(border))
-                });
-                rows.collect()
+                let members = group.members.iter().skip(range.start).take(range.len());
+                members.map(|member| dialog.member_row(&group, member, cx).w_full().h(dp(MEMBER_HEIGHT))).collect()
             }
         });
-        card(cx)
+        div()
             .relative()
-            .h(dp(MEMBER_HEIGHT * shown + 2.0))
+            .h(dp(MEMBER_HEIGHT * shown))
             .child(list.track_scroll(&self.members))
             .child(Scrollbar::vertical(&self.members))
     }
 
     fn overview(&self, group: &GroupInfo, window: &Window, cx: &mut Context<Self>) -> Div {
-        let shared = if group.shared_items.is_empty() {
-            "Nothing is shared with this group yet.".to_string()
-        } else {
-            format!("Shared here: {}", words::name_list(group.shared_items.iter().map(String::as_str)))
-        };
-        let roles = "Members receive what is shared. Publishers can also share new versions, and administrators can \
-                     also invite and remove people.";
+        let shared = (!group.shared_items.is_empty()).then(|| {
+            let names = words::name_list(group.shared_items.iter().map(String::as_str));
+            hint(format!("Shared here: {names}"), cx)
+        });
+        let open = self.details;
+        let details = Disclosure::new("group-details", "Details", open)
+            .accessible_name("Details: what the roles may do")
+            .on_toggle(cx.listener(|dialog, _, _, cx| {
+                dialog.details = !dialog.details;
+                cx.notify();
+            }));
+        let roles = [Role::Member, Role::Publisher, Role::Admin, Role::Owner]
+            .map(|role| hint(format!("{}: {}", words::role_name(role), words::role_ability(role)), cx));
         div()
             .flex()
             .flex_col()
             .gap(dp(12.0))
-            .child(div().child(hint(words::my_role(group.my_role), cx)).child(hint(shared, cx)))
+            .children(shared)
             .child(self.member_list(group, window, cx))
-            .child(hint(roles, cx))
+            .child(details)
+            .when(open, |body| body.children(roles))
     }
 
     fn question(&self, group: &GroupInfo) -> Div {
         let text = match &self.asking {
             Some(Asking::Remove(_, name)) => format!(
-                "{name} will no longer receive what is shared with {}. What they already have stays with them.",
+                "{name} no longer gets what is shared with {}. What they already have stays with them.",
                 group.name
             ),
             _ if group.my_role == Role::Owner => format!(
@@ -241,7 +248,7 @@ impl GroupDialog {
                 group.name
             ),
             _ => format!(
-                "You will no longer receive what is shared with {}. Folders on this PC stay as they are. To come \
+                "You no longer get what is shared with {}. Folders on this PC stay as they are. To come \
                  back you need a new invitation.",
                 group.name
             ),
@@ -250,10 +257,11 @@ impl GroupDialog {
     }
 }
 
-/// Tile, name and presence of a member.
+/// Initial, name and presence of a member.
 fn who(member: &GroupMember, cx: &App) -> Div {
     let state = if member.is_me { "This PC".to_string() } else { words::presence(member.presence, None) };
     let name = SharedString::from(words::member_name(member).to_string());
+    let online = member.is_me || member.presence != Presence::Offline;
     let text = div().flex_1().min_w_0().child(div().text_item_name().truncate().child(name.clone()));
     div()
         .flex()
@@ -261,8 +269,8 @@ fn who(member: &GroupMember, cx: &App) -> Div {
         .min_w_0()
         .items_center()
         .gap(dp(12.0))
-        .child(IconTile::new(name))
-        .child(text.child(hint(state, cx).truncate()))
+        .child(avatar(&name, online, cx))
+        .child(text.child(presence_line(state, online, cx)))
 }
 
 fn invite_button(group: GroupId, primary: bool) -> Button {
@@ -352,7 +360,7 @@ impl Render for GroupDialog {
         let body = if self.id.is_none() {
             let error = self.name_missing.then_some("Enter a name for the group.");
             FormField::new("Group name")
-                .help("Members see this name. You can invite people once the group exists.")
+                .help("Members see this name.")
                 .error(error)
                 .child(text_input(&self.name, "Group name", cx))
                 .into_any_element()

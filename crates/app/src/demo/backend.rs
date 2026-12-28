@@ -10,6 +10,7 @@ use super::DemoBackend;
 use super::jobs::Effect;
 use super::seed::{self, DAY, GB, Item, MB, NOW, Trouble};
 use super::state::{name_of, not_found, read_invitation, title_of};
+use super::updates::for_nobody;
 
 impl Backend for DemoBackend {
     fn subscribe(&self) -> EventReceiver {
@@ -237,7 +238,10 @@ impl Backend for DemoBackend {
 
     fn create_patch(&self, request: CreatePatch) -> Result<JobId> {
         self.change(|s, events| {
-            let name = title_of(&request.new_folder);
+            let name = s.patch_name(&request.new)?;
+            if let PatchBase::KnownVersion { item, build } = &request.base {
+                s.version_here(*item, *build)?;
+            }
             let effect = Effect::Patch(request);
             Ok(s.start(JobKind::CreatePatch, None, name, 8.0, 14 * GB / 10, effect, events))
         })
@@ -245,7 +249,9 @@ impl Backend for DemoBackend {
 
     fn inspect_patch(&self, path: &Path) -> Result<PatchInfo> {
         self.read(|s| {
-            if path.extension().is_none_or(|e| !e.eq_ignore_ascii_case("udmpatch")) {
+            // So is a patch whose name says it is damaged.
+            let damaged = title_of(path).to_lowercase().contains("damaged");
+            if damaged || path.extension().is_none_or(|e| !e.eq_ignore_ascii_case("udmpatch")) {
                 return Err(Error::new(ErrorKind::Malformed, "not a patch file"));
             }
             // The file's name says who signed it: nobody, or a stranger.
@@ -267,7 +273,7 @@ impl Backend for DemoBackend {
                 modified: 37,
                 removed: 3,
                 moved: 5,
-                matches: s.items.first().map(|i| i.info.id).into_iter().collect(),
+                matches: s.items.first().filter(|_| !for_nobody(path)).map(|i| i.info.id).into_iter().collect(),
             })
         })
     }
@@ -629,6 +635,9 @@ impl Backend for DemoBackend {
             let (name, size) = (item.info.name.clone(), item.info.size);
             let installed = item.current().map(|v| v.build).ok_or_else(not_found)?;
             s.edit_version(request.item, installed, &request.version)?;
+            for version in s.item_mut(request.item)?.versions.iter_mut().filter(|v| v.build == installed) {
+                version.channel = Some(request.channel);
+            }
             for before in request.follows {
                 s.relate_versions(request.item, before, RelationChoice::Older, installed)?;
             }
