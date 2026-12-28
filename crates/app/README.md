@@ -24,11 +24,11 @@ uses the in-memory one in `src/demo/`, touches nothing, and the title bar says
 - Files and folders from the command line, a drop or another start all go
   through `Shell::open_paths` and `nav::arrival`, which only ever show them: a
   patch opens *Apply a patch*, an add-on or folder its dialog, a version file
-  *Create a patch*, two folders at once a patch between them. While a dialog with
-  something to fill in is open (`Dialog::is_form`), it asks first.
-- The order of the folders and where the last patch was saved are kept in
-  `window.txt` in the data folder (`shell/session.rs`), read as untrusted input.
-  The app starts at Home. `--demo` and tests keep nothing.
+  *Create a patch*, two folders at once a patch between them. While a dialog is open
+  that would lose something (`DialogView::holds_work`), a toast asks first.
+- The order of the folders is kept in `window.txt` in the data folder
+  (`shell/session.rs`), read as untrusted input. The app starts at Home. `--demo`
+  and tests keep nothing. Where patches are saved is `Settings::patch_folder`.
 - `system.rs` reads the Windows accent colour (used only if *Windows colour* is
   the chosen accent) and animation setting. Changes are
   taken over when Windows tells of a new accent and whenever the window becomes the
@@ -57,16 +57,16 @@ status bar.
 `shell/pages.rs` keeps the page shown, the way back (32 places) and the views (16
 at most), so that a page is found as it was left and its work goes on unseen.
 There is one view per folder, one create page per folder and one for folders
-outside UDM, and one each of apply, settings, friends and activity. Going Home
+outside UDM, and one each of apply, friends and activity. Going Home
 forgets the way. `Alt+Left`, the arrow, the fourth mouse button and `Escape` go
 back; `Escape` only if nothing nearer to the focus takes it, so listen for it
 with `on_key_down` and `stop_propagation`, never with a key binding.
 
 Home and the pieces of the folder (`ui/folder`, `ui/seam.rs`, `ui/page.rs`) are
-as `docs/design/MASTER.md` draws them. The folder, create, apply, settings,
-friends and activity pages are still the former ones, standing under a bar with
-the arrow and their name (`shell/old_frame.rs`). Whoever rebuilds one takes it
-out of that frame and corrects what is said about it here.
+as `docs/design/MASTER.md` draws them. The folder, create, apply, friends and
+activity pages are still the former ones, standing under a bar with the arrow and
+their name (`shell/old_frame.rs`). Whoever rebuilds one takes it out of that frame
+and corrects what is said about it here.
 
 While files are dragged over the window it says that they can be dropped anywhere.
 Pages that have places of their own to drop on (`View::takes_drops`: the two patch
@@ -83,11 +83,12 @@ with `cx.stop_propagation()` on the root of such a page if that is not wanted.
 | `flows/change/` | What a version, add-on, restore or patch change would do, then doing it. A dialog (`Dialog::Preview`) and the *Apply a patch* page show the same `Change` |
 | `pages/item/` | A folder's page: header with its menu (`keep.rs`: *Keep previous versions*), one notice, Versions, Add-ons and Files. What a part has ready to be done rises as `bottom_bar` |
 | `panels/people/`, `panels/activity/` | The Friends and Activity pages |
-| `dialogs/settings/` | The Settings page, one module per section; `rows.rs` has its layout |
+| `dialogs/settings/` | The settings, a popup over any page, one module per section; `rows.rs` has its layout |
 | `dialogs/`, `flows/` | One module per dialog |
 | `pages/actions.rs` | Keeping changed files as a version, and finding a moved folder |
-| `ui/room.rs` | The margins and row heights of every page, from the window |
+| `ui/room.rs` | The measures of every page, from the window: margins, text line, tiles, rows |
 | `ui/folder.rs`, `ui/folder/geometry.rs` | The folder: one drawn shape with its tab, whole or cut in two |
+| `ui/folder/travel.rs` | How it gets from one page to the next, and out of a row of Home and back |
 | `ui/seam.rs` | The seam of a cut folder and the small one in a row |
 | `ui/page.rs` | `PageFrame` (tab, folder, what is below) and `Foot` |
 | `ui/` | The other shared pieces. Nothing is kept there that no screen uses, apart from what the pages still to be rebuilt stand on |
@@ -113,14 +114,29 @@ its menu.
 | Apply a patch | `ApplyPatchPage::new(file: Option<PathBuf>, window, cx)` |
 | A folder | `ItemPage::new(id, tab: ItemTab, window, cx)` and `show(tab, window, cx)` |
 | Friends, Activity | `PeoplePanel::new(window, cx)`, `ActivityPanel::new(window, cx)` |
-| Settings | `SettingsDialog::new(section, window, cx)` |
 
 **A page on the folder** is an `ui::page::PageFrame`: it is given the title and a
 closure that fills the `FolderSurface` for a `Room`, and optionally a switcher,
-commands, a list below and a `Foot`. The seam takes a `SeamState`; give it the
-job's progress and it moves smoothly by itself. A click on a control that lies on
-a clickable piece goes through `ui::folder::own_click`. Margins come from
-`ui::room::Room::of(window)`, never from numbers of your own.
+commands, a list below and a `Foot`.
+
+- `.making()` is for the create and send pages, `.tall()` for the apply page. The
+  `Room` that the closure gets has the measures of that kind; for what stands
+  below the folder ask `Room::of(window)`. Never use numbers of your own.
+- A `Piece` has its content, `.tile(glyph)` beside it, and `.button(name, act)` if
+  all of it is one. A control that lies on such a piece goes through
+  `ui::folder::own_click`.
+- The seam takes a `SeamState`; give it the job's progress and it moves smoothly by
+  itself, and costs nothing while nothing changes.
+- The folder glides from the page before by itself, and its content fades in. Name
+  what a page shows one after the other in it with `FolderSurface::part`, and that
+  fades in as well. Do not animate the opacity of a cached view: it is not redrawn.
+- `Foot::main(label, off, act, cx)` is the main button. Hand the page's own focus
+  handle to `PageFrame::focus`, focus it when the page opens, and `Enter` presses
+  that button. What `Enter` must not do because files could be lost is a
+  `Foot::button`.
+- Take the page out of `old_frame`: match its `View` in `Shell::render` as Home is.
+- If what a page shows can change, tell it with `nav::page_shows`: the key it is
+  kept under and the way back follow.
 
 **Another page** fills the region it is given and scrolls itself:
 `ui::page_body(id, &self.scroll, content)`. Keep the `ScrollHandle` in the view.
@@ -139,8 +155,7 @@ focus is on it, not only while it is on its row.
 `shell/pages.rs`, its title in `Shell::label`, and a `--page` name in `cli.rs` and
 `shell/start.rs`.
 
-**Add a dialog:** a variant of `nav::Dialog` (say in `is_form` whether closing it
-loses typing), an arm in `dialogs::open`, a name in `shell/start.rs`. The view
+**Add a dialog:** a variant of `nav::Dialog`, an arm in `dialogs::open`, a name in `shell/start.rs`. The view
 implements `dialogs::DialogView`:
 
 - `render` is the body, in a `ui::dialog_body`; titled parts are
@@ -148,14 +163,17 @@ implements `dialogs::DialogView`:
 - `footer` returns the button row, usually
   `ui::dialog_footer(back, [close_button("Cancel"), primary])`;
   `ui::answer_footer(failure, reason, buttons, cx)` also says why the main button
-  cannot be pressed yet. The title row has an X, so there is no other *Close*; a
-  dialog with nothing to answer sets `const HAS_FOOTER: bool = false`.
+  cannot be pressed yet. A dialog with nothing to answer sets
+  `const HAS_FOOTER: bool = false` and gets an X in its title row instead.
 - `initial_focus` names what has the focus at first: the first field, else the
   primary button, or Cancel if it destroys something.
 - `confirm` runs when Enter is pressed outside a button. It only does so in a
   dialog, not on a page.
-- `width` in design pixels, 480 by default. `const FILLS: bool = true` gives the
-  view the whole dialog up to its edges.
+- `holds_work` says whether something typed or a running job would be lost with it.
+  Then a click beside it does not close it, and a file from outside asks first.
+- `width` in design pixels: 460 for questions, which is the default, 560 for forms
+  and lists. `const FILLS: bool = true` gives the view the whole dialog up to its
+  edges; it then draws its title and `close_cross()` itself.
 
 A dialog that shows a job until it ends holds a `flows::run::JobRun` and puts its
 `controls()` beside its own way out (`leave_label()`: *Hide*, *Done* or *Close*). On
@@ -181,7 +199,7 @@ nav::go(Place::Folder { id, tab: ItemTab::Versions }, window, cx);
 nav::back(window, cx);
 nav::open_dialog(Dialog::Preview(source), window, cx);        // replaces any open dialog
 nav::toggle_panel(Panel::People, window, cx);
-nav::open_settings(SettingsSection::Storage, window, cx);
+nav::open_settings(SettingsSection::Storage, window, cx);     // over the page, which stays
 nav::page_shows(cx.entity_id(), Place::ApplyPatch { file }, window, cx); // your own page, once it shows something else
 nav::report("Renamed", window, cx);                           // a toast
 ui::confirm(ConfirmSpec { title, message, action, destructive }, window, cx, |window, cx| { .. });
@@ -262,15 +280,18 @@ a failure is a `ui::Notice`.
 - Lengths with `theme::dp(pixels)`, so that they follow the text size; radii with
   `px`; text with the `theme::TextRole` methods; colours from `theme::tokens(cx)`.
   The room there is: `ui::room::Room::of(window)`, in design pixels.
-- Buttons: `Button` with `.sized()` or `.slim()` (`ui::ButtonExt`), `.primary()`
-  for the one main action. A coloured button is switched off with
-  `.off(disabled, &tokens(cx))`, not `.disabled(..)`, which turns it muddy.
+- Buttons: `ui::{neutral_button, main_button, quiet_button, dropdown}`, and `ui::big`
+  for the one of a page. Where a `Button` is made by hand its text is `.caption(..)`
+  (`ui::ButtonExt`), not `.label(..)`, which has another size. Off is
+  `.off(disabled, &tokens(cx))`, for the main button `.main_off(..)`, never
+  `.disabled(..)`, which turns it muddy.
   Icon-only: `ui::IconButton`, which needs a name. Where a label repeats in a
   list, add the subject to its name.
 - Also: `ui::link`, `Disclosure`, `Notice` (callout), `dot`, `key_hint`,
   `section_label`, `Tile`, `surface`/`Row`, `ui::menu`, `neutral_button`,
-  `main_button`, `quiet_button`, `DropZone`, `text_input`,
+  `Toggle`, `DropZone`, `text_input`, `text_area`,
   `PathField`, `FormField`, `JobProgressBar`, `DataBar`.
+- `Home`, `End` and the `Page` keys in a list: `ui::far_step`.
 - `Segmented` is one tab stop, and the arrow keys choose. It takes `.name(..)`
   where several are on one page, and `.track_focus(..)` where a choice moves it to
   another place in the page.
@@ -308,7 +329,7 @@ library's colours instead of ours.
 
 | Flag | Values |
 | --- | --- |
-| `--page` | `home`, `folder`, `new-patch`, `apply-patch`, `people`, `activity`, `settings` |
+| `--page` | `home`, `folder`, `new-patch`, `apply-patch`, `people`, `activity`, `settings` (over Home) |
 | `--item` | 0 Project Meridian (versions, add-ons). With `--demo-state full` also 1 changed here, 2 very large, 3 single file, 4 long name, 5 missing, 6 interrupted, 7 preparing, 8 ready, 9 being updated |
 | `--tab` | `versions`, `add-ons`, `files`, or `general`, `storage`, `sharing`, `advanced`, `about`; with a folder dialog, part of a version's name |
 | `--dialog` | see `--help`; `progress` and `recovery` need `--demo-state full` |

@@ -108,7 +108,7 @@ The accent marks four things and nothing else: the one main button, what is sewn
 | Body, buttons, names in rows | 15 / 22; names and section labels 600, buttons 500, the main button 600 |
 | Second line of a row, path, date, keys, title bar | 13 / 18 |
 
-The text size setting (Normal 1, Large 1.15, Larger 1.3) multiplies all of it and all lengths; radii and lines stay.
+The text size setting (Normal 1, Large 1.15, Larger 1.3) multiplies all of it and all lengths; radii and lines stay. Everything is laid out for the window divided by it, so 760 wide at *Larger* is 585. **Below 660 in that measure** the chain of versions is left out of the rows on Home, and a running seam takes the place of the size; the buttons of a foot have a line of their own under its words; a page that is then higher than the window scrolls as a whole.
 
 ### Radii, lines, shadows
 
@@ -186,7 +186,7 @@ Four stitches lie across the line at a right angle, centred, at −1.5, −0.5, 
 | **Stopped** | touching | the thread and two stitches in `calm`, two in `hole` | an interrupted update. A drawing, not a measurement |
 | **Apart** | 26 apart | four in `hole` across the gap | another device, or a version file from one |
 | **Waiting** | as before | the four breathe | work without a known amount |
-| **None** | whole | no stitches | only one version, lists, settings |
+| **None** | whole | no stitches | only one version, lists |
 
 **Sewing.** `p` is `LiveProgress::overall`, from 0 to 1. The line has the length `len`; the thread reaches from its lower end to `x = len × p`. A stitch whose centre is at `c` begins when the thread touches it: `e = clamp((x − c + t/2) / (1.7 t), 0, 1)` with the thickness `t`; its length is `0.5 t + (length − 0.5 t) × e`, growing to both sides of the thread. At `p` = 1 the thread reaches the upper end.
 
@@ -211,7 +211,7 @@ One of each in `ui/`. A screen does not draw its own.
 | **Tile** | 44 square, radius 10, `tile` with a 1 px `border`, glyph 18 in `fg`; muted in quiet rows. 56 with corners of 14 and a glyph of 24 on the create and send pages (48 and 20 when tight). Glyphs come from the app's own icon set, never emoji |
 | **Neutral button** | 36 high, 18 at the sides, radius 10, `button`, outline `border` with `border_strong` below. `hover` lies over it |
 | **Main button** | the same in `accent`, no outline. The one of a page or a piece is **big**: 44 high, 28 at the sides, in the foot at least 148 wide |
-| **Quiet button** | no fill and no outline until the pointer is on it, text `fg_muted`. Icon buttons are quiet, 36 square, with a 16 px glyph |
+| **Quiet button** | no fill and no outline until the pointer is on it, text `fg_muted`. Icon buttons are quiet, 36 square, with a 16 px glyph; the arrow in the tab has 22 in `fg`, as it fills only half of its box |
 | **Button that is off** | 40% opacity, and a sentence near it says what is missing |
 | **Input, dropdown** | 40 high, 14 at the sides, radius 10, `button`; when typing 2 px `accent` below. The error is a sentence below it in `danger` |
 | **Toggle** | 40 × 20, thumb 12, in an area of 36 to click; "On" or "Off" in muted text to its left |
@@ -267,7 +267,7 @@ There are no tabs, no side panels and no status bar. The window shows **one page
 ```
 
 - **Title bar:** 44 high, `bg`, no line below; logo, "UDM", the window buttons 46 wide. With sample data the muted words "Sample data" follow. The title for the taskbar is "Project Meridian — UDM".
-- **Pages:** Home; folder (Versions, Add-ons, Files); create a patch; send to a device; apply a patch; friends; activity; settings. Short decisions and forms are dialogs.
+- **Pages:** Home; folder (Versions, Add-ons, Files); create a patch; send to a device; apply a patch; friends; activity. Short decisions, forms and the settings are dialogs.
 - **The arrow** in the tab leads back to the page one came from; so do `Alt+Left`, the back button of a mouse, and `Escape` when nothing is open and nothing is being typed. Home has no arrow. The way back is remembered for 32 pages. Coming back restores the scroll position and the focus.
 - **The name in the tab** is a button on the folder and create pages. It opens the folders, last opened first, each with its installed version, then *Add a folder…*. Choosing one shows the same kind of page for that folder and does not lengthen the way back. On other pages the tab only names the page.
 - **Leaving never cancels.** No page asks "are you sure" and no job stops because one looks elsewhere.
@@ -554,7 +554,9 @@ Nothing yet: "What UDM does is listed here." No totals, no statistics.
 
 ### Settings
 
-**Drawn.** A whole folder, "Settings" in the tab, rows with a glyph at the left, a name, at most one muted line, and the control at the right. At the right of the tab row the segmented control *General, Storage, Sharing, Advanced, About*; below 900 wide a menu. Everything is saved as it is changed.
+**A popup, not a page**, over the dimmed page one was on: 760 × 560 in the middle, `surface_raised`, corners of 14, no folder shape. At the left, 212 wide, "Settings" and the sections *General, Storage, Sharing, Advanced, About & updates*, each 40 high with a glyph, the open one with the bar of 3; at the right the section's name, ✕, and its rows, which scroll on their own. A row has a name, at most one muted line, and the control at the right, with a 1 px line between rows. In a small window it keeps 24 to the edges; where that leaves less than 700, the sections stand above the rows without glyphs.
+
+A click beside it, `Escape`, ✕ and `Ctrl+,` close it, and one is exactly where one was: nothing reloads, work goes on. The click beside it presses nothing below. **Everything is saved as it is changed**, and a value typed halfway is taken on closing if it is valid, so leaving never loses anything. *Free up space…* and *Keyboard shortcuts* open in its place and lead back to it.
 
 | Part | Rows |
 | --- | --- |
@@ -629,7 +631,7 @@ Nothing pops up over their work and nothing asks for an answer.
 
 ## Dialogs
 
-Over a scrim, one at a time, never stacked. 460 wide for questions, 560 for forms and lists, `pad` inside, title 22 / 30, text muted 8 below. The buttons are at the right: the way out first, the main one last, at least 104 wide. A dialog that only shows something has ✕ in its title row and no buttons. The body scrolls, title and buttons stay. `Escape` and a click on the scrim close it; not the click if something was typed.
+Over a scrim, one at a time, never stacked. 460 wide for questions, 560 for forms and lists, `pad` inside, title 22 / 30, text muted 8 below. The buttons are at the right: the way out first, the main one last, at least 104 wide. A dialog that only shows something has ✕ in its title row and no buttons. The body scrolls, title and buttons stay. `Escape` and a click on the scrim close it; not the click if something typed or a running job would be lost with it. That click presses nothing below.
 
 The focus starts in the first field, otherwise on the main button, and on the way out if the main button destroys something. If the main button is off, the reason stands left of the buttons. Failures stand above the buttons.
 
@@ -695,7 +697,7 @@ Sentence case. No exclamation marks, no full stop after labels and headlines. Bu
 | `Ctrl+W` | Home |
 | `Alt+Left`, back button of the mouse | Back |
 | `Ctrl+J` | Activity |
-| `Ctrl+,` | Settings |
+| `Ctrl+,` | Settings, and closes them |
 | `F1` | Keyboard shortcuts |
 | Arrows, `Home`, `End`, `Page` keys | through lists, menus and segments |
 | `Enter` | opens a row or menu; outside a control, the main button of the foot or dialog |
@@ -764,7 +766,7 @@ Every function of the app before this design, and its place now. Nothing is left
 | Preview dialog | the decision, only when there is something to decide or to lose |
 | Progress dialog with pause, cancel, amount, speed, time left | folder page, create and apply page; speed in Activity |
 | Recovery dialog | folder page; the dialog from Home and Activity |
-| Settings dialog, five sections | Settings page, five parts, the same rows. *What to keep* and the switch for sharing are in General |
+| Settings dialog, five sections | the same popup in the new look, the same rows. *What to keep* and the switch for sharing are in General |
 | All other dialogs | the same dialogs in the new look |
 | Share dialog | *What is shared…* on the send page; with whom is chosen on the page |
 | Drop hint, second start, "is waiting. Open it now?" | the same |
