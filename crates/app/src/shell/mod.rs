@@ -349,17 +349,31 @@ impl Shell {
     /// Dialogs never stack: the new one replaces any open one. Only the settings
     /// come back after what was opened from them.
     pub fn open_dialog(&mut self, dialog: Dialog, window: &mut Window, cx: &mut Context<Self>) {
-        let from_settings = window.has_active_dialog(cx) && matches!(self.dialog, Some(Dialog::Settings(_)));
-        self.settings_below = match dialog {
-            Dialog::Cleanup { .. } if from_settings => Some(SettingsSection::Storage),
-            Dialog::Shortcuts if from_settings => Some(SettingsSection::About),
-            _ => None,
+        let below = if window.has_active_dialog(cx) { self.settings_below.take() } else { None };
+        self.settings_below = match &self.dialog {
+            Some(Dialog::Settings(section)) if window.has_active_dialog(cx) => {
+                if matches!(dialog, Dialog::Settings(_)) { None } else { Some(*section) }
+            }
+            // Further from something that was opened from the settings.
+            _ => below,
         };
         window.close_all_dialogs(cx);
         self.dialog = Some(dialog.clone());
         let opened = crate::dialogs::open(dialog, window, cx);
         self.leaving.extend(self.opened.replace(opened).map(|before| before.view));
         cx.notify();
+    }
+
+    pub fn settings_show(&mut self, section: SettingsSection) {
+        if let Some(Dialog::Settings(shown)) = &mut self.dialog {
+            *shown = section;
+        }
+    }
+
+    pub fn keep_settings(&mut self) {
+        if let (Some(_), Some(Dialog::Settings(section))) = (&self.opened, &self.dialog) {
+            self.settings_below = Some(*section);
+        }
     }
 
     /// What follows from a dialog being gone, however it was closed. Not while

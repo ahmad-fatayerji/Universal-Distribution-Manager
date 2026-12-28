@@ -60,8 +60,8 @@ pub use job::{
 // For the folder, create, offer and apply pages, which are built on it next.
 #[allow(unused_imports)]
 pub use job::progress_line;
-pub use layout::{KeyValueList, card, page_body};
-pub use list::{OpenSelected, SelectNext, SelectPrevious, far_step, surface};
+pub use layout::{KeyValueList, page_body};
+pub use list::{OpenSelected, SelectNext, SelectPrevious, far_step};
 // For the folder, create, offer and apply pages, which are built on it next.
 #[allow(unused_imports)]
 pub use list::Row;

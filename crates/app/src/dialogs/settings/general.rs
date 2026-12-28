@@ -1,24 +1,30 @@
-//! How the app looks, what becomes of its window, and whether Windows starts it.
+//! How the app looks, what it keeps and where, whether it talks to others, what
+//! becomes of its window, and whether Windows starts it.
 
 use gpui_kit::TestSupportExt as _;
+use gpui_kit::component::menu::DropdownMenu as _;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use udm_api::{AccentChoice, Settings, TextScale, ThemeChoice, WhenClosed, WhenMinimized};
 
 use super::choices::choices;
+use super::kept::KeptVersions;
 use super::rows::{group, row, toggle};
 use super::{change, current};
 use crate::desktop::{self, StartState};
+use crate::flows::pick::{Pick, pick};
 use crate::store::StoreEvent;
 use crate::theme::{TextRole as _, dp, tokens};
-use crate::ui::SkeletonRows;
+use crate::ui::{SkeletonRows, dropdown, menu_item};
 
 pub struct GeneralSettings {
     /// Asked of the taskbar when the section is first shown, not for every frame.
     has_tray: bool,
     /// What Windows starts; `None` until it has said so.
     start: Option<udm_api::Result<StartState>>,
+    kept: Entity<KeptVersions>,
+    _picking: Option<Task<()>>,
     _subscription: Subscription,
 }
 
@@ -32,7 +38,8 @@ impl GeneralSettings {
         });
         let has_tray = desktop::get(cx).tray.is_there();
         Self::ask_start(None, window, cx);
-        Self { has_tray, start: None, _subscription }
+        let kept = cx.new(|cx| KeptVersions::new(window, cx));
+        Self { has_tray, start: None, kept, _picking: None, _subscription }
     }
 
     /// Lets Windows start UDM or not, if that is asked for, and looks how it is.
@@ -105,11 +112,51 @@ impl GeneralSettings {
     }
 }
 
+impl GeneralSettings {
+    fn pick_patch_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let now = current(cx).and_then(|settings| settings.patch_folder);
+        self._picking = Some(pick(Pick::Folder, now.as_deref(), window, cx, |_, folder, _, cx| {
+            change(cx, |settings| settings.patch_folder = Some(folder));
+        }));
+    }
+
+    /// Where the create page saves a patch unless another place is chosen there.
+    fn patches(&self, settings: &Settings, cx: &mut Context<Self>) -> AnyElement {
+        const NEXT_TO: &str = "Next to the folder";
+        let place = settings.patch_folder.as_ref().map(|folder| folder.display().to_string());
+        let shown = place.clone().unwrap_or_else(|| NEXT_TO.into());
+        let page = cx.weak_entity();
+        let choose = dropdown("patch-folder", shown.clone(), format!("Patches are saved in: {shown}"), cx)
+            .max_w(dp(260.0))
+            .dropdown_menu(move |menu, _, _| {
+                let page = page.clone();
+                let next_to = menu_item(NEXT_TO).checked(place.is_none());
+                menu.item(next_to.on_click(|_, _, cx| change(cx, |settings| settings.patch_folder = None))).item(
+                    menu_item("Choose folder…").on_click(move |_, window, cx| {
+                        let _ = page.update(cx, |page, cx| page.pick_patch_folder(window, cx));
+                    }),
+                )
+            });
+        row("Patches are saved in", None, choose, cx).into_any_element()
+    }
+
+    fn sharing(settings: &Settings, cx: &App) -> AnyElement {
+        let switch = toggle("Sharing", settings.sharing_enabled, |on, _, cx| {
+            change(cx, |settings| settings.sharing_enabled = on);
+        });
+        let help = if settings.sharing_enabled {
+            "Friends get what you offer them, and nothing else."
+        } else {
+            "Nothing is sent or received."
+        };
+        row("Sharing", Some(help.into()), switch, cx).into_any_element()
+    }
+}
+
 impl Render for GeneralSettings {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(settings) = current(cx) else { return SkeletonRows::new(4).into_any_element() };
-        let themes =
-            [(ThemeChoice::System, "Like Windows"), (ThemeChoice::Light, "Light"), (ThemeChoice::Dark, "Dark")];
+        let themes = [(ThemeChoice::System, "Windows"), (ThemeChoice::Dark, "Dark"), (ThemeChoice::Light, "Light")];
         let theme =
             choices("Theme", &themes, settings.theme, |value, _, cx| change(cx, |settings| settings.theme = value));
         let accents = crate::theme::accents(cx);
@@ -131,15 +178,23 @@ impl Render for GeneralSettings {
             row("Text size", None, size, cx).into_any_element(),
             row("Reduce motion", None, motion, cx).into_any_element(),
         ];
+        let work = [self.patches(&settings, cx), Self::sharing(&settings, cx)];
+        let work = div().flex().flex_col().child(self.kept.clone()).child(rows_after(work, cx));
         let behaviour = self.window_rows(&settings, cx);
         div()
             .flex()
             .flex_col()
             .gap(dp(24.0))
             .child(group(None, appearance, cx))
+            .child(work)
             .child(group(Some("Window"), behaviour, cx))
             .into_any_element()
     }
+}
+
+/// Rows that go on below others, with the line between them.
+fn rows_after(rows: impl IntoIterator<Item = AnyElement>, cx: &App) -> Div {
+    group(None, rows, cx).border_t_1().border_color(tokens(cx).border)
 }
 
 /// *Like Windows* by name with its colour, then a dot for each accent of the

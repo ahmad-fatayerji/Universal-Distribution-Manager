@@ -94,9 +94,9 @@ with `cx.stop_propagation()` on the root of such a page if that is not wanted.
 | `pages/home/` | Home: a row for each folder (`model.rs` decides, `rows.rs` and `mod.rs` draw) |
 | `pages/new_patch/`, `pages/apply_patch/`, `pages/sides.rs` | The two patch pages: two sides on one page, work and result in place |
 | `flows/change/` | What a version, add-on, restore or patch change would do, then doing it. A dialog (`Dialog::Preview`) and the *Apply a patch* page show the same `Change` |
-| `pages/item/` | A folder's page: header with its menu (`keep.rs`: *Keep previous versions*), one notice, Versions, Add-ons and Files. What a part has ready to be done rises as `bottom_bar` |
+| `pages/item/` | A folder's page: header with its menu (`keep.rs`: *Keep previous versions*), one notice, Versions, Add-ons and Files. *Add-ons* (`profiles/`) and *Files* (`files.rs`) give the page a `Part` through `part(window, cx)`: what stands in the folder, and its foot |
 | `panels/people/`, `panels/activity/` | The Friends and Activity pages |
-| `dialogs/settings/` | The settings, a popup over any page, one module per section; `rows.rs` has its layout |
+| `dialogs/settings/` | The settings, a popup over any page, one module per section (*Friends* only while sharing is on; `kept.rs` are rows of General); `rows.rs` has its layout |
 | `dialogs/`, `flows/` | One module per dialog |
 | `pages/actions.rs` | Keeping changed files as a version, and finding a moved folder |
 | `ui/room.rs` | The measures of every page, from the window: margins, text line, tiles, rows |
@@ -235,7 +235,8 @@ ui::confirm(ConfirmSpec { title, message, action, destructive }, window, cx, |wi
 ```
 
 `ui::confirm` replaces the dialog it is called from: inside a dialog, ask in a
-step of that dialog instead.
+step of that dialog instead. The settings are the exception: they come back after
+a question, and after a dialog opened from them.
 
 ## Call the backend
 
@@ -361,7 +362,7 @@ library's colours instead of ours.
 | --- | --- |
 | `--page` | `home`, `folder`, `new-patch`, `apply-patch`, `people`, `activity`, `settings` (over Home) |
 | `--item` | 0 Project Meridian (versions, add-ons). With `--demo-state full` also 1 changed here, 2 very large, 3 single file, 4 long name, 5 missing, 6 interrupted, 7 preparing, 8 ready, 9 being updated |
-| `--tab` | `versions`, `add-ons`, `files`, or `general`, `storage`, `sharing`, `advanced`, `about`; with a folder dialog, part of a version's name |
+| `--tab` | `versions`, `add-ons`, `files`, or `general`, `storage`, `friends`, `advanced`, `about`; with a folder dialog, part of a version's name |
 | `--dialog` | see `--help`; `progress` and `recovery` need `--demo-state full` |
 | `--theme`, `--text-scale`, `--size` | `light`/`dark`, `large`/`larger`, `760x560` |
 | `--demo-state` | `private` (sharing off), `alone` (no friends or groups), `calm` (the default: a few folders on an ordinary day), `full` (a folder in every state, tasks of every kind), `empty`, `loading`, `error` (reading and every action fail), `unopened` (the data cannot be opened the first time) |

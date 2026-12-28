@@ -11,11 +11,11 @@ use udm_api::{
 };
 
 use super::choices::choices;
-use super::rows::{group, row};
+use super::rows::{group, row, toggle};
 use super::{change, current};
 use crate::store::{JobWatch, Loadable, Loaded, StoreEvent, run_in};
 use crate::theme::{TextRole as _, dp, tokens};
-use crate::ui::{ButtonExt as _, CHANNELS, ErrorNotice, JobProgressBar, SkeletonRows, local_day};
+use crate::ui::{ButtonExt as _, ErrorNotice, JobProgressBar, SkeletonRows, local_day};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Work {
@@ -117,7 +117,7 @@ impl AppUpdate {
         let (headline, text, notes) = match &status.state {
             AppUpdateState::NotConfigured => (format!("Version {current}"), "This build is not updated.".into(), None),
             AppUpdateState::UpToDate => (
-                format!("Version {current} is the latest"),
+                "UDM is up to date".into(),
                 match status.last_checked.map(local_day) {
                     Some(date) => format!("Last checked {date}."),
                     None => "Not checked yet.".into(),
@@ -224,13 +224,16 @@ impl AppUpdate {
             change(cx, |settings| settings.app_updates = value)
         });
         let help = (settings.app_updates == AppUpdatePolicy::Download).then(|| "Installed when you quit UDM.".into());
-        let channel = choices("Channel", &CHANNELS, settings.app_channel, |value, _, cx| {
-            change(cx, |settings| settings.app_channel = value)
+        // There are three channels, but only one question: stable versions, or
+        // what comes next as well.
+        let early = toggle("Get early versions", settings.app_channel != Channel::Stable, |on, _, cx| {
+            let channel = if on { Channel::Development } else { Channel::Stable };
+            change(cx, |settings| settings.app_channel = channel)
         });
-        let risk = (settings.app_channel != Channel::Stable).then(|| "Newer, and can be less reliable.".into());
+        let risk = "For trying out what comes next. Can be less reliable.";
         [
+            row("Get early versions", Some(risk.into()), early, cx).into_any_element(),
             row("When there is an update", help, policy, cx).into_any_element(),
-            row("Channel", risk, channel, cx).into_any_element(),
         ]
     }
 }

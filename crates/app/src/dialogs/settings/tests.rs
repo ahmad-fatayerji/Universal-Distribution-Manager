@@ -2,10 +2,11 @@
 //! the real shell. The window is tall, so that little needs scrolling.
 
 use gpui_kit::component::WindowExt as _;
-use gpui_kit::test::TestWindowExt as _;
-use gpui_kit::{AppContext as _, TestAppContext};
+use gpui_kit::test::{TestEventExt as _, TestQueryExt as _, TestWindowExt as _};
+use gpui_kit::{AppContext as _, MouseButton, TestAppContext};
 use udm_api::{
-    AccentChoice, AppUpdateState, Backend, JobKind, RetentionPolicy, TextScale, ThemeChoice, WhenClosed, WhenMinimized,
+    AccentChoice, AppUpdateState, Backend, Channel, JobKind, RetentionPolicy, TextScale, ThemeChoice, WhenClosed,
+    WhenMinimized,
 };
 
 use super::storage::StorageSettings;
@@ -62,9 +63,10 @@ async fn the_settings_are_closed_by_a_click_beside_them_and_one_is_where_one_was
 #[gpui_kit::test]
 async fn a_value_typed_halfway_is_kept_when_the_settings_are_closed(cx: &mut TestAppContext) {
     for close in ["beside", "escape", "ctrl-,"] {
-        let app = settings(cx, "sharing").await;
+        let app = settings(cx, "friends").await;
         // Leaving a field is only noticed in the window that is in use.
         app.act(cx, |window, _| window.activate_window());
+        app.scroll_down(cx, 2000.0);
         app.click(cx, "Download limit");
         app.act(cx, |window, cx| window.input("5", cx));
         match close {
@@ -130,9 +132,19 @@ async fn the_accent_is_chosen_stored_and_applied_at_once(cx: &mut TestAppContext
 #[gpui_kit::test]
 async fn sections_are_chosen_at_the_left_and_the_name_is_saved(cx: &mut TestAppContext) {
     let app = settings(cx, "general").await;
-    app.click(cx, "Sharing");
+    // Home has a button of that name as well, behind the dialog; the section is
+    // the one higher up.
+    app.act(cx, |window, cx| {
+        let entries = window.find_all_by_label("Friends");
+        let entry = entries.iter().find(|entry| entry.bounds().top() < gpui_kit::px(900.0)).expect("a section");
+        let at = entry.bounds().center();
+        window.pointer_down(at, MouseButton::Left, cx);
+        window.pointer_up(at, MouseButton::Left, cx);
+    });
+    assert!(app.has_dialog(cx));
     app.act(cx, |window, _| window.activate_window());
-    app.click(cx, "Name of this PC");
+    app.scroll_down(cx, 350.0);
+    app.click(cx, "Your name");
     app.press(cx, "ctrl-a");
     app.act(cx, |window, cx| window.input("Kitchen PC", cx));
     app.press(cx, "enter");
@@ -214,8 +226,9 @@ async fn an_app_update_that_fails_says_so_in_its_place(cx: &mut TestAppContext) 
 
 #[gpui_kit::test]
 async fn a_speed_limit_is_checked_before_it_is_saved(cx: &mut TestAppContext) {
-    let app = settings(cx, "sharing").await;
+    let app = settings(cx, "friends").await;
     let limit = |app: &App| app.backend.settings().expect("settings").upload_limit;
+    app.scroll_down(cx, 2000.0);
     app.click(cx, "Upload limit");
     app.act(cx, |window, cx| window.input("abc", cx));
     app.press(cx, "enter");
@@ -235,9 +248,10 @@ async fn a_speed_limit_is_checked_before_it_is_saved(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 async fn leaving_a_field_saves_it(cx: &mut TestAppContext) {
-    let app = settings(cx, "sharing").await;
+    let app = settings(cx, "friends").await;
     // Leaving a field is only noticed in the window that is in use.
     app.act(cx, |window, _| window.activate_window());
+    app.scroll_down(cx, 2000.0);
     app.click(cx, "Download limit");
     app.act(cx, |window, cx| window.input("5", cx));
     app.press(cx, "tab");
@@ -246,14 +260,12 @@ async fn leaving_a_field_saves_it(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 async fn how_versions_are_kept_is_chosen_and_checked(cx: &mut TestAppContext) {
-    let app = settings(cx, "storage").await;
+    let app = settings(cx, "general").await;
     let policy = |app: &App| app.backend.settings().expect("settings").default_retention;
     let choose = |app: &App, cx: &mut TestAppContext, name: &str| {
-        app.scroll_down(cx, 3000.0);
         let (now, _) = crate::pages::retention::retention_words(policy(app));
         app.click(cx, &format!("Keep previous versions: {now}"));
         app.click(cx, name);
-        app.scroll_down(cx, 3000.0);
     };
     choose(&app, cx, "The last 3");
     assert_eq!(policy(&app), RetentionPolicy::KeepLast(3));
@@ -348,6 +360,7 @@ async fn the_accent_like_windows_is_named_and_follows_windows(cx: &mut TestAppCo
 #[gpui_kit::test]
 async fn closing_minimising_and_starting_with_windows_are_set(cx: &mut TestAppContext) {
     let app = settings(cx, "general").await;
+    app.scroll_down(cx, 2000.0);
     app.click(cx, "When I close the window: Quit UDM");
     app.click(cx, "When I minimise the window: To the tray");
     let saved = app.backend.settings().expect("settings");
@@ -366,4 +379,60 @@ async fn without_a_tray_the_setting_says_that_closing_quits(cx: &mut TestAppCont
     app.press(cx, "ctrl-,");
     assert!(!app.shows(cx, "When I close the window: Quit UDM"), "nothing to choose");
     assert!(!app.shows(cx, "When I minimise the window: To the tray"));
+}
+
+#[gpui_kit::test]
+async fn what_is_opened_from_the_settings_leads_back_to_them(cx: &mut TestAppContext) {
+    let app = settings(cx, "friends").await;
+    let friends = Some(Dialog::Settings(SettingsSection::Friends));
+    app.click(cx, "Invite someone…");
+    assert_eq!(app.open_dialog(cx), Some(Dialog::Invite { group: None }));
+    app.press(cx, "escape");
+    assert_eq!(app.open_dialog(cx), friends);
+    // A question as well.
+    app.click(cx, "More about Alex");
+    app.click(cx, "Remove friend…");
+    assert!(app.shows(cx, "Cancel"));
+    app.press(cx, "escape");
+    assert_eq!(app.open_dialog(cx), friends);
+}
+
+#[gpui_kit::test]
+async fn friends_are_a_section_only_while_sharing_is_on(cx: &mut TestAppContext) {
+    let app = settings(cx, "general").await;
+    let below_storage = |app: &App, cx: &mut TestAppContext| {
+        app.click(cx, "Storage");
+        app.tab_to(cx, "Storage");
+        app.press(cx, "down");
+        let found = (app.shows(cx, "Invite someone…"), app.shows(cx, "Block size: 64 KB (recommended)"));
+        app.click(cx, "General");
+        found
+    };
+    assert!(below_storage(&app, cx).0);
+    app.click(cx, "Sharing");
+    assert!(!app.backend.settings().expect("settings").sharing_enabled);
+    assert!(!below_storage(&app, cx).0);
+}
+
+#[gpui_kit::test]
+async fn early_versions_are_one_switch(cx: &mut TestAppContext) {
+    let app = settings(cx, "about").await;
+    let channel = |app: &App| app.backend.settings().expect("settings").app_channel;
+    app.click(cx, "Get early versions");
+    assert_eq!(channel(&app), Channel::Development);
+    app.click(cx, "Get early versions");
+    assert_eq!(channel(&app), Channel::Stable);
+}
+
+#[gpui_kit::test]
+async fn patches_go_next_to_the_folder_again_on_request(cx: &mut TestAppContext) {
+    let app = settings(cx, "general").await;
+    let mut saved = app.backend.settings().expect("settings");
+    saved.patch_folder = Some("E:/Patches".into());
+    app.act(cx, |_, cx| {
+        crate::app::store(cx).update(cx, |store, cx| store.change_settings(|s| *s = saved.clone(), cx));
+    });
+    app.click(cx, "Patches are saved in: E:/Patches");
+    app.click(cx, "Next to the folder");
+    assert_eq!(app.backend.settings().expect("settings").patch_folder, None);
 }

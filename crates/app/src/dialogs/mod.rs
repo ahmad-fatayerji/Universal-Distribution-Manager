@@ -6,6 +6,7 @@ pub mod cleanup;
 pub mod group;
 pub mod invite;
 pub mod link_item;
+pub mod profile;
 pub mod relate;
 pub mod settings;
 pub mod share;
@@ -165,6 +166,7 @@ pub fn open(dialog: Dialog, window: &mut Window, cx: &mut App) -> Opened {
         Dialog::LinkItem { collection } => show!(link_item::LinkItemDialog, collection),
         Dialog::Cleanup { item, back_to } => show!(cleanup::CleanupDialog, item, back_to),
         Dialog::Shortcuts => show!(shortcuts::ShortcutsDialog),
+        Dialog::Profile { item, form } => show!(profile::ProfileDialog, item, form),
         Dialog::Settings(section) => show!(settings::SettingsDialog, section),
     }
 }

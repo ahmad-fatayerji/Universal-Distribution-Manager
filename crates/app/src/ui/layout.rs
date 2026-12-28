@@ -3,12 +3,6 @@ use gpui_kit::*;
 
 use crate::theme::{CONTENT_WIDTH, TextRole as _, dp, page_padding, tokens};
 
-/// A bordered surface for a group of related content.
-pub fn card(cx: &App) -> Div {
-    let t = tokens(cx);
-    div().flex().flex_col().bg(t.surface).border_1().border_color(t.border).rounded(px(8.0))
-}
-
 /// The scrolling body of a page: padding, and a centred column. Keep the handle
 /// in the page so that going back restores the position.
 pub fn page_body(id: &'static str, scroll: &ScrollHandle, content: impl IntoElement) -> impl IntoElement {

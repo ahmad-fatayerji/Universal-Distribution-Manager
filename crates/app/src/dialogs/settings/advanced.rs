@@ -14,7 +14,7 @@ use super::rows::{checked, group, row, toggle};
 use super::{change, current};
 use crate::pages::new_patch::PRESETS;
 use crate::store::{Loaded, StoreEvent, perform};
-use crate::theme::dp;
+use crate::theme::{dp, tokens};
 use crate::ui::{ButtonExt as _, SkeletonRows, menu_item, text_input};
 
 /// In KiB.
@@ -107,7 +107,7 @@ impl AdvancedSettings {
             let row = row("A server of your own", None, field, cx);
             rows.push(checked(row, self.relay.problem, cx));
         }
-        group(Some("Connection"), rows, cx)
+        group(None, rows, cx).border_t_1().border_color(tokens(cx).border)
     }
 
     /// Asks where to save, then writes the file.
@@ -152,7 +152,7 @@ impl AdvancedSettings {
             });
         let warning = (current != DEFAULT_BLOCK).then(|| "Another size can make downloads larger.".into());
         group(
-            Some("Comparing files"),
+            None,
             [
                 row("Speed or size", help.map(Into::into), preset, cx).into_any_element(),
                 row("Block size", warning, choose, cx).into_any_element(),
@@ -171,7 +171,7 @@ impl AdvancedSettings {
             let id = me.id.to_string();
             row("ID of this PC", Some(id.into()), div(), cx).into_any_element()
         });
-        group(Some("Diagnostics"), std::iter::once(export).chain(id), cx)
+        group(None, std::iter::once(export).chain(id), cx).border_t_1().border_color(tokens(cx).border)
     }
 }
 
@@ -181,7 +181,6 @@ impl Render for AdvancedSettings {
         div()
             .flex()
             .flex_col()
-            .gap(dp(24.0))
             .child(self.comparing(&settings, cx))
             .child(self.connection(&settings, cx))
             .child(self.diagnostics(cx))

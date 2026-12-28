@@ -109,24 +109,38 @@ impl ItemTab {
     }
 }
 
+/// What the profile dialog does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProfileForm {
+    New,
+    Rename(ProfileId),
+    Duplicate(ProfileId),
+}
+
+/// The profile the profile dialog has just made, to be shown.
+pub struct MadeProfile(pub ProfileId);
+
+impl Global for MadeProfile {}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SettingsSection {
     #[default]
     General,
     Storage,
-    Sharing,
+    /// Only there while sharing is on.
+    Friends,
     Advanced,
     About,
 }
 
 impl SettingsSection {
-    pub const ALL: [Self; 5] = [Self::General, Self::Storage, Self::Sharing, Self::Advanced, Self::About];
+    pub const ALL: [Self; 5] = [Self::General, Self::Storage, Self::Friends, Self::Advanced, Self::About];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::General => "General",
             Self::Storage => "Storage",
-            Self::Sharing => "Sharing",
+            Self::Friends => "Friends",
             Self::Advanced => "Advanced",
             Self::About => "About & updates",
         }
@@ -195,6 +209,11 @@ pub enum Dialog {
     },
     /// The keyboard shortcuts.
     Shortcuts,
+    /// The name of a profile: a new one, or one that is renamed or copied.
+    Profile {
+        item: CollectionId,
+        form: ProfileForm,
+    },
     Settings(SettingsSection),
 }
 
@@ -321,6 +340,17 @@ pub fn open_dialog(dialog: Dialog, window: &mut Window, cx: &mut App) {
 /// The settings lie over the page; it stays as it is.
 pub fn open_settings(section: SettingsSection, window: &mut Window, cx: &mut App) {
     open_dialog(Dialog::Settings(section), window, cx);
+}
+
+/// The open settings went on to another section.
+pub fn settings_show(section: SettingsSection, window: &mut Window, cx: &mut App) {
+    with_shell(window, cx, move |shell, _, _| shell.settings_show(section));
+}
+
+/// A question is about to take the place of the open dialog. If that is the
+/// settings, they come back once it is answered.
+pub fn keep_settings(window: &mut Window, cx: &mut App) {
+    with_shell(window, cx, |shell, _, _| shell.keep_settings());
 }
 
 /// Goes to the page, or back from it if it is the one shown.

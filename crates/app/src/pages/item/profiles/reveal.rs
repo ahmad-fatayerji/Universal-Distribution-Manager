@@ -9,7 +9,6 @@ use crate::ui::reveal_by;
 /// What should be on screen with the next frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Reveal {
-    Form,
     Addon(PackageId),
 }
 

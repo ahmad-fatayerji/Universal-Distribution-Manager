@@ -6,15 +6,14 @@ use gpui_kit::component::Disableable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu};
 use gpui_kit::*;
-use udm_api::{ItemDetail, ProfileId, ProfileInfo, UpdateSource};
+use udm_api::{CollectionId, ItemDetail, ProfileId, ProfileInfo, UpdateSource};
 
-use super::forms::FormKind;
 use super::{ProfilesTab, Selection, muted};
-use crate::nav::{self, Dialog};
+use crate::nav::{self, Dialog, ProfileForm};
 use crate::pages::item::words;
 use crate::store::perform;
 use crate::theme::dp;
-use crate::ui::{ButtonExt as _, ConfirmSpec, confirm, menu_item};
+use crate::ui::{ButtonExt as _, ConfirmSpec, confirm, dropdown, menu_item};
 
 impl ProfilesTab {
     pub(super) fn choices(&self, data: &ItemDetail, selected: Selection, cx: &mut Context<Self>) -> Div {
@@ -28,10 +27,8 @@ impl ProfilesTab {
         let at = targets.iter().position(|target| *target == selected).unwrap_or(0);
         let tab = cx.weak_entity();
         let shown = labels[at].clone();
-        let pick = Button::new("profile-pick")
-            .caption(shown.clone())
-            .accessibility_label(format!("Profile: {shown}"))
-            .dropdown_caret(true)
+        let pick = dropdown("profile-pick", shown.clone(), format!("Profile: {shown}"), cx)
+            .max_w(dp(280.0))
             .dropdown_menu(move |mut menu, _, _| {
                 for (index, (label, target)) in labels.iter().zip(&targets).enumerate() {
                     let (tab, target) = (tab.clone(), *target);
@@ -67,46 +64,40 @@ impl ProfilesTab {
             .child(pick)
             .child(state)
             .child(div().flex_1())
-            .child(self.profile_menu(chosen, cx))
+            .child(self.profile_menu(chosen))
     }
 
     /// Makes a new profile, and what can be done with the one that is shown.
-    fn profile_menu(&self, shown: Option<&ProfileInfo>, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let tab = cx.weak_entity();
+    fn profile_menu(&self, shown: Option<&ProfileInfo>) -> impl IntoElement + use<> {
         let shown = shown.map(|profile| (profile.id, profile.name.clone(), profile.is_active));
+        let item = self.item;
         Button::new("profile-more")
             .ghost()
             .icon(Icons::Ellipsis)
-            .h(dp(32.0))
-            .w(dp(32.0))
+            .size(dp(36.0))
             .px(dp(0.0))
+            .rounded(px(10.0))
             .accessibility_label("Profile actions")
             .tooltip("Profile actions")
-            .track_focus(&self.new_profile)
             .dropdown_menu(move |menu, _, _| {
-                let new = tab.clone();
                 let menu = menu.item(menu_item("New profile…").on_click(move |_, window, cx| {
-                    let _ = new.update(cx, |tab, cx| tab.open_form(FormKind::NewProfile, String::new(), window, cx));
+                    nav::open_dialog(Dialog::Profile { item, form: ProfileForm::New }, window, cx)
                 }));
                 match &shown {
-                    Some((id, name, active)) => actions(menu.separator(), &tab, *id, name, *active),
+                    Some((id, name, active)) => actions(menu.separator(), item, *id, name, *active),
                     None => menu,
                 }
             })
     }
 }
 
-fn actions(menu: PopupMenu, tab: &WeakEntity<ProfilesTab>, id: ProfileId, name: &str, active: bool) -> PopupMenu {
-    let rename = (tab.clone(), name.to_string());
-    let duplicate = (tab.clone(), name.to_string());
+fn actions(menu: PopupMenu, item: CollectionId, id: ProfileId, name: &str, active: bool) -> PopupMenu {
     let delete = name.to_string();
     menu.item(menu_item("Rename…").on_click(move |_, window, cx| {
-        let (tab, name) = rename.clone();
-        let _ = tab.update(cx, |tab, cx| tab.open_form(FormKind::Rename(id), name, window, cx));
+        nav::open_dialog(Dialog::Profile { item, form: ProfileForm::Rename(id) }, window, cx)
     }))
     .item(menu_item("Duplicate…").on_click(move |_, window, cx| {
-        let (tab, name) = duplicate.clone();
-        let _ = tab.update(cx, |tab, cx| tab.open_form(FormKind::Duplicate(id), format!("{name} copy"), window, cx));
+        nav::open_dialog(Dialog::Profile { item, form: ProfileForm::Duplicate(id) }, window, cx)
     }))
     .item(
         menu_item(if active { "Delete profile (in use)" } else { "Delete profile…" }).disabled(active).on_click(

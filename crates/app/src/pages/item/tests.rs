@@ -416,7 +416,8 @@ async fn changing_a_switch_on_the_active_profile_asks_to_apply(cx: &mut TestAppC
     // The switch is small, so a little beside it is close enough, and counts once.
     app.act(cx, |window, cx| {
         let switch = window.find_by_label("Use HD Texture Pack").bounds();
-        let above = gpui_kit::point(switch.center().x, switch.top() - px(5.0));
+        // What is named is the whole area: near its top, above the drawn switch.
+        let above = gpui_kit::point(switch.center().x, switch.top() + px(3.0));
         window.pointer_down(above, MouseButton::Left, cx);
         window.pointer_up(above, MouseButton::Left, cx);
     });
@@ -445,12 +446,12 @@ async fn add_ons_are_reordered_by_menu_key_and_dragging(cx: &mut TestAppContext)
     assert_eq!(order(&app), [textures, lighting, hud], "only together with Alt");
 
     app.act(cx, |window, cx| {
-        // The handle is beside the switch, in the room to its left.
-        let grip = |window: &Window, switch| {
-            let switch = window.find_by_label(switch).bounds();
-            gpui_kit::point(switch.left() - px(9.0), switch.center().y)
+        // The handle is at the left of the row, beside the tile.
+        let grip = |window: &Window, row| {
+            let row = window.find_by_label(row).bounds();
+            gpui_kit::point(row.left() + px(17.0), row.center().y)
         };
-        let (from, to) = (grip(window, "Use Old HUD"), grip(window, "Use HD Texture Pack"));
+        let (from, to) = (grip(window, "Old HUD"), grip(window, "HD Texture Pack"));
         window.drag(from, to, cx);
     });
     assert_eq!(order(&app), [hud, textures, lighting]);
@@ -517,7 +518,7 @@ async fn an_add_on_that_is_made_joins_the_profile_switched_off(cx: &mut TestAppC
     app.backend.create_profile(id, "Tuned", &[]).expect("created");
     cx.run_until_parked();
     show_profile(&app, cx, "Original files", "Tuned");
-    app.click(cx, "Add add-on…");
+    app.click(cx, "Add an add-on…");
     app.click(cx, "Other ways to add one");
     app.click(cx, "What changed in this folder");
     app.advance(cx, 2.0);
