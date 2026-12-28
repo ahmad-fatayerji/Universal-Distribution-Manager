@@ -277,7 +277,7 @@ impl Frame {
 fn closed(at: f32, reached: f32, reduced: bool) -> Option<f32> {
     let part = ((reached - at + 2.0) / 9.0).clamp(0.0, 1.0);
     let part = if reduced { part.floor() } else { part };
-    (part > 0.0).then(|| 0.9 + 12.9 * (1.0 - (1.0 - part) * (1.0 - part)))
+    (part > 0.0).then_some(0.9 + 12.9 * (1.0 - (1.0 - part) * (1.0 - part)))
 }
 
 #[cfg(test)]

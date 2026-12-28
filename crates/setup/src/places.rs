@@ -5,6 +5,10 @@ use std::path::{Path, PathBuf};
 
 use udm_core::{Error, ErrorKind, Result};
 
+// A build for tests leaves out the only code that asks for the real folders.
+#[cfg(feature = "test-places")]
+use directories as _;
+
 /// Names the folder that stands in for this computer in a build for tests.
 #[cfg(feature = "test-places")]
 pub const TEST_VARIABLE: &str = "UDM_SETUP_PLACES";
