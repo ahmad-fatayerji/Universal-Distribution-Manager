@@ -4,8 +4,8 @@
 
 - **No release key exists.** Until one is generated and configured (below), builds answer "updates are not configured" and never download anything.
 - **No Authenticode certificate.** Windows SmartScreen will warn about the installer and executables. The Ed25519 signature protects self-updates, not the first download.
-- **The installer is untested.** NSIS was not available when it was written. Build it, install, upgrade, uninstall (both answers to the data question) on a clean account before the first release.
-- **The release workflow has never run.** It uses the `windows-2022` image because newer ones no longer include NSIS; without NSIS it fails rather than draft a release that lacks the setup program.
+- **The setup program has not been run on a real account.** Its tests run in folders and registry keys of their own. Before the first release: install, update over an older version, repair, uninstall (both answers to the data question) on a clean account.
+- **The release workflow has never run.**
 - **Only the stable channel is published.** The app follows `releases/latest/download/`, which GitHub points at the newest release that is not a pre-release.
 - **The app does not use the updater yet.** It must call `udm_updater::confirm_started` at each start once its data is open, or every self-update is undone. The same call reports interrupted and undone updates, which the app has to handle.
 
@@ -55,7 +55,7 @@ UDM_RELEASE_PUBLIC_KEY=8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b
 ./installer/build.ps1
 ```
 
-Results are in `installer/out`.
+Results are in `installer/out`. The setup program is the built `udm.exe` with `udm-cli.exe` and `udm-updater.exe` compressed behind it and a BLAKE3 over all of it (`crates/setup`). Sign the finished setup program, not the programs going into it: packing refuses a signed `udm.exe`, and the installed `udm.exe` is written without the setup's signature.
 
 ## How an update is applied
 
@@ -67,4 +67,4 @@ If the computer loses power while files are swapped, the app learns of it at its
 & "$env:LOCALAPPDATA\Programs\UDM.update\udm-updater.exe" recover --install "$env:LOCALAPPDATA\Programs\UDM"
 ```
 
-Updates never remove files that a newer release no longer ships, and do not rewrite the version shown in Windows' list of installed apps.
+Updates never remove files that a newer release no longer ships. The updated app corrects the version in Windows' list of installed apps at its next start, so that a setup program knows what it replaces.

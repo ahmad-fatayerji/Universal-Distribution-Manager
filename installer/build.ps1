@@ -1,13 +1,12 @@
 <#
 .SYNOPSIS
-Builds the release files: portable zip, update bundle, setup program (when NSIS
-is installed) and checksums.
+Builds the release files: portable zip, update bundle, setup program and
+checksums. The setup program is udm.exe with the other programs packed behind it,
+made by udm-setup-pack; nothing else needs to be installed.
 
 .PARAMETER BinDir
-Package executables that are already built there instead of building.
-
-.PARAMETER RequireSetup
-Fail instead of warn when the setup program cannot be built.
+Package executables that are already built there, with udm-setup-pack.exe,
+instead of building.
 
 .NOTES
 Set UDM_RELEASE_PUBLIC_KEY before building, or the built app cannot update itself.
@@ -15,8 +14,7 @@ Set UDM_RELEASE_PUBLIC_KEY before building, or the built app cannot update itsel
 [CmdletBinding()]
 param(
     [string]$BinDir,
-    [string]$OutDir = (Join-Path $PSScriptRoot 'out'),
-    [switch]$RequireSetup
+    [string]$OutDir = (Join-Path $PSScriptRoot 'out')
 )
 
 $ErrorActionPreference = 'Stop'
@@ -39,7 +37,8 @@ if (-not $BinDir) {
     }
     Push-Location $root
     try {
-        Invoke-Checked cargo @('build', '--release', '--locked', '-p', 'udm-app', '-p', 'udm-cli', '-p', 'udm-updater')
+        $packages = 'udm-app', 'udm-cli', 'udm-updater', 'udm-setup'
+        Invoke-Checked cargo (@('build', '--release', '--locked') + ($packages | ForEach-Object { '-p', $_ }))
     }
     finally { Pop-Location }
     $target = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $root 'target' }
@@ -66,23 +65,9 @@ foreach ($file in $zip, $bundle, $setup) {
 Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zip -CompressionLevel Optimal
 Invoke-Checked (Join-Path $BinDir 'udm-release-sign.exe') @('pack', $stage, $bundle)
 
-$outputs = @($zip, $bundle)
-$makensis = (Get-Command makensis -ErrorAction SilentlyContinue).Source
-if (-not $makensis) {
-    $installed = Join-Path ${env:ProgramFiles(x86)} 'NSIS\makensis.exe'
-    if (Test-Path $installed) { $makensis = $installed }
-}
-if ($makensis) {
-    Invoke-Checked $makensis @(
-        "/DVERSION=$version", "/DSTAGE=$stage", "/DOUTFILE=$setup", (Join-Path $PSScriptRoot 'udm.nsi'))
-    $outputs += $setup
-}
-elseif ($RequireSetup) {
-    throw 'NSIS is not installed, so the setup program cannot be built'
-}
-else {
-    Write-Warning 'NSIS is not installed: no setup program was built.'
-}
+Invoke-Checked (Join-Path $BinDir 'udm-setup-pack.exe') @(
+    (Join-Path $stage 'udm.exe'), $setup, (Join-Path $stage 'udm-cli.exe'), (Join-Path $stage 'udm-updater.exe'))
+$outputs = @($zip, $bundle, $setup)
 
 $sums = foreach ($file in $outputs) {
     '{0}  {1}' -f (Get-FileHash $file -Algorithm SHA256).Hash.ToLowerInvariant(), (Split-Path $file -Leaf)

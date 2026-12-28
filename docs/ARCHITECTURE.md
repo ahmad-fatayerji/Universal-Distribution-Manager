@@ -252,6 +252,15 @@ Used only by `udm-engine`. Their public interface is documented in each crate's 
 - **integrations**: Steam discovery, version detection (launcher, executable resource, version files), folder watching with a settle period.
 - **updater**: signed application releases, verified before a separate small executable swaps the files. The app calls `confirm_started` at every start, once its data is open, and ends or pauses all jobs before it hands over.
 
+### udm-setup
+
+Installing, updating and uninstalling for one user. It stands beside the layers above: only the app uses it, and only before the engine exists (`crates/app/src/setup`). `main` asks first whether this run is a setup file or an uninstall; if so, the setup window or the silent run is all that happens, with no engine, data folder or single-instance contact.
+
+- **The setup file** is `udm.exe`, a header (`UDMSETUP`, format, length, BLAKE3 over program and packed part) and `udm-cli.exe` and `udm-updater.exe` as zstd data. It is read and verified from end to end before anything is written; the installed `udm.exe` is the file without the packed part. The checksum and signature entry of the program are left out of the hash, so the setup file can be signed.
+- **`Places`** names every folder and the registry root. A build with `test-places` takes them from `UDM_SETUP_PLACES` and cannot reach this computer's.
+- **Installing** writes the files beside their places, swaps them in and then writes the shortcuts and registry values, remembering each change; a failure or a cancel takes them back in reverse. It holds the updater's lock and ends an unfinished self-update by removing its journal. An open UDM is waited for, never ended.
+- **Uninstalling** removes by name, only what points to this installation, and UDM's own data only when asked. `udm.exe --uninstall` continues from a copy in the temporary folder.
+
 ## Formats
 
 All framed records are `magic | version | postcard | BLAKE3` through `udm_core::codec`. Readers reject unknown versions, trailing bytes and anything outside `udm_core::limits` before allocating. `.udmpatch` is described in `docs/PATCH_FORMAT.md`.
