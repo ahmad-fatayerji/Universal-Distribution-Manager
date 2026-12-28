@@ -7,10 +7,10 @@ use std::time::{Duration, Instant};
 use semver::Version;
 use udm_core::{Error, ErrorKind, OpContext, Result};
 
-use crate::entries::{State, current_choices, detect};
-use crate::install::{install, programs_in_use, still_open};
+use crate::entries::{current_choices, detect};
+use crate::install::{Order, install};
 use crate::places::Places;
-use crate::remove::{is_installed_at, uninstall};
+use crate::remove::uninstall;
 use crate::{APP, package};
 
 const POLL: Duration = Duration::from_millis(300);
@@ -19,9 +19,9 @@ const POLL: Duration = Duration::from_millis(300);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Exit {
     Done = 0,
-    /// It did not work; nothing was changed.
+    /// It did not work.
     Failed = 1,
-    /// UDM was open and did not close in time.
+    /// UDM, its updater or another setup was at work and did not end in time.
     StillOpen = 2,
     /// A newer version is installed; it was left alone.
     Newer = 3,
@@ -29,41 +29,36 @@ pub enum Exit {
     Damaged = 4,
     /// The folder cannot take UDM, or holds no installation to remove.
     BadFolder = 5,
+    /// It did not work, and not everything could be put back.
+    Incomplete = 6,
 }
 
 impl Exit {
-    fn of(error: &Error) -> Self {
-        tracing::error!(%error, "setup did not finish");
-        eprintln!("{error}");
+    pub fn of(error: &Error) -> Self {
         match error.kind() {
-            ErrorKind::FileInUse => Self::StillOpen,
+            ErrorKind::Busy => Self::StillOpen,
+            ErrorKind::Conflict => Self::Newer,
             ErrorKind::Corrupted | ErrorKind::Unsupported | ErrorKind::LimitExceeded => Self::Damaged,
             ErrorKind::NotPossible | ErrorKind::NotFound => Self::BadFolder,
+            ErrorKind::RecoveryRequired => Self::Incomplete,
             _ => Self::Failed,
-        }
-    }
-
-    fn from(result: Result<()>) -> Self {
-        match result {
-            Ok(()) => Self::Done,
-            Err(error) => Self::of(&error),
         }
     }
 }
 
-/// Waits, for at most `patience`, until no program of the installation is open.
-/// Nothing is ended by force.
-fn wait_until_free(folder: &Path, patience: Duration, ctx: &OpContext) -> Result<()> {
+/// Does the work as soon as nothing stands in its way any more, for which it
+/// waits at most `patience`. Nothing is ended by force.
+fn once_free(patience: Duration, work: impl Fn() -> Result<()>) -> Exit {
     let until = Instant::now() + patience;
     loop {
-        ctx.check()?;
-        if !programs_in_use(folder) {
-            return Ok(());
+        match work() {
+            Ok(()) => return Exit::Done,
+            Err(error) if error.kind() == ErrorKind::Busy && Instant::now() < until => thread::sleep(POLL),
+            Err(error) => {
+                eprintln!("{error}");
+                return Exit::of(&error);
+            }
         }
-        if Instant::now() >= until {
-            return Err(still_open());
-        }
-        thread::sleep(POLL.min(patience));
     }
 }
 
@@ -73,24 +68,20 @@ pub fn silent_install(places: &Places, file: &Path, version: &Version, patience:
     let package = match package::inspect(file) {
         Ok(Some(package)) => package,
         Ok(None) => return Exit::Damaged,
-        Err(error) => return Exit::of(&error),
+        Err(error) => {
+            eprintln!("{error}");
+            return Exit::of(&error);
+        }
     };
-    let found = detect(places, version);
-    if found.state == State::Newer {
-        return Exit::Newer;
-    }
-    let choices = current_choices(places, &found.folder);
-    let done =
-        wait_until_free(&found.folder, patience, ctx).and_then(|()| install(places, &package, version, &choices, ctx));
-    Exit::from(done)
+    once_free(patience, || {
+        let choices = current_choices(places, &detect(places, version).folder);
+        install(&Order { places, package: &package, version, choices: &choices, not_before: None }, ctx)
+    })
 }
 
 /// Removes the installation in `folder` and keeps the data.
 pub fn silent_uninstall(places: &Places, folder: &Path, patience: Duration, ctx: &OpContext) -> Exit {
-    if !is_installed_at(places, folder) && !folder.join(APP).is_file() {
-        return Exit::BadFolder;
-    }
-    Exit::from(wait_until_free(folder, patience, ctx).and_then(|()| uninstall(places, folder, false, ctx)))
+    once_free(patience, || uninstall(places, folder, false, ctx))
 }
 
 /// Starts the installed app. A build for tests starts nothing: the app would use

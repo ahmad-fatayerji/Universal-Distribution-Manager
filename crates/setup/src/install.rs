@@ -1,155 +1,83 @@
 //! Installing and updating: the new files are written beside their places, then
 //! everything is swapped in, and whatever goes wrong on the way is taken back.
 
-use std::fs::{self, File, OpenOptions};
-use std::path::{Path, PathBuf};
+use std::path::Path;
+use std::thread;
+use std::time::{Duration, Instant};
 
 use semver::Version;
 use udm_core::{Error, ErrorKind, OpContext, Phase, Progress, Result};
 
 use crate::changes::{Changes, beside};
-use crate::entries::{self, Choices, FILE_TYPES, NEW_SUFFIX, RUN_NAME, inside};
+use crate::entries::{self, Choices, FILE_TYPES, NEW_SUFFIX, RUN_NAME, State, inside, same};
 use crate::package::Package;
 use crate::places::Places;
+use crate::programs::{self, Busy, Lock, update_folder};
 use crate::registry::{self, DEFAULT};
-use crate::{APP, HELPERS, shortcut};
+use crate::{APP, shortcut};
 
 /// Kept free beyond the files themselves.
 const HEADROOM: u64 = 8 * 1024 * 1024;
 
-/// The points at which an installation can be stopped.
+/// The points at which an installation can be stopped, by a failure or by the
+/// computer losing power.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Step {
     Folder,
     Unpack(usize),
+    /// The bytes are there, and nothing of it is in its place.
+    Unpacked,
     Journal,
-    SetAside(usize),
+    Keep(usize),
     Place(usize),
+    Listing,
     StartMenu,
     Desktop,
-    Listing,
     Startup,
     FileTypes,
+    Version,
     Finish,
 }
 
 type Hook<'a> = dyn FnMut(Step) -> Result<()> + 'a;
 
-/// The folder the updater works in, beside the installation.
-pub fn update_folder(folder: &Path) -> Option<PathBuf> {
-    let mut name = folder.file_name()?.to_owned();
-    name.push(".update");
-    Some(folder.with_file_name(name))
+/// What is installed, and how.
+#[derive(Clone, Copy)]
+pub struct Order<'a> {
+    pub places: &'a Places,
+    pub package: &'a Package,
+    pub version: &'a Version,
+    pub choices: &'a Choices,
+    /// Nothing is put in its place before, so that a person who sees setup work
+    /// can still cancel it.
+    pub not_before: Option<Instant>,
 }
 
-/// Held so that the updater does not swap files at the same time.
-struct UpdaterLock {
-    file: Option<File>,
-    path: PathBuf,
-    made_file: bool,
-    /// Folders that were not there, the outermost last.
-    made_folders: Vec<PathBuf>,
+/// Puts the package into the chosen folder. When it fails or is cancelled, the
+/// computer is as it was. A newer version there is a [`ErrorKind::Conflict`], and
+/// something at work there [`ErrorKind::Busy`].
+pub fn install(order: &Order, ctx: &OpContext) -> Result<()> {
+    install_with(order, ctx, &mut |_| Ok(()))
 }
 
-impl UpdaterLock {
-    fn hold(folder: &Path) -> Result<Self> {
-        let work = update_folder(folder)
-            .ok_or_else(|| Error::new(ErrorKind::NotPossible, "UDM cannot be at the top of a drive"))?;
-        let made_folders = work.ancestors().take_while(|path| !path.exists()).map(Path::to_owned).collect();
-        fs::create_dir_all(&work).map_err(Error::io("could not create", &work))?;
-        let path = work.join("lock");
-        let made_file = !path.exists();
-        let file = OpenOptions::new().write(true).create(true).truncate(false).open(&path);
-        let mut lock = Self { file: None, path, made_file, made_folders };
-        let file = file.map_err(Error::io("could not open", &lock.path))?;
-        if file.try_lock().is_err() {
-            // Somebody else's: nothing of it is removed.
-            lock.made_file = false;
-            lock.made_folders.clear();
-            return Err(Error::new(ErrorKind::FileInUse, "an update of UDM is being put in place"));
-        }
-        lock.file = Some(file);
-        Ok(lock)
-    }
-}
-
-impl Drop for UpdaterLock {
-    fn drop(&mut self) {
-        drop(self.file.take());
-        if self.made_file {
-            let _ = fs::remove_file(&self.path);
-        }
-        // Only those that are still empty.
-        for folder in &self.made_folders {
-            let _ = fs::remove_dir(folder);
-        }
-    }
-}
-
-/// Whether a program cannot be written to because it runs.
-fn held(path: &Path) -> bool {
-    match OpenOptions::new().append(true).open(path) {
-        Ok(_) => false,
-        Err(error) => match error.raw_os_error() {
-            Some(32 | 33) => true,
-            // A file made read-only is not one that runs.
-            Some(5) => fs::metadata(path).is_ok_and(|metadata| !metadata.permissions().readonly()),
-            _ => false,
-        },
-    }
-}
-
-fn open_programs(folder: &Path) -> bool {
-    [APP].into_iter().chain(HELPERS).any(|name| held(&folder.join(name)))
-}
-
-pub fn programs_in_use(folder: &Path) -> bool {
-    let updating = update_folder(folder).is_some_and(|work| {
-        let lock = OpenOptions::new().write(true).open(work.join("lock"));
-        lock.is_ok_and(|file| file.try_lock().is_err())
-    });
-    updating || open_programs(folder)
-}
-
-pub fn still_open() -> Error {
-    Error::new(ErrorKind::FileInUse, "UDM is still open")
-}
-
-/// Puts `package` into `choices.folder`. When it fails or is cancelled, the
-/// computer is as it was.
-pub fn install(
-    places: &Places,
-    package: &Package,
-    version: &Version,
-    choices: &Choices,
-    ctx: &OpContext,
-) -> Result<()> {
-    install_with(places, package, version, choices, ctx, &mut |_| Ok(()))
-}
-
-pub fn install_with(
-    places: &Places,
-    package: &Package,
-    version: &Version,
-    choices: &Choices,
-    ctx: &OpContext,
-    hook: &mut Hook,
-) -> Result<()> {
+pub fn install_with(order: &Order, ctx: &OpContext, hook: &mut Hook) -> Result<()> {
+    let Order { places, package, version, choices, .. } = *order;
     let folder = &choices.folder;
-    if !entries::accepts(folder) {
-        return Err(Error::new(ErrorKind::NotPossible, "Choose an empty folder for UDM."));
+    entries::check_folder(places, folder)?;
+    let _lock = Lock::hold(folder)?;
+    // Another setup may have been here since the person was asked.
+    let found = entries::detect(places, version);
+    if found.state == State::Newer && same(&found.folder, folder) {
+        return Err(Error::new(ErrorKind::Conflict, "a newer version of UDM is installed"));
     }
-    let _lock = UpdaterLock::hold(folder)?;
-    if open_programs(folder) {
-        return Err(still_open());
-    }
+    open_programs(places, folder)?;
     let needed = package.total_bytes() + HEADROOM;
     let available = udm_platform::free_space(folder)?;
     if available < needed {
         return Err(Error::InsufficientSpace { needed, available });
     }
     let mut changes = Changes::default();
-    let done = write(places, package, version, choices, ctx, hook, &mut changes);
+    let done = write(order, ctx, hook, &mut changes);
     match done {
         Ok(()) => {
             changes.commit();
@@ -157,7 +85,8 @@ pub fn install_with(
             Ok(())
         }
         Err(error) => match changes.roll_back() {
-            Ok(()) => Err(error),
+            // What fails after the person has cancelled is not worth a word.
+            Ok(()) => Err(ctx.check().err().unwrap_or(error)),
             // Said instead of "nothing was changed".
             Err(undo) => {
                 let detail = format!("{error}; and not everything could be put back: {undo}");
@@ -167,15 +96,13 @@ pub fn install_with(
     }
 }
 
-fn write(
-    places: &Places,
-    package: &Package,
-    version: &Version,
-    choices: &Choices,
-    ctx: &OpContext,
-    hook: &mut Hook,
-    changes: &mut Changes,
-) -> Result<()> {
+/// While the lock is held here, only a program can stand in the way.
+fn open_programs(places: &Places, folder: &Path) -> Result<()> {
+    if programs::is_open(places, folder, false) { Err(Busy::Open.error()) } else { Ok(()) }
+}
+
+fn write(order: &Order, ctx: &OpContext, hook: &mut Hook, changes: &mut Changes) -> Result<()> {
+    let Order { places, package, version, choices, not_before } = *order;
     let folder = &choices.folder;
     let mut step = |step| {
         hook(step)?;
@@ -199,38 +126,48 @@ fn write(
         })?;
         file.sync_all().map_err(Error::io("could not save", &path))?;
     }
+    step(Step::Unpacked)?;
+    while not_before.is_some_and(|then| Instant::now() < then) {
+        ctx.check()?;
+        thread::sleep(Duration::from_millis(10));
+    }
 
     // These files replace whatever a self-update left unfinished. Without its
     // journal the app does not try to restore the version from before that.
     step(Step::Journal)?;
+    open_programs(places, folder)?;
     if let Some(work) = update_folder(folder) {
         changes.set_aside(&work.join("journal.json"))?;
     }
-    if open_programs(folder) {
-        return Err(still_open());
-    }
+    let count = files.len() as u64;
     let report = |done: u64| {
         let mut progress = Progress::new(Phase::Installing);
-        (progress.done_items, progress.total_items) = (done, Some(files.len() as u64 + 5));
+        (progress.done_items, progress.total_items) = (done, Some(count + 6));
         ctx.report(progress);
     };
-    for (at, (name, _)) in files.iter().enumerate() {
+    // The app itself last: until then the old one starts, and what it starts is
+    // of its own version or newer.
+    for (at, (name, _)) in files.iter().rev().enumerate() {
         let place = folder.join(name);
-        step(Step::SetAside(at))?;
-        changes.set_aside(&place)?;
+        step(Step::Keep(at))?;
+        changes.keep(&place)?;
         step(Step::Place(at))?;
-        changes.move_file(&beside(&place, NEW_SUFFIX), &place)?;
+        changes.put_in_place(&beside(&place, NEW_SUFFIX), &place, || ctx.check().is_ok())?;
         report(at as u64 + 1);
     }
 
+    // First, so that a setup that comes after a power cut finds the folder.
     let app = folder.join(APP);
-    let count = files.len() as u64;
+    step(Step::Listing)?;
+    list(places, folder, changes)?;
+    report(count + 1);
+
     step(Step::StartMenu)?;
     let menu = Places::link_in(&places.start_menu);
-    fs::create_dir_all(&places.start_menu).map_err(Error::io("could not create", &places.start_menu))?;
+    std::fs::create_dir_all(&places.start_menu).map_err(Error::io("could not create", &places.start_menu))?;
     changes.keep_link(&menu)?;
     shortcut::write(&menu, &app)?;
-    report(count + 1);
+    report(count + 2);
 
     step(Step::Desktop)?;
     let desktop = Places::link_in(&places.desktop);
@@ -240,10 +177,6 @@ fn write(
     } else if shortcut::target(&desktop).is_some_and(|to| inside(&to, folder)) {
         changes.remove_link(&desktop)?;
     }
-    report(count + 2);
-
-    step(Step::Listing)?;
-    list(places, version, folder, changes)?;
     report(count + 3);
 
     step(Step::Startup)?;
@@ -259,6 +192,11 @@ fn write(
     step(Step::FileTypes)?;
     file_types(places, &app, choices.file_types, changes)?;
     report(count + 5);
+
+    // Last: what is listed with this version is complete.
+    step(Step::Version)?;
+    changes.set(&places.uninstall_key(), "DisplayVersion", version.to_string().as_str())?;
+    report(count + 6);
     step(Step::Finish)
 }
 
@@ -272,13 +210,12 @@ fn text(path: &Path) -> Result<&str> {
     path.to_str().ok_or_else(unusable)
 }
 
-/// The entry under installed apps.
-fn list(places: &Places, version: &Version, folder: &Path, changes: &mut Changes) -> Result<()> {
+/// The entry under installed apps, apart from the version.
+fn list(places: &Places, folder: &Path, changes: &mut Changes) -> Result<()> {
     let key = places.uninstall_key();
     let app = folder.join(APP);
     for (name, value) in [
         ("DisplayName", "UDM".to_string()),
-        ("DisplayVersion", version.to_string()),
         ("DisplayIcon", text(&app)?.to_string()),
         ("InstallLocation", text(folder)?.to_string()),
         ("UninstallString", format!("{} --uninstall", quoted(&app)?)),

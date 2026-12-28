@@ -24,7 +24,13 @@ zstd.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows-registry.workspace = true
-windows = { workspace = true, features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_UI_Shell"] }
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
+    "Win32_System_LibraryLoader",
+    "Win32_UI_Shell",
+] }
 
 [dev-dependencies]
 tempfile.workspace = true

@@ -14,6 +14,7 @@
 
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::os::windows::fs::{FileExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
 
 use udm_core::{Error, ErrorKind, OpContext, Result};
@@ -34,6 +35,8 @@ const MAX_NAME: u16 = 64;
 const WINDOW_LOG: u32 = 27;
 const LEVEL: i32 = 19;
 const CHUNK: usize = 256 * 1024;
+/// Others may read, move and delete the file, but not write to it.
+const SHARE_READ_AND_DELETE: u32 = 1 | 4;
 
 /// Where a Windows program ends, and the parts of its headers that signing
 /// changes.
@@ -105,9 +108,12 @@ struct Entry {
     packed: u64,
 }
 
-/// A setup file that has been read from end to end and found whole.
+/// A setup file that has been read from end to end and found whole. It stays
+/// open and cannot be written to, so what was found whole is what is installed,
+/// whatever gets its name in the meantime.
 #[derive(Debug)]
 pub struct Package {
+    file: File,
     path: PathBuf,
     program: Program,
     entries: Vec<Entry>,
@@ -117,29 +123,42 @@ fn damaged() -> Error {
     Error::new(ErrorKind::Corrupted, "the setup file is damaged or was not downloaded completely")
 }
 
+/// Reads `file` from `at` on, independent of anybody else who reads it.
+struct Reader<'a> {
+    file: &'a File,
+    at: u64,
+}
+
+impl Read for Reader<'_> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let count = self.file.seek_read(buffer, self.at)?;
+        self.at += count as u64;
+        Ok(count)
+    }
+}
+
 /// Calls `take` with the bytes from `from` to `to`, a piece at a time.
 fn pieces(
-    file: &mut File,
+    file: &File,
     from: u64,
     to: u64,
     mut take: impl FnMut(&mut [u8], u64) -> Result<()>,
 ) -> io::Result<Result<()>> {
-    file.seek(SeekFrom::Start(from))?;
+    let mut reader = Reader { file, at: from };
     let mut buffer = vec![0; CHUNK];
-    let mut at = from;
-    while at < to {
+    while reader.at < to {
+        let at = reader.at;
         let want = usize::try_from((to - at).min(CHUNK as u64)).unwrap_or(CHUNK);
-        file.read_exact(&mut buffer[..want])?;
+        reader.read_exact(&mut buffer[..want])?;
         if let Err(error) = take(&mut buffer[..want], at) {
             return Ok(Err(error));
         }
-        at += want as u64;
     }
     Ok(Ok(()))
 }
 
 /// The hash of the program, the header before the hash, and the body.
-fn digest(file: &mut File, program: &Program, body: u64) -> io::Result<blake3::Hash> {
+fn digest(file: &File, program: &Program, body: u64) -> io::Result<blake3::Hash> {
     let mut hasher = blake3::Hasher::new();
     let mut add = |bytes: &mut [u8], at: u64| {
         program.mask(bytes, at);
@@ -153,101 +172,88 @@ fn digest(file: &mut File, program: &Program, body: u64) -> io::Result<blake3::H
     Ok(hasher.finalize())
 }
 
-fn head_of(file: &mut File) -> io::Result<Vec<u8>> {
-    file.seek(SeekFrom::Start(0))?;
+fn head_of(file: &File) -> io::Result<Vec<u8>> {
     let mut head = Vec::new();
-    file.take(PE_HEADERS).read_to_end(&mut head)?;
+    Reader { file, at: 0 }.take(PE_HEADERS).read_to_end(&mut head)?;
     Ok(head)
 }
 
 /// Whether `path` is a setup file. `None` for a program without a packed part,
 /// an error for one whose packed part is not whole.
 pub fn inspect(path: &Path) -> Result<Option<Package>> {
-    let read = Error::io("could not read", path);
-    let mut file = match File::open(path) {
-        Ok(file) => file,
-        Err(error) => return Err(read(error)),
-    };
-    let outcome = (|| -> io::Result<Result<Option<Package>>> {
-        let length = file.metadata()?.len();
-        let Some(program) = Program::read(&head_of(&mut file)?) else { return Ok(Ok(None)) };
-        if length < program.end {
-            return Ok(Err(damaged()));
-        }
-        let mut magic = Vec::new();
-        file.seek(SeekFrom::Start(program.end))?;
-        (&mut file).take(MAGIC.len() as u64).read_to_end(&mut magic)?;
-        // Cut inside the first word of the packed part, it is still a setup file.
-        if magic.is_empty() || !MAGIC.starts_with(&magic) {
-            return Ok(Ok(None));
-        }
-        Ok(open(&mut file, path, program, length).map(Some))
-    })();
-    outcome.map_err(Error::io("could not read", path))?
+    let read = || Error::io("could not read", path);
+    let file = File::options().read(true).share_mode(SHARE_READ_AND_DELETE).open(path).map_err(read())?;
+    let length = file.metadata().map_err(read())?.len();
+    let Some(program) = Program::read(&head_of(&file).map_err(read())?) else { return Ok(None) };
+    if length < program.end {
+        return Err(damaged());
+    }
+    let mut magic = Vec::new();
+    let start = Reader { file: &file, at: program.end };
+    start.take(MAGIC.len() as u64).read_to_end(&mut magic).map_err(read())?;
+    // Cut inside the first word of the packed part, it is still a setup file.
+    if magic.is_empty() || !MAGIC.starts_with(&magic) {
+        return Ok(None);
+    }
+    let entries = verify(&file, &program, length)?;
+    Ok(Some(Package { file, path: path.to_owned(), program, entries }))
 }
 
-fn open(file: &mut File, path: &Path, program: Program, length: u64) -> Result<Package> {
-    let fail = |_| damaged();
-    let mut header = [0; HEADER as usize];
-    file.seek(SeekFrom::Start(program.end)).map_err(fail)?;
-    file.read_exact(&mut header).map_err(fail)?;
-    let format = u32::from_le_bytes(header[8..12].try_into().map_err(|_| damaged())?);
-    if format != FORMAT {
+/// Checks the header and the hash of everything before it believes the list.
+fn verify(file: &File, program: &Program, length: u64) -> Result<Vec<Entry>> {
+    let mut reader = Reader { file, at: program.end + MAGIC.len() as u64 };
+    if u32::from_le_bytes(take(&mut reader)?) != FORMAT {
         return Err(Error::new(ErrorKind::Unsupported, "the setup file is of a newer kind"));
     }
-    let body = u64::from_le_bytes(header[12..20].try_into().map_err(|_| damaged())?);
+    let body = u64::from_le_bytes(take(&mut reader)?);
+    let hash: [u8; 32] = take(&mut reader)?;
     let end = (program.end + HEADER).checked_add(body).filter(|_| body <= MAX_BODY).ok_or_else(damaged)?;
     // Behind the packed part there is nothing but a signature, if it has one.
     let signed = program.signature_at == end.next_multiple_of(8) && program.signature_at < length;
     if end > length || (end < length && !signed) {
         return Err(damaged());
     }
-    if digest(file, &program, body).map_err(fail)?.as_bytes() != &header[20..] {
+    if digest(file, program, body).map_err(|_| damaged())?.as_bytes() != &hash {
         return Err(damaged());
     }
-    let entries = table(file, program.end + HEADER, end)?;
-    Ok(Package { path: path.to_owned(), program, entries })
+    table(reader, end)
 }
 
-/// The list of files in the body, which lies between `from` and `to`.
-fn table(file: &mut File, from: u64, to: u64) -> Result<Vec<Entry>> {
-    fn take<const N: usize>(file: &mut File, at: &mut u64, to: u64) -> Result<[u8; N]> {
-        let mut bytes = [0; N];
-        *at = at.checked_add(N as u64).filter(|&next| next <= to).ok_or_else(damaged)?;
-        file.read_exact(&mut bytes).map_err(|_| damaged())?;
-        Ok(bytes)
-    }
-    let mut at = from;
-    file.seek(SeekFrom::Start(at)).map_err(|_| damaged())?;
-    let count = u32::from_le_bytes(take(file, &mut at, to)?);
+fn take<const N: usize>(reader: &mut Reader) -> Result<[u8; N]> {
+    let mut bytes = [0; N];
+    reader.read_exact(&mut bytes).map_err(|_| damaged())?;
+    Ok(bytes)
+}
+
+/// The list of files in the body, from `reader` to `to`. Whatever in it goes
+/// beyond `to` is caught at the latest when the end does not fit.
+fn table(mut reader: Reader, to: u64) -> Result<Vec<Entry>> {
+    let count = u32::from_le_bytes(take(&mut reader)?);
     if count == 0 || count > MAX_FILES {
         return Err(damaged());
     }
     let mut entries: Vec<Entry> = Vec::new();
     for _ in 0..count {
-        let length = u16::from_le_bytes(take(file, &mut at, to)?);
+        let length = u16::from_le_bytes(take(&mut reader)?);
         if length > MAX_NAME {
             return Err(damaged());
         }
         let mut name = vec![0; usize::from(length)];
-        at = at.checked_add(u64::from(length)).filter(|&next| next <= to).ok_or_else(damaged)?;
-        file.read_exact(&mut name).map_err(|_| damaged())?;
+        reader.read_exact(&mut name).map_err(|_| damaged())?;
         // Only the programs of an installation, each once: a name is never a path.
         let name = HELPERS.into_iter().find(|helper| helper.as_bytes() == name).ok_or_else(damaged)?;
         if entries.iter().any(|entry| entry.name == name) {
             return Err(damaged());
         }
-        let size = u64::from_le_bytes(take(file, &mut at, to)?);
-        let packed = u64::from_le_bytes(take(file, &mut at, to)?);
-        let next = at.checked_add(packed).filter(|&next| next <= to).ok_or_else(damaged)?;
+        let size = u64::from_le_bytes(take(&mut reader)?);
+        let packed = u64::from_le_bytes(take(&mut reader)?);
         if size > MAX_PROGRAM {
             return Err(Error::new(ErrorKind::LimitExceeded, "a file in the setup is larger than any program of UDM"));
         }
-        entries.push(Entry { name, size, at, packed });
-        at = next;
-        file.seek(SeekFrom::Start(at)).map_err(|_| damaged())?;
+        entries.push(Entry { name, size, at: reader.at, packed });
+        reader.at = reader.at.checked_add(packed).filter(|&next| next <= to).ok_or_else(damaged)?;
     }
-    if at != to || entries.len() != HELPERS.len() {
+    if reader.at != to || entries.len() != HELPERS.len() {
         return Err(damaged());
     }
     Ok(entries)
@@ -269,10 +275,9 @@ impl Package {
     pub fn write(&self, name: &str, out: &mut impl Write, ctx: &OpContext, mut wrote: impl FnMut(u64)) -> Result<()> {
         let read = || Error::io("could not read", &self.path);
         let save = |e| Error::io("could not save", name)(e);
-        let mut file = File::open(&self.path).map_err(read())?;
         if name == APP {
             let program = self.program;
-            return pieces(&mut file, 0, program.end, |bytes, at| {
+            return pieces(&self.file, 0, program.end, |bytes, at| {
                 ctx.check()?;
                 program.mask(bytes, at);
                 out.write_all(bytes).map_err(save)?;
@@ -282,8 +287,8 @@ impl Package {
             .map_err(read())?;
         }
         let entry = self.entries.iter().find(|entry| entry.name == name).ok_or_else(damaged)?;
-        file.seek(SeekFrom::Start(entry.at)).map_err(read())?;
-        let mut decoder = zstd::stream::read::Decoder::new(file.take(entry.packed)).map_err(read())?;
+        let packed = Reader { file: &self.file, at: entry.at }.take(entry.packed);
+        let mut decoder = zstd::stream::read::Decoder::new(packed).map_err(read())?;
         decoder.window_log_max(WINDOW_LOG).map_err(read())?;
         let mut buffer = vec![0; CHUNK];
         let mut left = entry.size;
@@ -307,8 +312,8 @@ pub fn pack(program: &Path, helpers: &[impl AsRef<Path>], out: &Path) -> Result<
         Error::io("could not read", path)
     }
     let save = || Error::io("could not save", out);
-    let mut source = File::open(program).map_err(read(program))?;
-    let head = head_of(&mut source).map_err(read(program))?;
+    let source = File::open(program).map_err(read(program))?;
+    let head = head_of(&source).map_err(read(program))?;
     let length = source.metadata().map_err(read(program))?.len();
     let found = Program::read(&head).filter(|found| found.end == length);
     let found = found.ok_or_else(|| {
@@ -329,7 +334,7 @@ pub fn pack(program: &Path, helpers: &[impl AsRef<Path>], out: &Path) -> Result<
     }
 
     let mut file = File::options().read(true).write(true).create(true).truncate(true).open(out).map_err(save())?;
-    let _ = pieces(&mut source, 0, length, |bytes, at| {
+    let _ = pieces(&source, 0, length, |bytes, at| {
         found.mask(bytes, at);
         file.write_all(bytes).map_err(save())
     })
@@ -359,12 +364,15 @@ pub fn pack(program: &Path, helpers: &[impl AsRef<Path>], out: &Path) -> Result<
         let body = file.stream_position()? - length - HEADER;
         file.seek(SeekFrom::Start(length + 12))?;
         file.write_all(&body.to_le_bytes())?;
-        let hash = digest(&mut file, &found, body)?;
+        let hash = digest(&file, &found, body)?;
         file.seek(SeekFrom::Start(length + HEADER - 32))?;
         file.write_all(hash.as_bytes())?;
         file.sync_all()
     })();
-    written.map_err(save())
+    written.map_err(save())?;
+    drop(file);
+    // Read back the way a setup reads itself.
+    inspect(out)?.ok_or_else(damaged).map(drop)
 }
 
 #[cfg(test)]
@@ -448,6 +456,7 @@ mod tests {
         let package = inspect(&signed).expect("whole").expect("a setup file");
         // The installed program carries no trace of the setup's signature.
         assert_eq!(contents(&package, APP), fs::read(setup.with_file_name(APP)).expect("readable"));
+        drop(package);
 
         // A signed program on its own stays a program.
         let mut alone = fs::read(setup.with_file_name(APP)).expect("readable");
@@ -473,9 +482,24 @@ mod tests {
         hasher.update(body);
         bytes.extend(hasher.finalize().as_bytes());
         bytes.extend(body);
-        let path = world.root().join("made.exe");
+        let path = world.root().join(format!("{}.exe", blake3::hash(body)));
         fs::write(&path, bytes).expect("written");
         path
+    }
+
+    #[test]
+    fn what_was_checked_is_what_is_installed() {
+        let world = World::new();
+        let setup = world.setup_file("7");
+        let package = inspect(&setup).expect("whole").expect("a setup file");
+        assert!(File::options().write(true).open(&setup).is_err(), "nobody changes it now");
+        // Downloaded once more under the same name while the window is open.
+        fs::rename(&setup, setup.with_file_name("moved.exe")).expect("moved");
+        fs::write(&setup, vec![1; 1_000_000]).expect("written");
+        for (name, _) in package.files() {
+            let original = fs::read(setup.with_file_name(name)).expect("readable");
+            assert_eq!(contents(&package, name), original, "{name}");
+        }
     }
 
     #[test]

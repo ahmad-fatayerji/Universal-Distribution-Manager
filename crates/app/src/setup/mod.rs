@@ -8,8 +8,10 @@ mod mark;
 mod tests;
 mod view;
 
+use std::cell::Cell;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::time::Duration;
 
 use gpui_kit::component::TitleBar;
@@ -88,25 +90,29 @@ pub fn intercept() -> Option<i32> {
     let program = std::env::current_exe().ok()?;
     let parsed = parse(&arguments);
     if parsed.uninstall {
+        udm_setup::only_system_libraries();
         return Some(uninstall(&program, &parsed));
     }
-    match package::inspect(&program) {
+    let damaged = |kind| matches!(kind, ErrorKind::Corrupted | ErrorKind::Unsupported | ErrorKind::LimitExceeded);
+    let found = match package::inspect(&program) {
         Ok(None) => {
             note_version(&program, &arguments);
-            None
+            return None;
         }
-        Ok(Some(_)) if parsed.silent => Some(silently(&program)),
-        Ok(Some(found)) => Some(show(Start::setup(Places::current(), Ok(found), version()))),
-        Err(error)
-            if !matches!(error.kind(), ErrorKind::Corrupted | ErrorKind::Unsupported | ErrorKind::LimitExceeded) =>
-        {
-            // Not being able to read the own file says nothing about a packed part.
+        // Not being able to read the own file says nothing about a packed part.
+        Err(error) if !damaged(error.kind()) => {
             tracing::warn!(%error, "could not tell whether this is a setup file");
-            None
+            return None;
         }
-        Err(_) if parsed.silent => Some(Exit::Damaged as i32),
-        Err(error) => Some(show(Start::setup(Places::current(), Err(error), version()))),
-    }
+        Ok(Some(found)) => Ok(found),
+        Err(error) => Err(error),
+    };
+    udm_setup::only_system_libraries();
+    Some(match found {
+        Ok(_) if parsed.silent => silently(&program),
+        Err(error) if parsed.silent => Exit::of(&error) as i32,
+        found => show(Start::setup(Places::current(), found, version())),
+    })
 }
 
 /// An installation that updated itself keeps its entry in Windows current.
@@ -173,6 +179,8 @@ fn uninstall(program: &Path, arguments: &Arguments) -> i32 {
 fn show(start: Start) -> i32 {
     let arguments: Vec<OsString> = std::env::args_os().skip(1).collect();
     let (settings, scale) = look_of(&arguments);
+    let exit = Rc::new(Cell::new(Exit::Done));
+    let failed = exit.clone();
     gpui_kit::application().with_assets(crate::ui::Assets).run(move |cx| {
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
@@ -196,12 +204,13 @@ fn show(start: Start) -> i32 {
         cx.spawn(async move |cx| {
             if let Err(error) = window.await {
                 eprintln!("the window could not be opened: {error}");
+                failed.set(Exit::Failed);
                 cx.update(|cx| cx.quit());
             }
         })
         .detach();
     });
-    Exit::Done as i32
+    exit.get() as i32
 }
 
 fn window_options(scale: f32, cx: &mut App) -> WindowOptions {
@@ -211,7 +220,6 @@ fn window_options(scale: f32, cx: &mut App) -> WindowOptions {
     let bounds = Bounds::centered(None, measures, cx);
     WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
-        window_min_size: Some(measures),
         is_resizable: false,
         ..TitleBar::window_options()
     }

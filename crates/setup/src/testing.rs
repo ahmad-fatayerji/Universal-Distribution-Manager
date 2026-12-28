@@ -32,9 +32,13 @@ impl World {
         self.folder.path()
     }
 
-    /// A setup file of its own. `tag` is what tells its programs apart.
+    /// The setup file whose programs `tag` tells apart from those of others.
     pub fn setup_file(&self, tag: &str) -> PathBuf {
         let source = self.root().join(format!("source-{tag}"));
+        let setup = source.join("setup.exe");
+        if setup.is_file() {
+            return setup;
+        }
         fs::create_dir_all(&source).expect("a folder for the sources");
         let program = source.join(APP);
         fs::write(&program, fake_program(format!("app {tag}").as_bytes())).expect("written");
@@ -43,7 +47,6 @@ impl World {
             fs::write(&path, format!("{name} {tag} ").repeat(2000)).expect("written");
             path
         });
-        let setup = source.join("setup.exe");
         package::pack(&program, &helpers, &setup).expect("packed");
         setup
     }
@@ -80,8 +83,10 @@ fn walk(root: &Path, folder: &Path, all: &mut BTreeMap<String, String>) {
             all.insert(format!("{name}\\"), String::new());
             walk(root, &path, all);
         } else {
-            let content = fs::read(&path).expect("readable");
-            all.insert(name, blake3::hash(&content).to_string());
+            // Some tests hold a file.
+            let content =
+                fs::read(&path).map_or_else(|_| "in use".into(), |content| blake3::hash(&content).to_string());
+            all.insert(name, content);
         }
     }
 }

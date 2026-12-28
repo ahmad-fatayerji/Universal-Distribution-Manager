@@ -7,39 +7,57 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use udm_core::{Error, ErrorKind, Result};
+use udm_platform::replace_file;
 use windows_registry::Value;
 
 use crate::entries::OLD_SUFFIX;
+use crate::programs::{Busy, held};
 use crate::registry;
 
 /// Virus scanners briefly hold freshly written programs.
-const PATIENCE: Duration = Duration::from_secs(10);
+const PATIENCE: Duration = Duration::from_millis(if cfg!(test) { 500 } else { 10_000 });
 /// Far more than a shortcut needs.
 const MAX_LINK: u64 = 1024 * 1024;
 
 enum Undo {
     File(PathBuf),
     Folder(PathBuf),
-    Move { from: PathBuf, to: PathBuf },
-    Link { path: PathBuf, before: Option<Vec<u8>> },
-    Value { key: String, name: String, before: Option<Value> },
+    Move {
+        from: PathBuf,
+        to: PathBuf,
+    },
+    /// A new file was put here; what was there before is kept beside it.
+    Put(PathBuf),
+    Link {
+        path: PathBuf,
+        before: Option<Vec<u8>>,
+    },
+    Value {
+        key: String,
+        name: String,
+        before: Option<Value>,
+    },
     Key(String),
 }
 
 #[derive(Default)]
 pub struct Changes {
     undo: Vec<Undo>,
-    /// Set aside, and deleted once everything else has worked.
+    /// Kept, and deleted once everything else has worked.
     leftovers: Vec<PathBuf>,
 }
 
-/// Tries again for a while when another program has the file for a moment.
-pub fn patiently<T>(operation: impl Fn() -> io::Result<T>) -> io::Result<T> {
+/// Tries again for a while when another program has the file for a moment, as
+/// long as `goes_on` says so.
+pub fn patiently(goes_on: impl Fn() -> bool, operation: impl Fn() -> Result<()>) -> Result<()> {
     let until = Instant::now() + PATIENCE;
     loop {
         match operation() {
-            // Access denied, sharing and lock violations.
-            Err(error) if matches!(error.raw_os_error(), Some(5 | 32 | 33)) && Instant::now() < until => {
+            Err(error)
+                if matches!(error.kind(), ErrorKind::PermissionDenied | ErrorKind::FileInUse)
+                    && Instant::now() < until
+                    && goes_on() =>
+            {
                 thread::sleep(Duration::from_millis(100));
             }
             done => return done,
@@ -53,11 +71,27 @@ pub fn beside(path: &Path, suffix: &str) -> PathBuf {
     PathBuf::from(name)
 }
 
-fn remove_file(path: &Path) -> Result<()> {
-    match patiently(|| fs::remove_file(path)) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(Error::io("could not delete", path)(error)),
-        _ => Ok(()),
-    }
+/// Whether anything has that name, also a link that leads nowhere.
+fn there(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok()
+}
+
+/// Removing what is not there is fine.
+pub fn remove_file(path: &Path) -> Result<()> {
+    patiently(
+        || true,
+        || match fs::remove_file(path) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(Error::io("could not delete", path)(error)),
+            _ => Ok(()),
+        },
+    )
+}
+
+/// Puts `from` in the place of `to` in one step. Does not wait for a program
+/// that runs, which the person has to close first.
+fn put(from: &Path, to: &Path, goes_on: impl Fn() -> bool) -> Result<()> {
+    let done = patiently(|| goes_on() && !held(to), || replace_file(from, to));
+    done.map_err(|error| if held(to) { Busy::Open.error() } else { error })
 }
 
 impl Changes {
@@ -80,22 +114,55 @@ impl Changes {
         Ok(file)
     }
 
-    pub fn move_file(&mut self, from: &Path, to: &Path) -> Result<()> {
-        patiently(|| fs::rename(from, to)).map_err(Error::io("could not replace", to))?;
-        self.undo.push(Undo::Move { from: from.to_owned(), to: to.to_owned() });
-        Ok(())
-    }
-
     /// Moves a file out of the way, to be deleted at the very end.
     pub fn set_aside(&mut self, path: &Path) -> Result<()> {
-        if !path.exists() {
+        if !there(path) {
             return Ok(());
         }
         let aside = beside(path, OLD_SUFFIX);
         remove_file(&aside)?;
-        self.move_file(path, &aside)?;
+        patiently(|| true, || replace_file(path, &aside))?;
+        self.undo.push(Undo::Move { from: path.to_owned(), to: aside.clone() });
         self.leftovers.push(aside);
         Ok(())
+    }
+
+    /// Gives the file at `place` a second name before [`put_in_place`] replaces
+    /// it, so that a whole file is there at every moment, also if the computer
+    /// loses power in between.
+    ///
+    /// [`put_in_place`]: Self::put_in_place
+    pub fn keep(&mut self, place: &Path) -> Result<()> {
+        let kept = beside(place, OLD_SUFFIX);
+        if there(place) {
+            remove_file(&kept)?;
+        } else if there(&kept) {
+            // A setup lost power where the file system knows no second names.
+            patiently(|| true, || replace_file(&kept, place))?;
+        } else {
+            return Ok(());
+        }
+        // A file made read-only cannot be replaced, only moved away.
+        let fixed = fs::symlink_metadata(place).is_ok_and(|metadata| metadata.permissions().readonly());
+        if fixed || fs::hard_link(place, &kept).is_err() {
+            return self.set_aside(place);
+        }
+        self.undo.push(Undo::File(kept.clone()));
+        self.leftovers.push(kept);
+        Ok(())
+    }
+
+    /// Puts `new` at `place`, see [`keep`](Self::keep).
+    pub fn put_in_place(&mut self, new: &Path, place: &Path, goes_on: impl Fn() -> bool) -> Result<()> {
+        // Windows lets the name of a program that runs go to another file if
+        // the program has a second one.
+        if held(place) {
+            return Err(Busy::Open.error());
+        }
+        put(new, place, goes_on)?;
+        self.undo.push(Undo::Put(place.to_owned()));
+        // Started at this very moment.
+        if held(&beside(place, OLD_SUFFIX)) { Err(Busy::Open.error()) } else { Ok(()) }
     }
 
     /// Remembers the shortcut at `path` before it is written or removed.
@@ -105,8 +172,7 @@ impl Changes {
                 let mut bytes = Vec::new();
                 file.take(MAX_LINK + 1).read_to_end(&mut bytes).map_err(Error::io("could not read", path))?;
                 if bytes.len() as u64 > MAX_LINK {
-                    let detail = format!("{} is not a shortcut", path.display());
-                    return Err(Error::new(ErrorKind::Conflict, detail));
+                    return Err(Error::new(ErrorKind::Io, format!("{} is not a shortcut", path.display())));
                 }
                 Some(bytes)
             }
@@ -148,7 +214,7 @@ impl Changes {
         Ok(())
     }
 
-    /// Everything worked: what was set aside can go.
+    /// Everything worked: what was kept can go.
     pub fn commit(self) {
         for path in self.leftovers {
             if let Err(error) = remove_file(&path) {
@@ -168,9 +234,13 @@ impl Changes {
                     let _ = fs::remove_dir(path);
                     Ok(())
                 }
-                Undo::Move { from, to } => {
-                    patiently(|| fs::rename(&to, &from)).map_err(Error::io("could not put back", &from))
-                }
+                // Missing only if it is back already.
+                Undo::Move { from, to } if there(&to) => put(&to, &from, || true),
+                Undo::Move { .. } => Ok(()),
+                Undo::Put(place) => match beside(&place, OLD_SUFFIX) {
+                    kept if there(&kept) => put(&kept, &place, || true),
+                    _ => remove_file(&place),
+                },
                 Undo::Link { path, before: None } => remove_file(&path),
                 Undo::Link { path, before: Some(bytes) } => {
                     fs::write(&path, bytes).map_err(Error::io("could not put back", &path))

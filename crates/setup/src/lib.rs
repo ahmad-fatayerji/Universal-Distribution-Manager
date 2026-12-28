@@ -15,6 +15,7 @@ mod entries;
 mod install;
 pub mod package;
 mod places;
+mod programs;
 mod registry;
 mod remove;
 mod shortcut;
@@ -24,18 +25,23 @@ pub mod testing;
 #[cfg(test)]
 mod tests;
 
-pub use entries::{Choices, Found, State, choose_folder, current_choices, detect, note_version};
-pub use install::install;
+pub use entries::{Choices, Found, State, choose_folder, current_choices, detect, is_installed_at, note_version};
+pub use install::{Order, install};
 pub use places::Places;
-pub use remove::{continue_from_temp, is_installed_at, uninstall};
+pub use programs::{Busy, busy};
+pub use remove::{DATA, continue_from_temp, uninstall};
 pub use silent::{Exit, launch, silent_install, silent_uninstall};
+
+/// Lets this program load only libraries of Windows. A setup file lies among
+/// other downloads, and Windows would prefer a library beside it to its own.
+pub fn only_system_libraries() {
+    use windows::Win32::System::LibraryLoader::{LOAD_LIBRARY_SEARCH_SYSTEM32, SetDefaultDllDirectories};
+    // SAFETY: only sets where later loads look.
+    if let Err(error) = unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32) } {
+        tracing::warn!(%error, "libraries are looked for as usual");
+    }
+}
 
 /// The programs of an installation, the app itself first.
 pub const APP: &str = "udm.exe";
 pub const HELPERS: [&str; 2] = ["udm-cli.exe", "udm-updater.exe"];
-
-/// Whether a program of this installation is open, or an update of it is being
-/// put in place.
-pub fn in_use(folder: &std::path::Path) -> bool {
-    install::programs_in_use(folder)
-}

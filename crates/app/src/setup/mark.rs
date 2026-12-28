@@ -94,8 +94,10 @@ impl Mark {
         }
     }
 
-    /// The element for this frame, and whether another one is needed.
-    pub fn draw(&mut self, look: Look, cx: &App) -> (impl IntoElement + use<>, bool) {
+    /// The element for this frame, and whether another one is needed. `lack` is
+    /// how much lower than planned the window is: the logo gives way first, so
+    /// that what is to be read and decided stays in view.
+    pub fn draw(&mut self, look: Look, lack: f32, cx: &App) -> (impl IntoElement + use<>, bool) {
         let now = Instant::now();
         let reduced = cx.reduce_motion();
         let value = |on: bool| if on { 1.0 } else { 0.0 };
@@ -107,7 +109,8 @@ impl Mark {
         let tweens = [self.apart, self.working, self.stitched, self.small];
         let moving = tweens.iter().any(|tween| tween.moving(now));
         let [apart, working, stitched, small] = tweens.map(|tween| tween.at(now));
-        let size = BIG + (SMALL - BIG) * small;
+        let big = (BIG - lack.max(0.0)).max(SMALL);
+        let size = big + (SMALL - big) * small;
         let t = tokens(cx);
         let thread = look.thread;
         let drawing = canvas(

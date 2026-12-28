@@ -6,6 +6,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use gpui_kit::TestSupportExt as _;
+use gpui_kit::component::Sizable as _;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -13,20 +15,22 @@ use semver::Version;
 use udm_api::Settings;
 use udm_core::{CancelToken, Error, ErrorKind, OpContext, Phase, Progress, Result};
 use udm_setup::package::Package;
-use udm_setup::{Choices, Found, Places, State};
+use udm_setup::{Busy, Choices, Found, Order, Places, State};
 
 use super::mark::{Look, Mark};
 use crate::flows::pick::{Pick, pick};
 use crate::motion;
 use crate::shell::window_controls::minimize_and_close;
-use crate::theme::{TITLE_BAR, TextRole as _, dp, tokens};
+use crate::theme::{FONT_UI, TITLE_BAR, TextRole as _, dp, tokens, window_size};
 use crate::ui::seam::{SeamMotion, SeamState};
-use crate::ui::{Toggle, logo, main_button, neutral_button, quiet_button};
+use crate::ui::{Toggle, logo, main_button, neutral_button};
 
 /// The pieces come together before the first stitch.
 const LEAD: Duration = Duration::from_millis(500);
 /// The shortest that sewing the whole seam takes, so that it can be seen.
 const SWEEP: Duration = Duration::from_millis(1200);
+/// Copying is most of an installation, telling Windows the rest.
+const COPYING: f32 = 0.8;
 /// The finished seam stays a moment.
 const HOLD: Duration = Duration::from_millis(350);
 /// How often it is looked whether UDM has been closed.
@@ -35,6 +39,8 @@ const LOOK_AGAIN: Duration = Duration::from_millis(400);
 const SEAM: f32 = 200.0;
 /// Where the thread stands while setup waits.
 const WAITING: f32 = 0.32;
+/// The widest that a sentence gets.
+const SENTENCE: f32 = 380.0;
 
 /// Whether the thread of finished work has reached the end of the seam. It
 /// does not move for less than half a pixel, so it may stop just short of it.
@@ -79,7 +85,7 @@ pub enum View {
     Update,
     /// The same version, or a newer one.
     Same,
-    /// UDM is open.
+    /// UDM is open, or something else is at work on it.
     Running,
     Error,
     Remove,
@@ -115,6 +121,8 @@ pub struct Setup {
     /// Started to uninstall: there is nothing to go back to.
     uninstaller: bool,
     job: Job,
+    /// What the work waits for while that is shown.
+    waits_for: Busy,
     delete_data: bool,
     cancel: CancelToken,
     /// How far the work is, written by the thread that does it.
@@ -141,6 +149,49 @@ fn drive(folder: &Path) -> String {
         Some(std::path::Component::Prefix(prefix)) => prefix.as_os_str().to_string_lossy().into_owned(),
         _ => "the drive".into(),
     }
+}
+
+/// Where a setup starts, from what is installed.
+fn first_view(found: &Found) -> View {
+    match found.state {
+        State::Missing => View::Ready,
+        State::Older | State::Unknown => View::Update,
+        State::Equal | State::Newer => View::Same,
+    }
+}
+
+/// As narrow as `words` can be without taking another line, so that its lines
+/// are about equally long and none has a single word.
+fn balanced(words: &str, window: &Window) -> Rems {
+    let mut wrapper = window.text_system().line_wrapper(font(FONT_UI), dp(15.0).to_pixels(window.rem_size()));
+    let mut lines = |width: f32| {
+        let width = dp(width).to_pixels(window.rem_size());
+        wrapper.wrap_line(&[LineFragment::text(words)], width, IndentAdjustment::NoIndent).count()
+    };
+    let fewest = lines(SENTENCE);
+    if fewest == 0 {
+        return dp(SENTENCE);
+    }
+    let (mut narrow, mut wide) = (0.0, SENTENCE);
+    while wide - narrow > 2.0 {
+        let middle = (narrow + wide) / 2.0;
+        if lines(middle) > fewest { narrow = middle } else { wide = middle }
+    }
+    // The wrapper adds up letters; a drawn line can be a little longer.
+    dp((wide + 6.0).min(SENTENCE))
+}
+
+/// The row of small buttons below the main one.
+fn small(buttons: impl IntoIterator<Item = Button>) -> AnyElement {
+    let buttons = buttons.into_iter().map(IntoElement::into_any_element);
+    div().flex().flex_none().justify_center().gap(dp(8.0)).mt(dp(6.0)).children(buttons).into_any_element()
+}
+
+fn quiet(id: &'static str, label: &'static str, cx: &App) -> Button {
+    let t = tokens(cx);
+    let words = div().text_body().text_color(t.fg_muted).group_hover(id, move |words| words.text_color(t.fg));
+    let button = Button::new(id).ghost().rounded(px(10.0)).h(dp(32.0)).px(dp(18.0)).accessibility_label(label);
+    button.group(id).child(words.child(label))
 }
 
 impl Setup {
@@ -175,12 +226,10 @@ impl Setup {
             Some(_) => udm_setup::current_choices(&places, &found.folder),
             None => Choices { folder: found.folder.clone(), desktop: false, startup: false, file_types: false },
         };
-        let view = match found.state {
-            _ if failure.is_some() => View::Error,
-            _ if uninstaller => View::Remove,
-            State::Missing => View::Ready,
-            State::Older | State::Unknown => View::Update,
-            State::Equal | State::Newer => View::Same,
+        let view = match () {
+            () if failure.is_some() => View::Error,
+            () if uninstaller => View::Remove,
+            () => first_view(&found),
         };
         let this = cx.weak_entity();
         window
@@ -199,6 +248,7 @@ impl Setup {
             before: view,
             uninstaller,
             job: Job::Install,
+            waits_for: Busy::Open,
             delete_data: false,
             cancel: CancelToken::new(),
             reached: Arc::default(),
@@ -236,10 +286,15 @@ impl Setup {
         cx.notify();
     }
 
+    /// What work leads to that has worked.
+    fn outcome(&self) -> View {
+        if self.job == Job::Uninstall { View::Gone } else { View::Done }
+    }
+
     /// While work runs the window stays until the work has been taken back, and
     /// an uninstall cannot be stopped at all.
     fn may_close(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.view != View::Work {
+        if self.view != View::Work || self.finished {
             return true;
         }
         if self.job != Job::Uninstall {
@@ -250,38 +305,62 @@ impl Setup {
         false
     }
 
-    /// Waits for UDM to be closed, then does the work.
+    /// Looks again at what is installed: another setup, or UDM updating itself,
+    /// may have been faster. If so, the person is asked again.
+    fn installed_meanwhile(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let found = udm_setup::detect(&self.places, &self.version);
+        if self.package.is_none() || found == self.found {
+            return false;
+        }
+        self.found = found;
+        if self.found.state != State::Missing {
+            self.choices = udm_setup::current_choices(&self.places, &self.found.folder);
+        }
+        let view = first_view(&self.found);
+        self.show(view, window, cx);
+        true
+    }
+
+    /// Waits until nothing is at work on the installation, then does the work.
     fn begin(&mut self, job: Job, window: &mut Window, cx: &mut Context<Self>) {
         if !matches!(self.view, View::Error | View::Running) {
             self.before = self.view;
         }
         self.job = job;
         self.cancel = CancelToken::new();
-        let folder = self.choices.folder.clone();
+        let removing = job == Job::Uninstall;
+        let (places, folder) = (self.places.clone(), self.choices.folder.clone());
+        let data = removing && self.delete_data;
         self.task = Some(cx.spawn_in(window, async move |setup, cx| {
+            let mut waited = false;
             loop {
-                let asked = folder.clone();
-                let open = cx.background_spawn(async move { udm_setup::in_use(&asked) }).await;
-                let open = if open {
-                    true
-                } else {
-                    let Ok(work) = setup.update_in(cx, |setup, window, cx| setup.work(window, cx)) else { return };
+                let (places, folder) = (places.clone(), folder.clone());
+                let busy = cx.background_spawn(async move { udm_setup::busy(&places, &folder, data) }).await;
+                let next = setup.update_in(cx, |setup, window, cx| match busy {
+                    Some(busy) => {
+                        if (setup.view, setup.waits_for) != (View::Running, busy) {
+                            setup.waits_for = busy;
+                            setup.show(View::Running, window, cx);
+                        }
+                        Some(None)
+                    }
+                    None if waited && !removing && setup.installed_meanwhile(window, cx) => None,
+                    None => Some(Some(setup.work(window, cx))),
+                });
+                let Ok(Some(work)) = next else { return };
+                if let Some(work) = work {
                     let done = work.await;
-                    // Opened again in the meantime: wait for it once more.
-                    if !matches!(&done, Err(error) if error.kind() == ErrorKind::FileInUse) {
+                    // Opened in the meantime: it is waited for once more.
+                    if !matches!(&done, Err(error) if error.kind() == ErrorKind::Busy) {
                         let _ = setup.update_in(cx, |setup, window, cx| setup.ended(done, window, cx));
                         return;
                     }
-                    true
-                };
-                let waiting = setup.update_in(cx, |setup, window, cx| {
-                    if open && setup.view != View::Running {
-                        setup.show(View::Running, window, cx);
+                    if setup.read_with(cx, |setup, _| setup.leaving).unwrap_or(true) {
+                        let _ = setup.update_in(cx, |_, window, _| window.remove_window());
+                        return;
                     }
-                });
-                if waiting.is_err() {
-                    return;
                 }
+                waited = true;
                 cx.background_executor().timer(LOOK_AGAIN).await;
             }
         }));
@@ -299,21 +378,26 @@ impl Setup {
         let removing = self.job == Job::Uninstall;
         let sink = move |progress: Progress| {
             let part = progress.fraction().unwrap_or(0.0);
-            // Copying is most of an installation, telling Windows the rest.
             let part = match progress.phase {
                 _ if removing => part,
-                Phase::Installing => 0.8 + 0.2 * part,
-                _ => 0.8 * part,
+                Phase::Installing => COPYING + (1.0 - COPYING) * part,
+                _ => COPYING * part,
             };
             *reached.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = part;
         };
         let ctx = OpContext::new(Arc::new(sink), self.cancel.clone());
         let (places, choices, version) = (self.places.clone(), self.choices.clone(), self.version.clone());
         let (package, data) = (self.package.clone(), self.delete_data);
+        // Copying takes no longer than a blink. Until the seam has caught up with
+        // it nothing is in its place yet, so that Cancel does what it says.
+        let not_before = (!cx.reduce_motion()).then(|| self.started + LEAD + SWEEP.mul_f32(COPYING));
         cx.background_spawn(async move {
             match package {
                 _ if removing => udm_setup::uninstall(&places, &choices.folder, data, &ctx),
-                Some(package) => udm_setup::install(&places, &package, &version, &choices, &ctx),
+                Some(package) => {
+                    let (places, version, choices) = (&places, &version, &choices);
+                    udm_setup::install(&Order { places, package: &package, version, choices, not_before }, &ctx)
+                }
                 None => Err(Error::internal("there is nothing to install")),
             }
         })
@@ -331,6 +415,8 @@ impl Setup {
                 let before = self.before;
                 self.show(before, window, cx);
             }
+            // A newer version has come in the meantime.
+            Err(error) if error.kind() == ErrorKind::Conflict && self.installed_meanwhile(window, cx) => {}
             Err(error) => {
                 tracing::error!(%error, "setup did not finish");
                 self.failure = Some(Failure::of_work(&error, self.job, &self.choices.folder, &self.version));
@@ -345,6 +431,11 @@ impl Setup {
             self.task = None;
             let before = self.before;
             self.show(before, window, cx);
+        } else if self.finished {
+            // Too late, and that is what the window says at once.
+            self.holding = None;
+            let outcome = self.outcome();
+            self.show(outcome, window, cx);
         } else {
             self.cancel.cancel();
         }
@@ -373,7 +464,7 @@ impl Setup {
     }
 
     pub fn picked(&mut self, picked: &Path, cx: &mut Context<Self>) {
-        match udm_setup::choose_folder(picked) {
+        match udm_setup::choose_folder(&self.places, picked) {
             Ok(folder) => (self.choices.folder, self.refused) = (folder, None),
             Err(error) => self.refused = Some(error.to_string().into()),
         }
@@ -431,7 +522,7 @@ impl Setup {
         let drawn = self.seam.draw(SeamState::Sewing(shown), SEAM, reduced, now);
         let arrived = arrived(self.finished, drawn.thread);
         if arrived && self.holding.is_none() {
-            let next = if self.job == Job::Uninstall { View::Gone } else { View::Done };
+            let next = self.outcome();
             let hold = if reduced { Duration::ZERO } else { HOLD };
             self.holding = Some(cx.spawn_in(window, async move |setup, cx| {
                 cx.background_executor().timer(hold).await;
@@ -460,7 +551,9 @@ impl Setup {
             },
             View::Update => "Update UDM",
             View::Same => "UDM is installed",
-            View::Running => "Close UDM to go on",
+            View::Running if self.waits_for == Busy::Changing => "UDM is being changed",
+            // Closing its window may leave it running beside the clock.
+            View::Running => "Quit UDM to go on",
             View::Error => self.failure.as_ref().map_or("Something went wrong", |failure| failure.title),
             View::Remove => "Uninstall UDM?",
             View::Gone => "UDM is uninstalled",
@@ -493,7 +586,21 @@ impl Setup {
                 )
                 .into(),
             },
-            View::Running => "It is still open. Setup continues by itself as soon as it is closed.".into(),
+            View::Running => {
+                let goes_on = if self.job == Job::Uninstall { "Uninstalling" } else { "Setup" };
+                match self.waits_for {
+                    Busy::Open => format!(
+                        "It is still open, maybe only as an icon beside the clock. \
+                         {goes_on} continues by itself as soon as you quit it."
+                    ),
+                    Busy::Changing => {
+                        format!(
+                            "An update or another setup is at work. {goes_on} continues by itself when that is done."
+                        )
+                    }
+                }
+                .into()
+            }
             View::Error => self.failure.as_ref().map(|failure| failure.sentence.clone()).unwrap_or_default(),
             View::Remove => "Your own folders and everything in them stay.".into(),
             View::Gone if self.delete_data => "Its own data is deleted too.".into(),
@@ -578,14 +685,8 @@ impl Setup {
 
     /// The buttons at the bottom, the main one first.
     fn foot(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let big = |button: gpui_kit::component::button::Button| button.h(dp(48.0)).w_full().flex_none();
-        let quiet = |id: &'static str, label: &'static str, cx: &mut Context<Self>| {
-            quiet_button(id, None, label, cx).h(dp(32.0))
-        };
+        let big = |button: Button| button.h(dp(48.0)).w_full().flex_none();
         let spacer = || div().flex_none().h(dp(32.0)).into_any_element();
-        let pair = |a: AnyElement, b: Option<AnyElement>| {
-            div().flex().justify_center().gap(dp(8.0)).child(a).children(b).into_any_element()
-        };
         let main = |id: &'static str, label: &'static str| big(main_button(id, label)).track_focus(&self.first);
         let plain = |id: &'static str, label: &'static str| big(neutral_button(id, label)).track_focus(&self.first);
         match self.view {
@@ -593,17 +694,14 @@ impl Setup {
                 main("install", "Install")
                     .on_click(cx.listener(|setup, _, window, cx| setup.begin(Job::Install, window, cx)))
                     .into_any_element(),
-                quiet("options", "Options", cx)
-                    .on_click(cx.listener(|setup, _, window, cx| setup.show(View::Options, window, cx)))
-                    .into_any_element(),
+                small([quiet("options", "Options", cx)
+                    .on_click(cx.listener(|setup, _, window, cx| setup.show(View::Options, window, cx)))]),
             ],
             View::Options => vec![
                 main("install", "Install")
                     .on_click(cx.listener(|setup, _, window, cx| setup.begin(Job::Install, window, cx)))
                     .into_any_element(),
-                quiet("back", "Back", cx)
-                    .on_click(cx.listener(|setup, _, window, cx| setup.back(window, cx)))
-                    .into_any_element(),
+                small([quiet("back", "Back", cx).on_click(cx.listener(|setup, _, window, cx| setup.back(window, cx)))]),
             ],
             View::Work if self.job == Job::Uninstall => vec![spacer()],
             View::Work | View::Running => vec![
@@ -616,32 +714,25 @@ impl Setup {
                 main("open", "Open UDM")
                     .on_click(cx.listener(|setup, _, window, cx| setup.open_udm(window, cx)))
                     .into_any_element(),
-                quiet("close", "Close", cx).on_click(|_, window, _| window.remove_window()).into_any_element(),
+                small([quiet("close", "Close", cx).on_click(|_, window, _| window.remove_window())]),
             ],
             View::Update => vec![
                 main("update", "Update")
                     .on_click(cx.listener(|setup, _, window, cx| setup.begin(Job::Update, window, cx)))
                     .into_any_element(),
-                quiet("uninstall", "Uninstall\u{2026}", cx)
-                    .on_click(cx.listener(|setup, _, window, cx| setup.ask_to_uninstall(window, cx)))
-                    .into_any_element(),
+                small([quiet("uninstall", "Uninstall\u{2026}", cx)
+                    .on_click(cx.listener(|setup, _, window, cx| setup.ask_to_uninstall(window, cx)))]),
             ],
             View::Same => {
                 let repair = (self.found.state != State::Newer).then(|| {
                     quiet("repair", "Repair", cx)
                         .on_click(cx.listener(|setup, _, window, cx| setup.begin(Job::Repair, window, cx)))
-                        .into_any_element()
                 });
                 let uninstall = quiet("uninstall", "Uninstall\u{2026}", cx)
-                    .on_click(cx.listener(|setup, _, window, cx| setup.ask_to_uninstall(window, cx)))
-                    .into_any_element();
+                    .on_click(cx.listener(|setup, _, window, cx| setup.ask_to_uninstall(window, cx)));
                 let open =
                     main("open", "Open UDM").on_click(cx.listener(|setup, _, window, cx| setup.open_udm(window, cx)));
-                let below = match repair {
-                    Some(repair) => pair(repair, Some(uninstall)),
-                    None => pair(uninstall, None),
-                };
-                vec![open.into_any_element(), below]
+                vec![open.into_any_element(), small(repair.into_iter().chain([uninstall]))]
             }
             View::Error => self.error_buttons(cx),
             View::Remove => {
@@ -652,10 +743,9 @@ impl Setup {
                         .on_click(cx.listener(|setup, _, window, cx| setup.begin(Job::Uninstall, window, cx)))
                         .into_any_element(),
                     // Enter does not remove anything by itself.
-                    quiet("cancel", "Cancel", cx)
+                    small([quiet("cancel", "Cancel", cx)
                         .track_focus(&self.first)
-                        .on_click(cx.listener(|setup, _, window, cx| setup.back(window, cx)))
-                        .into_any_element(),
+                        .on_click(cx.listener(|setup, _, window, cx| setup.back(window, cx)))]),
                 ]
             }
             View::Gone => vec![
@@ -668,27 +758,22 @@ impl Setup {
     fn error_buttons(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let Some(failure) = &self.failure else { return Vec::new() };
         let details = failure.details.clone();
-        let copy = quiet_button("copy", None, "Copy details", cx)
-            .h(dp(32.0))
+        let copy = quiet("copy", "Copy details", cx)
             .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(details.clone())));
-        let big = |button: gpui_kit::component::button::Button| {
-            button.h(dp(48.0)).w_full().flex_none().track_focus(&self.first)
-        };
-        let row = || div().flex().justify_center().gap(dp(8.0));
+        let big = |button: Button| button.h(dp(48.0)).w_full().flex_none().track_focus(&self.first);
         if !failure.retry {
             let close = big(neutral_button("close", "Close")).on_click(|_, window, _| window.remove_window());
-            return vec![close.into_any_element(), row().child(copy).into_any_element()];
+            return vec![close.into_any_element(), small([copy])];
         }
         let job = self.job;
         let again = big(main_button("again", "Try again"))
             .on_click(cx.listener(move |setup, _, window, cx| setup.begin(job, window, cx)));
         // An update stays where it is; only a new installation can go elsewhere.
         let elsewhere = (job == Job::Install).then(|| {
-            quiet_button("elsewhere", None, "Choose another folder", cx)
-                .h(dp(32.0))
+            quiet("elsewhere", "Choose another folder", cx)
                 .on_click(cx.listener(|setup, _, window, cx| setup.show(View::Options, window, cx)))
         });
-        vec![again.into_any_element(), row().children(elsewhere).child(copy).into_any_element()]
+        vec![again.into_any_element(), small(elsewhere.into_iter().chain([copy]))]
     }
 
     fn data_choice(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -701,6 +786,7 @@ impl Setup {
         );
         let this = cx.entity();
         Checkbox::new("data")
+            .large()
             .checked(self.delete_data)
             .accessibility_label("Also delete UDM\u{2019}s own data")
             .items_start()
@@ -742,20 +828,23 @@ impl Failure {
         let why = match error.kind() {
             ErrorKind::InsufficientSpace => format!("There is not enough space on {}.", drive(folder)),
             ErrorKind::PermissionDenied => "Windows did not allow writing there.".into(),
+            ErrorKind::FileInUse => "Another program is using one of the files.".into(),
             ErrorKind::NotPossible => error.to_string(),
             ErrorKind::Corrupted | ErrorKind::Unsupported | ErrorKind::LimitExceeded => {
                 "The download is damaged. Get it again.".into()
             }
             _ => "Windows did not let setup finish.".into(),
         };
+        let gone = job == Job::Uninstall && error.kind() == ErrorKind::NotFound;
         let outcome = match (job, error.kind()) {
+            _ if gone => "There is no installation of UDM here any more.".into(),
             (_, ErrorKind::RecoveryRequired) => "Not everything could be put back. Install again to repair it.".into(),
             // Uninstalling cannot be taken back.
             (Job::Uninstall, _) => "Some of it is still there. Close other programs and try again.".into(),
             _ => format!("{why} Nothing was changed."),
         };
         let details = format!("UDM setup {version}\n{title}\n{error}\nFolder: {}", folder.display());
-        Self { title, sentence: outcome.into(), details, retry: true }
+        Self { title, sentence: outcome.into(), details, retry: !gone }
     }
 }
 
@@ -767,14 +856,14 @@ impl Render for Setup {
             _ => (self.thread_at_rest(), 0.0, false),
         };
         let look = self.look(thread);
-        let (mark, moving) = self.mark.draw(look, cx);
+        let (mark, moving) = self.mark.draw(look, super::HEIGHT - window_size(window).1, cx);
         if working || moving {
             window.request_animation_frame();
         }
         let view = self.view;
         let removing = self.uninstaller
             || matches!(view, View::Remove | View::Gone)
-            || (view == View::Work && self.job == Job::Uninstall);
+            || (matches!(view, View::Work | View::Running | View::Error) && self.job == Job::Uninstall);
         let caption = if removing { "Uninstall UDM" } else { "UDM Setup" };
         let title = div()
             .flex_none()
@@ -794,7 +883,7 @@ impl Render for Setup {
                     .child(logo(16.0, t.fg))
                     .child(caption),
             )
-            .child(minimize_and_close(!(view == View::Work && self.job == Job::Uninstall), cx));
+            .child(minimize_and_close(view != View::Work || self.job != Job::Uninstall || self.finished, cx));
 
         let options = view == View::Options;
         let heading: SharedString = self.heading().into();
@@ -809,7 +898,7 @@ impl Render for Setup {
             .test_support();
         let sentence = match view {
             View::Work if self.job == Job::Uninstall => "Removing the program".into(),
-            View::Work if shown < 0.8 => "Copying the program".into(),
+            View::Work if shown < COPYING => "Copying the program".into(),
             View::Work => "Adding it to Windows".into(),
             _ => self.sentence(),
         };
@@ -819,7 +908,7 @@ impl Render for Setup {
                 .role(Role::Status)
                 .aria_label(sentence.clone())
                 .flex_none()
-                .max_w(dp(380.0))
+                .max_w(balanced(&sentence, window))
                 .mt(dp(6.0))
                 .text_color(t.fg_muted)
                 .child(sentence)
@@ -827,11 +916,11 @@ impl Render for Setup {
         });
         let list = options.then(|| self.options(cx));
         let text = div().w_full().flex().flex_col().items_center().child(heading).children(sentence).children(list);
-        // A view that opens rises into place once.
-        let text = motion::rise_in(("text", view as usize), text, 6.0, Duration::ZERO);
+        // Only the logo moves: the words of a view fade in where they stand.
+        let text = motion::content_in(("text", view as usize), text);
         let middle = div().id("middle").flex_1().min_h_0().w_full().overflow_y_scroll().child(text);
         let foot = div().flex_none().w_full().flex().flex_col().items_center().gap(dp(14.0)).children(self.foot(cx));
-        let foot = motion::rise_in(("foot", view as usize), foot, 6.0, Duration::ZERO);
+        let foot = motion::content_in(("foot", view as usize), foot);
 
         div()
             .size_full()
