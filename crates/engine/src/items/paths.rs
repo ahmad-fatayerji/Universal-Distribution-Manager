@@ -5,7 +5,8 @@ use std::path::{Component, Path, PathBuf};
 use udm_core::{Error, ErrorKind, Result};
 
 /// A location in a form in which every spelling of it compares equal: links
-/// resolved where the path exists, case ignored, one kind of separator.
+/// and short names resolved as far as the path exists, case ignored, one kind of
+/// separator.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PathKey(Vec<String>);
 
@@ -21,9 +22,7 @@ impl PathKey {
 }
 
 pub(crate) fn key(path: &Path) -> PathKey {
-    // A missing folder cannot be resolved; its spelling has to do.
-    let resolved = std::fs::canonicalize(path).or_else(|_| std::path::absolute(path));
-    let resolved = resolved.unwrap_or_else(|_| path.to_owned());
+    let resolved = resolve(&std::path::absolute(path).unwrap_or_else(|_| path.to_owned()));
     let mut parts = Vec::new();
     for component in resolved.components() {
         match component {
@@ -41,6 +40,17 @@ pub(crate) fn key(path: &Path) -> PathKey {
         }
     }
     PathKey(parts)
+}
+
+/// Follows links up to the first folder that is missing; from there on the
+/// spelling has to do.
+fn resolve(path: &Path) -> PathBuf {
+    path.ancestors()
+        .find_map(|there| {
+            let real = std::fs::canonicalize(there).ok()?;
+            Some(real.join(path.strip_prefix(there).ok()?))
+        })
+        .unwrap_or_else(|| path.to_owned())
 }
 
 /// The path as it is stored and shown: absolute, without a trailing separator.
@@ -86,6 +96,20 @@ mod tests {
         }
         assert!(base.overlaps(&key(Path::new(r"C:\Data"))));
         assert!(!base.overlaps(&key(Path::new(r"C:\Data\Game2"))));
+    }
+
+    /// Also covers short names such as `RUNNER~1`, which not every drive has.
+    #[test]
+    fn a_missing_folder_is_found_through_a_link_above_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let (real, link) = (dir.path().join("real"), dir.path().join("link"));
+        std::fs::create_dir(&real).unwrap();
+        let made =
+            std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(&link).arg(&real).output().unwrap();
+        assert!(made.status.success(), "{made:?}");
+        assert_eq!(key(&link.join("not").join("there")), key(&real.join("Not").join("There")));
+        assert!(key(&real).contains(&key(&link.join("missing"))));
+        assert!(!key(&real).contains(&key(&dir.path().join("missing"))));
     }
 
     #[test]

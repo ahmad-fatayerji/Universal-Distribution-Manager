@@ -38,8 +38,9 @@ pub(crate) struct DeltaWriter {
     inserted: Vec<u8>,
     /// Offset and length of a copy that may still grow.
     copy: (u64, u64),
-    /// Where the last copy or differ instruction of this packet ended.
-    previous_end: u64,
+    /// Where the last copy or differ instruction of this packet ended, if it has
+    /// one. A new packet does not know about those before it.
+    previous_end: Option<u64>,
     out: Vec<u8>,
 }
 
@@ -51,7 +52,7 @@ impl DeltaWriter {
             differences: Vec::new(),
             inserted: Vec::new(),
             copy: (0, 0),
-            previous_end: 0,
+            previous_end: None,
             out: Vec::new(),
         }
     }
@@ -75,10 +76,10 @@ impl DeltaWriter {
         if self.room() == 0 {
             self.seal()?;
         }
-        let step = offset as i64 - self.previous_end as i64;
+        let step = offset as i64 - self.previous_end.unwrap_or(0) as i64;
         put_number(&mut self.control, len << 2 | COPY);
         put_number(&mut self.control, ((step << 1) ^ (step >> 63)) as u64);
-        self.previous_end = offset + len;
+        self.previous_end = Some(offset + len);
         Ok(())
     }
 
@@ -101,16 +102,16 @@ impl DeltaWriter {
     }
 
     /// Appends `new`, of which many bytes equal `old`, where `old` directly
-    /// follows the last copied bytes in the old file.
+    /// follows the last copied bytes in the old file. They are inserted if the
+    /// instruction would need a new packet, or already is in another one.
     pub fn differ(&mut self, new: &[u8], old: &[u8]) -> Result<()> {
         self.flush_copy()?;
-        if self.room() < new.len() {
-            // A new packet does not know where the last copy ended.
+        let Some(end) = self.previous_end.filter(|_| new.len() <= self.room()) else {
             return self.insert(new);
-        }
+        };
         put_number(&mut self.control, (new.len() as u64) << 2 | DIFFER);
         self.differences.extend(new.iter().zip(old).map(|(new, old)| new.wrapping_sub(*old)));
-        self.previous_end += new.len() as u64;
+        self.previous_end = Some(end + new.len() as u64);
         Ok(())
     }
 
@@ -137,7 +138,7 @@ impl DeltaWriter {
         self.control.clear();
         self.differences.clear();
         self.inserted.clear();
-        self.previous_end = 0;
+        self.previous_end = None;
         Ok(())
     }
 
@@ -467,6 +468,23 @@ mod tests {
             if let Ok(out) = rebuilt(&old, &delta, len) {
                 prop_assert_eq!(out.len(), len);
             }
+        }
+    }
+
+    /// The new packet does not know where the copy in the last one ended.
+    #[test]
+    fn a_differ_after_an_insert_that_began_a_new_packet() {
+        let old = random_bytes(5, 1000);
+        let new = random_bytes(6, MAX_PACKET);
+        for filled in MAX_PACKET - 80..=MAX_PACKET {
+            let mut writer = DeltaWriter::new(Effort::Fast);
+            writer.copy(100, 50).unwrap();
+            writer.insert(&new[..filled]).unwrap();
+            writer.differ(&new[..30], &old[150..180]).unwrap();
+            writer.differ(&new[30..60], &old[180..210]).unwrap();
+            let expected = [&old[100..150], &new[..filled], &new[..60]].concat();
+            let delta = writer.finish().unwrap();
+            assert!(rebuilt(&old, &delta, expected.len()).unwrap() == expected, "{filled}");
         }
     }
 
