@@ -27,6 +27,9 @@ pub struct Settings {
     /// While sharing is on, announce this device on the local network and find
     /// friends there, also without internet access.
     pub local_network_discovery: bool,
+    /// Tell friends and group members which version is installed of the
+    /// folders shared with them. Nothing is told while sharing is off.
+    pub tell_installed_version: bool,
     /// Help when no direct connection is possible.
     pub use_relays: bool,
     pub custom_relay: Option<String>,
@@ -55,6 +58,7 @@ impl Default for Settings {
             upload_limit: None,
             download_limit: None,
             local_network_discovery: true,
+            tell_installed_version: true,
             use_relays: true,
             custom_relay: None,
             app_updates: AppUpdatePolicy::Notify,

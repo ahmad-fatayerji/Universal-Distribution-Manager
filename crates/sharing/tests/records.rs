@@ -302,8 +302,8 @@ fn friends_pair_through_a_single_use_invitation() {
     assert!(record.clone().redeem(&answer, eve.device_id(), NOW).is_err(), "another inviter");
     assert!(record.clone().redeem(&answer, me, LATER + 1).is_err(), "expired");
     assert_eq!(record.redeem(&answer, me, NOW).unwrap(), Pairing::New(bob.device_id()));
-    // A lost reply is harmless, but a repeated answer never reads as a new
-    // friendship: Bob may have been removed since.
+    // A lost reply is harmless, also after the time is up, and is told apart
+    // from a new friendship.
     assert_eq!(record.redeem(&answer, me, LATER + 1).unwrap(), Pairing::Repeated(bob.device_id()));
     let second = parsed.accept(&eve, NOW).unwrap();
     assert_eq!(record.redeem(&second, me, NOW).unwrap_err().kind(), ErrorKind::Unauthorized);
@@ -417,4 +417,41 @@ fn access_is_denied_unless_granted_and_blocking_beats_everything() {
     assert!(!world.access(me_id, &groups).may_download(member_id, shared));
     assert!(!world.access(me_id, &groups).is_known(member_id));
     assert!(!world.access(me_id, &groups).may_sync_group(member_id, log.state()));
+}
+
+#[test]
+fn an_invitation_is_found_inside_a_chat_message() {
+    let host = Identity::generate();
+    let made = Invitation::create(&host, InviteScope::Friend, 2_000, Vec::new(), 1_000).unwrap();
+    let text = made.to_text();
+    let wrapped: String =
+        text.as_bytes().chunks(40).map(|line| format!("{}\r\n", str::from_utf8(line).unwrap())).collect();
+    let messages = [
+        text.clone(),
+        format!("Get versions of my folders with UDM. Open UDM, then Paste invitation:\n{text}"),
+        format!("[21:04] Alex: here you go: {}\nsee you on friday", text.to_uppercase()),
+        format!("udm1 is what it begins with \"{text}\"."),
+        format!("here:\n{wrapped}thanks and bye"),
+        // A field of one line drops the breaks, and then words stick to it.
+        format!("Paste invitation:{text}See you on friday"),
+        format!("udm1{text}a"),
+    ];
+    for message in messages {
+        let found = Invitation::find(&message).unwrap_or_else(|error| panic!("{error}: {message:?}"));
+        assert_eq!(found.secret_hash(), made.secret_hash());
+    }
+}
+
+#[test]
+fn looking_for_an_invitation_takes_bounded_length_and_effort() {
+    let kind = |message: &str| Invitation::find(message).unwrap_err().kind();
+    assert_eq!(kind("see you on friday"), ErrorKind::Malformed);
+    assert_eq!(kind("udm1abcdefgh and no more"), ErrorKind::Malformed);
+    assert_eq!(kind(&"a".repeat(64 * 1024 + 1)), ErrorKind::LimitExceeded);
+    // Full of beginnings, or of short words after one: given up soon.
+    let started = std::time::Instant::now();
+    assert_eq!(kind(&"udm1 ".repeat(13_000)), ErrorKind::Malformed);
+    assert_eq!(kind(&format!("udm1 {}", "ab ".repeat(21_000))), ErrorKind::Malformed);
+    assert_eq!(kind(&format!("udm1{}", "a".repeat(8_188)).repeat(7)), ErrorKind::Malformed);
+    assert!(started.elapsed() < std::time::Duration::from_secs(20), "{:?}", started.elapsed());
 }

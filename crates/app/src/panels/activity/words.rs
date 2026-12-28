@@ -128,6 +128,7 @@ mod tests {
             can_cancel: true,
             can_retry: false,
             update: None,
+            person: None,
         }
     }
 

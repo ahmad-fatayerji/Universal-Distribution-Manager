@@ -9,11 +9,15 @@
 use std::collections::HashMap;
 use std::fmt;
 
+use aes_gcm::aead::{Aead, KeyInit, Payload};
+use aes_gcm::{Aes256Gcm, Nonce};
 use ed25519_dalek::{Signer, SigningKey};
 use parking_lot::Mutex;
 use udm_core::release::{SignedBytes, signing_message};
-use udm_core::{DeviceId, Error, ErrorKind, Result};
+use udm_core::{DeviceId, Error, ErrorKind, Hasher, Result};
 use zeroize::Zeroizing;
+
+const NONCE: usize = 12;
 
 /// Where the 32 secret bytes are kept between runs.
 pub trait KeyStore: Send + Sync {
@@ -137,6 +141,33 @@ impl Identity {
         DeviceId(self.key.verifying_key().to_bytes())
     }
 
+    /// Encrypts a secret that has to be kept on disk, so that it is protected
+    /// like this key itself: only who has the key opens it. `purpose` and
+    /// `bound_to` say what it is, and it opens as nothing else.
+    pub fn seal(&self, purpose: &'static str, bound_to: &[u8], plain: &[u8]) -> Result<Vec<u8>> {
+        let nonce: [u8; NONCE] = rand::random();
+        let sealed = self
+            .cipher(purpose)
+            .encrypt(&Nonce::from(nonce), Payload { msg: plain, aad: bound_to })
+            .map_err(|_| Error::internal("could not protect what has to be kept"))?;
+        Ok([&nonce[..], &sealed].concat())
+    }
+
+    /// Opens what [`Identity::seal`] made.
+    pub fn unseal(&self, purpose: &'static str, bound_to: &[u8], sealed: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
+        let damaged = || Error::new(ErrorKind::Corrupted, "what was kept cannot be opened any more");
+        let (nonce, sealed) = sealed.split_at_checked(NONCE).ok_or_else(damaged)?;
+        let nonce: [u8; NONCE] = nonce.try_into().map_err(|_| damaged())?;
+        let plain = self.cipher(purpose).decrypt(&Nonce::from(nonce), Payload { msg: sealed, aad: bound_to });
+        plain.map(Zeroizing::new).map_err(|_| damaged())
+    }
+
+    fn cipher(&self, purpose: &'static str) -> Aes256Gcm {
+        let secret = Zeroizing::new(self.key.to_bytes());
+        let key = Zeroizing::new(Hasher::with_domain(purpose).update(secret.as_slice()).finish().0);
+        Aes256Gcm::new(&(*key).into())
+    }
+
     /// The secret key itself, for the network endpoint, which must prove the
     /// same identity when it connects. Nothing else may call this; the result
     /// is wiped when dropped.
@@ -190,6 +221,22 @@ mod tests {
             }
         }
         assert_eq!(Identity::load_or_create(&Broken).unwrap_err().kind(), ErrorKind::Corrupted);
+    }
+
+    #[test]
+    fn what_is_sealed_opens_only_with_the_same_key_for_the_same_thing() {
+        let (mine, theirs) = (Identity::generate(), Identity::generate());
+        let sealed = mine.seal("a note", b"one", b"the words").unwrap();
+        assert!(!sealed.windows(5).any(|part| part == b"words"));
+        assert_eq!(mine.unseal("a note", b"one", &sealed).unwrap().as_slice(), b"the words");
+        let refused = [
+            theirs.unseal("a note", b"one", &sealed),
+            mine.unseal("a letter", b"one", &sealed),
+            mine.unseal("a note", b"two", &sealed),
+            mine.unseal("a note", b"one", &sealed[..sealed.len() - 1]),
+            mine.unseal("a note", b"one", &[]),
+        ];
+        assert!(refused.iter().all(Result::is_err));
     }
 
     #[test]

@@ -15,11 +15,12 @@
 //! * Offers are made of `versions::measure::complete_here`, always for base
 //!   versions, and data is served from the item's folder and the chunk store.
 //!
-//! **Locks**, in order: the facts' rebuild lock, the group histories, the
-//! sharing records. All others are leaves. None is held while a user's file is
-//! read, a block is hashed or the network is used, with two exceptions: the
-//! node starts under a lock of its own, and the sharing records are written to
-//! their small file under theirs, so that no older state can replace a newer.
+//! **Locks**, in order: the one for making and removing friends, the facts'
+//! rebuild lock, the group histories, the sharing records. All others are
+//! leaves. None is held while a user's file is read, a block is hashed or the
+//! network is used, with two exceptions: the node starts under a lock of its
+//! own, and the sharing records are written to their small file under theirs,
+//! so that no older state can replace a newer.
 //!
 //! **After a crash** the database, the sharing records and the group histories
 //! can each be ahead of the others by one step. Every step is therefore written
@@ -36,37 +37,44 @@ mod facts;
 mod friends;
 mod groups;
 mod intake;
+mod issued;
+mod ledger;
 mod link;
 mod node;
 mod offered;
+mod offers;
 mod partings;
 mod publish;
 mod releases;
 mod serve;
+mod social;
 #[cfg(test)]
 mod tests;
 mod wire;
 mod worker;
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, OnceLock, Weak};
 
 use parking_lot::{Mutex, RwLock};
 use udm_api::{
-    Audience, Channel, ConnectionState, Event, Friend, GroupInfo, Invitation, InvitationInfo, LinkTarget, MyDevice,
-    PeerRef, Presence, Role, SharePreview, ShareRequest, SharedItem,
+    Audience, Channel, ConnectionState, Event, Friend, FriendVersion, GroupInfo, IncomingOffer, Invitation,
+    InvitationInfo, IssuedInvitation, LinkTarget, MyDevice, Offer, OfferAnswer, OfferRequest, PeerRef, Presence, Role,
+    SharePreview, ShareRequest, SharedItem,
 };
 use udm_core::release::SignedBytes;
 use udm_core::{
-    BuildId, CollectionId, DeviceId, Error, ErrorKind, GroupId, JobId, Manifest, OpContext, RelPath, Result,
+    BuildId, CollectionId, DeviceId, Error, ErrorKind, GroupId, InvitationId, JobId, Manifest, OfferId, OpContext,
+    RelPath, Result,
 };
 use udm_network::{LandingStore, RemoteBlobs};
 use udm_sharing::{Evidence, Identity, VerifiedRelease};
 use udm_storage::{Device, SharedWith};
 
 use book::Book;
-use facts::{Facts, NOBODY};
+use facts::{Facts, NOBODY, Offered};
+use ledger::{Ledger, To};
 pub(crate) use serve::ServingPaused;
 
 use crate::Inner;
@@ -80,6 +88,12 @@ pub(crate) struct State {
     /// For the calls that have only a borrowed engine and need the node.
     me: OnceLock<Weak<Inner>>,
     book: OnceLock<Book>,
+    ledger: OnceLock<Book<Ledger>>,
+    issued: OnceLock<Book<issued::Kept>>,
+    social: social::State,
+    /// Held while somebody becomes a friend or stops being one, so that nobody
+    /// who is being removed slips in again.
+    befriending: Mutex<()>,
     identity: Mutex<Option<Arc<Identity>>>,
     /// `None` until first asked for.
     facts: RwLock<Option<Arc<Facts>>>,
@@ -88,6 +102,7 @@ pub(crate) struct State {
     releases: releases::Cache,
     /// How alike two versions are, for suggestions.
     alike: link::Alike,
+    sizes: offers::Sizes,
     online: node::Online,
     serving: serve::Serving,
     queue: worker::Queue,
@@ -103,6 +118,10 @@ impl State {
 
 fn book(engine: &Inner) -> &Book {
     engine.sharing.book.get_or_init(|| Book::new(engine.config.data_dir.join("sharing.dat")))
+}
+
+fn ledger(engine: &Inner) -> &Book<Ledger> {
+    engine.sharing.ledger.get_or_init(|| Book::new(engine.config.data_dir.join("offers.dat")))
 }
 
 /// This device's key, created now if there is none yet.
@@ -178,7 +197,25 @@ fn build_facts(engine: &Inner) -> Result<Facts> {
         facts.uploads.extend(shared.into_iter().map(|collection| (group.id(), collection)));
     }
     facts.trusted = facts.uploads.union(&trusted_groups).copied().collect();
+    facts.by_offer = ledger(engine).read(|ledger| {
+        let mut by_offer = BTreeMap::new();
+        // The newest first: it is what counts for somebody whom two are for.
+        for sent in ledger.sent.iter().rev() {
+            // An admin who takes the item out of a group ends it there.
+            let open = |to: &&To| !matches!(to, To::Group(id) if !is_listed(&facts, *id, sent.collection));
+            for device in sent.audience.iter().filter(open).flat_map(|to| to.people(&facts)) {
+                let offered = Offered { id: sent.id, build: sent.build };
+                by_offer.entry((device, sent.collection)).or_insert(offered);
+            }
+        }
+        by_offer
+    })?;
     Ok(facts)
+}
+
+/// Whether an item is in the list of a group this device belongs to.
+fn is_listed(facts: &Facts, group: GroupId, collection: CollectionId) -> bool {
+    facts.my_group(group).is_some_and(|group| group.shares(collection))
 }
 
 /// Who may do what, as of the last change.
@@ -200,10 +237,13 @@ fn rebuild(engine: &Inner) -> Result<Arc<Facts>> {
 /// Friends, groups, audiences or consent changed.
 fn refresh(engine: &Inner) -> Result<()> {
     let current = rebuild(engine)?;
-    if leave_behind(engine, &current)? {
+    let left = leave_behind(engine, &current)?;
+    if issued::settle(engine)? || left {
         rebuild(engine)?;
     }
     engine.sharing.serving.all_outdated();
+    engine.sharing.social.outdated();
+    social::forget_strangers(engine)?;
     offered::forget_strangers(engine)
 }
 
@@ -220,8 +260,15 @@ fn leave_behind(engine: &Inner, current: &Facts) -> Result<bool> {
         state.is_some_and(|state| state.role(current.me).is_none())
     };
     let stale: Vec<_> = current.trusted.iter().filter(|(group, _)| left(group)).collect();
+    // The same goes for an offer of something that is not in the group's list
+    // any more.
+    let over = |collection: CollectionId, to: To| match to {
+        To::Group(group) => left(&group) || current.my_group(group).is_some_and(|group| !group.shares(collection)),
+        To::Friend(_) | To::Invite(_) => false,
+    };
+    let offers_ended = offers::retain(engine, |collection, to| !over(collection, to))?;
     if stale.is_empty() {
-        return Ok(false);
+        return Ok(offers_ended);
     }
     engine.db.batch(|| {
         for (group, collection) in &stale {
@@ -258,6 +305,10 @@ fn enable(engine: &Arc<Inner>) -> Result<()> {
 /// is logged and does not keep the app from opening.
 pub(crate) fn on_open(engine: &Arc<Inner>) -> Result<()> {
     _ = engine.sharing.me.set(Arc::downgrade(engine));
+    // Invitations may have expired while the app was closed.
+    if let Err(error) = issued::sweep(engine) {
+        tracing::warn!(%error, "invitations made here could not be settled");
+    }
     if engine.config.background {
         if let Err(error) = link::resume(engine) {
             tracing::warn!(%error, "a linked item has not taken over the rules of the shared one yet");
@@ -275,10 +326,19 @@ pub(crate) fn shutdown(engine: &Inner) {
     node::stop(engine);
 }
 
+/// Now and then, also while sharing is off: drops the texts of invitations that
+/// have expired.
+pub(crate) fn look_again(engine: &Inner) {
+    if let Err(error) = issued::expire(engine) {
+        tracing::warn!(%error, "invitations made here could not be looked at");
+    }
+}
+
 /// The settings were saved: sharing, limits, relays or discovery may have
 /// changed. Apply what can be applied without a restart.
 pub(crate) fn settings_changed(engine: &Arc<Inner>) -> Result<()> {
     let settings = engine.settings()?;
+    engine.sharing.social.outdated();
     if !settings.sharing_enabled {
         node::stop(engine);
     }
@@ -299,18 +359,24 @@ pub(crate) fn settings_changed(engine: &Arc<Inner>) -> Result<()> {
 pub(crate) fn item_changed(engine: &Inner, id: CollectionId) {
     engine.sharing.serving.outdated(id);
     engine.sharing.queue.changed(id);
+    engine.sharing.social.outdated();
 }
 
 /// What is stored changed, and with it what is complete enough to be offered.
 /// Whoever changed the versions of an item says so with [`item_changed`].
 pub(crate) fn storage_changed(engine: &Inner) {
     engine.sharing.serving.all_outdated();
+    // Those who were offered a version hear whether it can still be had.
+    engine.sharing.social.outdated();
 }
 
 /// An item left the library; its collection is already gone from the database.
 pub(crate) fn item_removed(engine: &Inner, id: CollectionId) {
     engine.sharing.serving.forget(id);
     engine.sharing.releases.forget(id);
+    if let Err(error) = offers::retain(engine, |collection, _| collection != id) {
+        tracing::warn!(%error, "the offers of a removed item could not be cleared");
+    }
     let forgotten = book(engine).change(|records| {
         let offering = records.offered.iter().filter(|(_, items)| items.contains(&id));
         let offering: Vec<DeviceId> = offering.map(|(device, _)| *device).collect();
@@ -472,8 +538,20 @@ pub(crate) fn create_invitation(engine: &Inner, group: Option<GroupId>, role: Ro
     friends::create_invitation(&shared(engine)?, group, role)
 }
 
-pub(crate) fn inspect_invitation(_: &Inner, text: &str) -> Result<InvitationInfo> {
-    friends::inspect_invitation(text)
+pub(crate) fn invitations(engine: &Inner) -> Result<Vec<IssuedInvitation>> {
+    issued::list(engine)
+}
+
+pub(crate) fn invitation(engine: &Inner, id: InvitationId) -> Result<Invitation> {
+    issued::text(engine, id)
+}
+
+pub(crate) fn withdraw_invitation(engine: &Inner, id: InvitationId) -> Result<()> {
+    issued::withdraw(engine, id)
+}
+
+pub(crate) fn inspect_invitation(engine: &Inner, text: &str) -> Result<InvitationInfo> {
+    friends::inspect_invitation(engine, text)
 }
 
 pub(crate) fn accept_invitation(engine: &Arc<Inner>, text: &str) -> Result<JobId> {
@@ -525,4 +603,30 @@ pub(crate) fn shared_items(engine: &Inner) -> Result<Vec<SharedItem>> {
 /// `items::scan::adopt_rules` with the release's rules and block size.
 pub(crate) fn link_shared_item(engine: &Arc<Inner>, collection: CollectionId, target: LinkTarget) -> Result<()> {
     link::link(engine, collection, target)
+}
+
+pub(crate) fn offer(engine: &Arc<Inner>, request: OfferRequest) -> Result<OfferId> {
+    offers::offer(engine, request)
+}
+
+pub(crate) fn withdraw_offer(engine: &Inner, id: OfferId) -> Result<()> {
+    offers::withdraw(engine, id)
+}
+
+pub(crate) fn offers(engine: &Arc<Inner>) -> Result<Vec<Offer>> {
+    offers::offers(engine)
+}
+
+pub(crate) fn incoming_offers(engine: &Inner) -> Result<Vec<IncomingOffer>> {
+    // Somebody who does not stay online asks around first.
+    download::online_if_possible(engine);
+    offers::incoming(engine)
+}
+
+pub(crate) fn answer_offer(engine: &Inner, id: OfferId, answer: OfferAnswer) -> Result<()> {
+    offers::answer(engine, id, answer)
+}
+
+pub(crate) fn friend_versions(engine: &Inner, id: CollectionId) -> Result<Vec<FriendVersion>> {
+    offers::friend_versions(engine, id)
 }

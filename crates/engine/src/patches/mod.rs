@@ -1,6 +1,7 @@
 //! Creating and inspecting patch files and version information files.
 
 mod create;
+pub(crate) mod estimate;
 mod file_list;
 mod statements;
 mod version_files;

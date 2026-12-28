@@ -204,7 +204,7 @@ fn sharing_status_works_without_sharing() {
     let computer = Computer::new(temp.path().join("data"));
     let status = computer.ok(&["share", "status"]);
     assert_eq!(status["device"]["connection"], "off");
-    for list in ["friends", "groups", "shared", "offered"] {
+    for list in ["friends", "groups", "shared", "offered", "offers", "incomingOffers"] {
         assert_eq!(status[list].as_array().map(Vec::len), Some(0), "{list}: {status:#}");
     }
     let words = computer.command().args(["share", "status"]).output().unwrap();

@@ -24,7 +24,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use parking_lot::Mutex;
 use udm_api::*;
-use udm_core::Result;
+use udm_core::{InvitationId, Result};
 use udm_manifest::SqliteScanCache;
 use udm_storage::{ChunkStore, Database};
 
@@ -353,6 +353,18 @@ impl Backend for Engine {
     fn create_invitation(&self, group: Option<GroupId>, role: Role) -> Result<Invitation> {
         sharing::create_invitation(&self.inner, group, role)
     }
+    fn invitations(&self) -> Result<Vec<IssuedInvitation>> {
+        sharing::invitations(&self.inner)
+    }
+
+    fn invitation(&self, id: InvitationId) -> Result<Invitation> {
+        sharing::invitation(&self.inner, id)
+    }
+
+    fn withdraw_invitation(&self, id: InvitationId) -> Result<()> {
+        sharing::withdraw_invitation(&self.inner, id)
+    }
+
     fn inspect_invitation(&self, text: &str) -> Result<InvitationInfo> {
         sharing::inspect_invitation(&self.inner, text)
     }
@@ -388,6 +400,28 @@ impl Backend for Engine {
     }
     fn link_shared_item(&self, collection: CollectionId, target: LinkTarget) -> Result<()> {
         sharing::link_shared_item(&self.inner, collection, target)
+    }
+
+    fn offer(&self, request: OfferRequest) -> Result<OfferId> {
+        sharing::offer(&self.inner, request)
+    }
+    fn withdraw_offer(&self, id: OfferId) -> Result<()> {
+        sharing::withdraw_offer(&self.inner, id)
+    }
+    fn offers(&self) -> Result<Vec<Offer>> {
+        sharing::offers(&self.inner)
+    }
+    fn incoming_offers(&self) -> Result<Vec<IncomingOffer>> {
+        sharing::incoming_offers(&self.inner)
+    }
+    fn answer_offer(&self, id: OfferId, answer: OfferAnswer) -> Result<()> {
+        sharing::answer_offer(&self.inner, id, answer)
+    }
+    fn friend_versions(&self, id: CollectionId) -> Result<Vec<FriendVersion>> {
+        sharing::friend_versions(&self.inner, id)
+    }
+    fn estimate_patch(&self, base: PatchBase, new: PatchTarget) -> Result<Option<PatchEstimate>> {
+        patches::estimate::estimate(&self.inner, base, new)
     }
 
     fn jobs(&self) -> Result<Vec<JobInfo>> {

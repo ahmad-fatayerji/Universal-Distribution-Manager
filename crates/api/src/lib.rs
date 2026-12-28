@@ -17,6 +17,7 @@ pub mod explain;
 pub mod format;
 mod jobs;
 mod library;
+mod offers;
 mod settings;
 mod sharing;
 mod storage;
@@ -27,6 +28,7 @@ pub use backend::Backend;
 pub use events::*;
 pub use jobs::*;
 pub use library::*;
+pub use offers::*;
 pub use settings::*;
 pub use sharing::*;
 pub use storage::*;
@@ -35,8 +37,8 @@ pub use versions::*;
 
 pub use udm_core::release::Channel;
 pub use udm_core::{
-    BuildId, CalendarDate, CollectionId, Confidence, DeviceId, Error, ErrorKind, GroupId, JobId, PackageId, Phase,
-    ProfileId, Progress, RelPath, Relationship, ReleaseId, Result, TransactionId,
+    BuildId, CalendarDate, CollectionId, Confidence, DeviceId, Error, ErrorKind, GroupId, InvitationId, JobId, OfferId,
+    PackageId, Phase, ProfileId, Progress, RelPath, Relationship, ReleaseId, Result, TransactionId,
 };
 
 /// Seconds since the Unix epoch.

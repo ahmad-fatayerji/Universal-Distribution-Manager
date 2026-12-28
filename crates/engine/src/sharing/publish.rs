@@ -1,7 +1,6 @@
 //! Sharing from here: what the share dialog shows, "Share my version", and taking
 //! it back.
 
-use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use udm_api::{
@@ -11,17 +10,19 @@ use udm_api::{
 use udm_core::release::ReleaseRecord;
 use udm_core::version::{MetadataSource, VersionDescription, describe};
 use udm_core::{
-    BuildId, CalendarDate, CollectionId, Confidence, ContentHash, Error, ErrorKind, Manifest, OpContext, Phase,
-    RelPath, Relationship, ReleaseId, Result, VersionClaim,
+    BuildId, CalendarDate, CollectionId, Confidence, Error, ErrorKind, GroupId, OpContext, Phase, RelPath,
+    Relationship, ReleaseId, Result, VersionClaim,
 };
 use udm_integrations::{DetectRequest, detect};
 use udm_sharing::Action;
 use udm_storage::{SharedWith, VersionEvent};
 
+use super::ledger::To;
 use super::worker::Task;
-use super::{book, devices, enable, facts, friends, groups, identity, node, refresh, releases};
+use super::{book, devices, enable, facts, friends, groups, identity, node, offers, refresh, releases};
 use crate::items::{self, ItemRecord};
 use crate::jobs::{self, JobContext, JobSpec, Step};
+use crate::patches::estimate;
 use crate::{Inner, now_unix, versions};
 
 const PAGE: u32 = 500;
@@ -68,18 +69,6 @@ fn candidates(engine: &Inner) -> Result<Vec<Audience>> {
 pub(crate) fn looks_private(path: &RelPath) -> bool {
     let name = path.file_name().to_lowercase();
     PRIVATE_NAMES.iter().any(|part| name.contains(part)) || PRIVATE_ENDINGS.iter().any(|end| name.ends_with(end))
-}
-
-/// Files that differ, and the bytes that are not in the old version.
-fn changes(old: &Manifest, new: &Manifest) -> (u64, u64) {
-    let before: HashMap<&RelPath, ContentHash> = old.files.iter().map(|file| (&file.path, file.hash)).collect();
-    let after: HashSet<&RelPath> = new.files.iter().map(|file| &file.path).collect();
-    let different = new.files.iter().filter(|file| before.get(&file.path) != Some(&file.hash)).count();
-    let removed = old.files.iter().filter(|file| !after.contains(&file.path)).count();
-    let mut known: HashSet<ContentHash> = old.files.iter().flat_map(|f| &f.chunks).map(|c| c.hash).collect();
-    let added = new.files.iter().flat_map(|file| &file.chunks).filter(|chunk| known.insert(chunk.hash));
-    let bytes = added.map(|chunk| u64::from(chunk.len)).sum();
-    ((different + removed) as u64, bytes)
 }
 
 /// The best date that can be offered: what is known, or what the folder itself
@@ -138,7 +127,10 @@ pub(super) fn preview(engine: &Inner, id: CollectionId) -> Result<SharePreview> 
     let base = items::base(engine, &item)?.ok_or_else(preparing)?;
     let last = book(engine).read(|records| records.last_shared.get(&id).copied())?;
     let compared = match last {
-        Some(last) => items::manifest(engine, &item, last)?.map(|old| changes(&old, &base)),
+        Some(last) => match items::manifest(engine, &item, last)? {
+            Some(old) => Some(estimate::compare(&old, &base)?),
+            None => None,
+        },
         None => None,
     };
     let suggested_predecessor: Option<VersionLabel> = match predecessor(engine, id, build)? {
@@ -157,8 +149,8 @@ pub(super) fn preview(engine: &Inner, id: CollectionId) -> Result<SharePreview> 
         suggested_date: suggested_date(engine, &item, build)?,
         suggested_predecessor,
         scope: items::scan::file_scope(engine, id)?,
-        changed_files: compared.map(|(files, _)| files),
-        changed_bytes: compared.map(|(_, bytes)| bytes),
+        changed_files: compared.as_ref().map(|found| found.changed_files + found.added_files + found.removed_files),
+        changed_bytes: compared.map(|found| found.new_bytes),
         sensitive: private.take(MAX_SENSITIVE).cloned().collect(),
         audiences: candidates(engine)?,
     })
@@ -178,14 +170,27 @@ fn check(engine: &Inner, request: &ShareRequest) -> Result<()> {
     if request.version.release_date.is_some_and(|date| latest_date().is_none_or(|latest| date > latest)) {
         return Err(refused("the release date is in the future"));
     }
-    if request.audience.is_empty() {
+    check_audience(engine, request.item, &request.audience, request.allow_uploads, false)
+}
+
+/// Whether this device may give the item to them, and the user has agreed.
+/// `waits` for somebody who has yet to use an invitation, so that there need not
+/// be anybody else.
+pub(super) fn check_audience(
+    engine: &Inner,
+    item: CollectionId,
+    audience: &[Audience],
+    allowed: bool,
+    waits: bool,
+) -> Result<()> {
+    if audience.is_empty() && !waits {
         return Err(refused("choose who may receive this"));
     }
-    if !request.allow_uploads {
+    if !allowed {
         return Err(refused("sharing needs your agreement that they may download from this computer"));
     }
     let current = facts(engine)?;
-    for audience in &request.audience {
+    for audience in audience {
         match audience {
             Audience::Friend { id, .. } => {
                 let friend = engine.db.device(*id)?.is_some_and(|device| device.friend && !device.blocked);
@@ -195,7 +200,7 @@ fn check(engine: &Inner, request: &ShareRequest) -> Result<()> {
             }
             Audience::Group { id, .. } => {
                 let group = friends::mine(engine, *id)?;
-                if !group.shares(request.item) && group.role(current.me) < Some(udm_sharing::Role::Publisher) {
+                if !group.shares(item) && group.role(current.me) < Some(udm_sharing::Role::Publisher) {
                     return Err(Error::new(
                         ErrorKind::Unauthorized,
                         "only publishers can add an item to this group; ask an admin for that role",
@@ -266,19 +271,24 @@ fn publish(engine: &Arc<Inner>, request: ShareRequest, job: &JobContext) -> Resu
     Ok(())
 }
 
+/// Puts an item into a group's list, without which its members would not take it
+/// from this device.
+pub(super) fn list(engine: &Inner, group: GroupId, id: CollectionId) -> Result<()> {
+    if friends::mine(engine, group)?.shares(id) {
+        return Ok(());
+    }
+    let name = engine.db.collection(id)?.map(|collection| collection.name).unwrap_or_default();
+    groups::append(engine, &*identity(engine)?, group, Action::ShareCollection { collection: id, name })
+}
+
 /// Records who may receive the item, and adds it to the groups among them.
 fn admit(engine: &Inner, request: &ShareRequest) -> Result<()> {
     let id = request.item;
-    let identity = identity(engine)?;
-    let name = engine.db.collection(id)?.map(|collection| collection.name).unwrap_or_default();
     for audience in &request.audience {
         match audience {
             Audience::Friend { id: friend, .. } => engine.db.share_with(id, SharedWith::Friend(*friend))?,
             Audience::Group { id: group, .. } => {
-                if !friends::mine(engine, *group)?.shares(id) {
-                    let action = Action::ShareCollection { collection: id, name: name.clone() };
-                    groups::append(engine, &identity, *group, action)?;
-                }
+                list(engine, *group, id)?;
                 engine.db.share_with(id, SharedWith::Group(*group))?;
                 friends::tell_members(engine, *group)?;
             }
@@ -370,6 +380,26 @@ fn release(
     if same { Ok(()) } else { releases::publish(engine, &*identity(engine)?, &record) }
 }
 
+/// Takes an item out of a group's list for everybody, if it was added from
+/// here. What this device gave out has ended before.
+pub(super) fn unlist(engine: &Inner, group: GroupId, id: CollectionId) -> Result<()> {
+    let current = facts(engine)?;
+    let listed = current.my_group(group).and_then(|state| state.collections().get(&id));
+    if listed.is_none_or(|listed| listed.shared_by != current.me) {
+        return Ok(());
+    }
+    // Somebody who is no publisher any more can only stop giving it out
+    // themselves, which has happened.
+    let action = Action::WithdrawCollection { collection: id };
+    match groups::append(engine, &*identity(engine)?, group, action) {
+        Ok(()) => refresh(engine),
+        Err(error) => {
+            tracing::warn!(%error, "the item stays listed in the group");
+            Ok(())
+        }
+    }
+}
+
 pub(super) fn stop(engine: &Inner, id: CollectionId, audience: Audience) -> Result<()> {
     let current = facts(engine)?;
     let told: Vec<_> = current.contacts().into_iter().filter(|d| current.may_download(*d, id)).collect();
@@ -379,20 +409,14 @@ pub(super) fn stop(engine: &Inner, id: CollectionId, audience: Audience) -> Resu
         Audience::Group { id: group, .. } => SharedWith::Group(group),
     };
     engine.db.stop_sharing_with(id, with)?;
+    let ended = match with {
+        SharedWith::Friend(friend) => To::Friend(friend),
+        SharedWith::Group(group) => To::Group(group),
+    };
+    offers::retain(engine, |collection, to| collection != id || to != ended)?;
     refresh(engine)?;
     if let SharedWith::Group(group) = with {
-        let state = current.groups.iter().find(|state| state.id() == group);
-        // Only who added it takes it out of the group for everybody.
-        let added = state.and_then(|state| state.collections().get(&id)).is_some_and(|s| s.shared_by == current.me);
-        if added && state.is_some_and(|state| state.role(current.me).is_some()) {
-            // Somebody who is no publisher any more can only stop giving it out
-            // themselves, which has happened.
-            let action = Action::WithdrawCollection { collection: id };
-            match groups::append(engine, &*identity(engine)?, group, action) {
-                Ok(()) => refresh(engine)?,
-                Err(error) => tracing::warn!(%error, "the item stays listed in the group"),
-            }
-        }
+        unlist(engine, group, id)?;
     }
     for device in told {
         engine.sharing.queue.push(Task::News(device));
@@ -405,7 +429,6 @@ pub(super) fn stop(engine: &Inner, id: CollectionId, audience: Audience) -> Resu
 #[cfg(test)]
 mod tests {
     use udm_core::DeviceId;
-    use udm_core::testkit::{TEST_CHUNKING, Tree};
     use udm_core::version::VersionFact;
 
     use super::*;
@@ -431,14 +454,11 @@ mod tests {
     }
 
     #[test]
-    fn private_looking_names_and_changes_are_found() {
+    fn private_looking_names_are_found() {
         let path = |text: &str| RelPath::parse(text).unwrap();
         for name in ["saves/slot1.sav", "Passwords.txt", "config/.env", "crash.DMP"] {
             assert!(looks_private(&path(name)), "{name}");
         }
         assert!(!looks_private(&path("secret_level/map.bin")) && !looks_private(&path("game.exe")));
-        let old = Tree::new().file("a", b"one").file("b", b"two").manifest(TEST_CHUNKING);
-        let new = Tree::new().file("a", b"one").file("c", b"three").manifest(TEST_CHUNKING);
-        assert_eq!(changes(&old, &new), (2, 5));
     }
 }

@@ -11,7 +11,7 @@ use udm_core::{BuildId, ChunkingParams, CollectionId, DeviceId, Error, ErrorKind
 use udm_storage::Collection;
 
 use super::worker::Task;
-use super::{book, facts, groups, refresh, releases};
+use super::{book, facts, groups, offers, refresh, releases};
 use crate::items::{self, ItemRecord, add::Registration, add::Rules};
 use crate::{Inner, jobs, versions};
 
@@ -70,7 +70,12 @@ fn alike(engine: &Inner, offered: BuildId, item: &ItemRecord) -> Result<f32> {
 /// A folder of the library that holds one of the offered versions, is much like
 /// one, or has the same name. One that already belongs to something shared is
 /// only suggested if its content is the same.
-fn suggestion(engine: &Inner, id: CollectionId, name: &str, library: &[ItemRecord]) -> Result<Option<PathBuf>> {
+pub(super) fn suggestion(
+    engine: &Inner,
+    id: CollectionId,
+    name: &str,
+    library: &[ItemRecord],
+) -> Result<Option<PathBuf>> {
     let offered: BTreeSet<BuildId> = versions::offers(engine, id)?.into_iter().map(|(build, _)| build).collect();
     let same = library.iter().find(|item| {
         let installation = &item.installation;
@@ -267,6 +272,9 @@ fn relink(
     }
     engine.sharing.serving.forget(old);
     engine.sharing.releases.forget(old);
+    if let Err(error) = offers::retain(engine, |collection, _| collection != old) {
+        tracing::warn!(%error, "the offers under the former id of an item could not be cleared");
+    }
     // From here on the item is linked, so nothing may fail any more.
     if let Err(error) = book(engine).change(|records| records.forget_collection(old)) {
         tracing::warn!(%error, "what was remembered under the former id of an item could not be cleared");

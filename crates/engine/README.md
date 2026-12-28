@@ -37,7 +37,7 @@ Implements `udm_api::Backend`. `lib.rs` only delegates, one module per use case
   look it up again.
 * Small files that are not in the database go through `files`: the folder notes
   (`data_dir/folders`), the updates of folders outside the library
-  (`data_dir/outside`), `sharing.dat`, `app-update.json` and `speeds.json`.
+  (`data_dir/outside`), `sharing.dat`, `offers.dat`, `invitations.dat`, `app-update.json` and `speeds.json`.
 
 * `Engine::open` starts, in this order: jobs, `update`, `keeping`, watching,
   `sharing`, `app_update` (their `on_open`). A failure there is logged; only a
@@ -192,6 +192,21 @@ it there without replacing anything.
   `friends::change_device`.
 * An item without a folder here exists while somebody offers it. Code that lists
   items and then reads each must expect `NotFound`.
+
+* Offers: `offers` makes, ends and shows them, `social` says and hears, `ledger`
+  is what `offers.dat` holds. `facts.by_offer` is derived from the open offers,
+  so whatever ends one calls `offers::retain` or `refresh`. What became of an
+  offer is read from the jobs and the folder (`social::Here`), never set by
+  the code that installs. After a change that others should hear of, call
+  `social::changed`; the tick of the worker compares what each connected device
+  would be told with what it was told.
+* Invitations made here: `issued`. What became of one is read from `sharing.dat`
+  or the group history, never noted a second time; `issued::settle` drops texts
+  and moves waiting offers to the friend, and runs with every `refresh`. An
+  invitation is noted as used before the friend is saved; if the app dies in
+  between, the same device can present it again. `remove_friend` therefore
+  forgets what the friend had used, and both run one after the other
+  (`State::befriending`).
 
 ## App updates and diagnostics
 

@@ -116,7 +116,7 @@ The window works like a browser or an editor: a home tab, one tab per open folde
 - **New patch / Apply a patch:** pages of their own, since they are the main work.
 - **A folder's tab:** its versions, add-ons and excluded files; creating a patch and sharing start here.
 - **Activity** (side panel, opened from the status bar): what is running and what has finished.
-- **People** (side panel): friends, groups, invitations and folders on offer. Empty and quiet until sharing is turned on.
+- **People** (side panel): friends, groups, invitations, folders on offer and offers of a version, both sent and received. Empty and quiet until sharing is turned on.
 - **Settings** (dialog): appearance, storage, sharing, application updates and advanced options.
 
 The visual identity follows the owner's application Veil: neutral greys, the Windows accent colour, few and large elements, much space. `docs/design/MASTER.md` is binding. Prefer leaving something out over explaining it: a screen answers one question, says only what is not normal, and keeps everything else one click away.
@@ -609,6 +609,17 @@ If the chosen build has the same tracked content as the local one, there is noth
 Support an offline package fallback and resumable transfer. Prefer on-demand serving of verified chunks from an existing registered release rather than generating a full temporary patch first. Compress suitable payloads before transmission. Avoid repeated downloads of already validated data.
 
 The source must remain consistent with the announced manifest. If Steam or another program changes a source file, stop serving affected stale ranges and advertise only verified available content. Do not promise availability of a published build if no peer retains it.
+
+#### Offering one version
+
+A person can offer one complete version of a folder to friends and groups, with a short note, after the same consent to uploads as for sharing. The offer gives access to that version and nothing more, is shown to the receivers when they can be reached, and stays until it is taken back, answered by everyone, or replaced by a newer offer of the same folder to the same people.
+
+- The sender sees per person: not reached yet, offered, getting it (with progress), has it, not now, or that their app is too old to answer; and whether the version can still be had from this computer.
+- The receiver sees who offers what, whether the folder is here, the version and its claims, and what would be downloaded. Receiving it is the ordinary way of 10.3; declining is Not now.
+- Only the sender learns the answer and the progress, also in a group.
+- A device says which version it has installed only of folders the two share, only to those people, never while sharing is off, and not at all if the user turns this off.
+- No paths, names of other folders or reasons are ever sent. What a receiver reports is shown and nothing else is based on it.
+- Before a patch is made, its likely size and the number of files changed are estimated from the two file lists, and called an estimate.
 
 ### 10.4 Multi-peer distribution (P2)
 

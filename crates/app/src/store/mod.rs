@@ -408,6 +408,7 @@ impl AppStore {
                 self.refresh(Part::Shared, cx);
                 cx.emit(StoreEvent::Sharing);
             }
+            Event::OffersChanged | Event::OfferReceived { .. } => cx.emit(StoreEvent::Sharing),
             Event::VersionOffered { collection, name, version, from } => {
                 self.friends_news = true;
                 cx.emit(StoreEvent::VersionOffered { collection, name, version, from })

@@ -12,7 +12,7 @@ use udm_network::{LandingStore, RemoteBlobs};
 use udm_storage::VersionEvent;
 
 use super::node::{self, Running};
-use super::{exchange, facts};
+use super::{exchange, facts, social};
 use crate::jobs::JobContext;
 use crate::{Inner, items, now_unix, versions};
 
@@ -55,7 +55,8 @@ pub(super) fn online(engine: &Inner) -> Result<Option<Arc<Running>>> {
     if !engine.config.background && !engine.sharing.caught_up.swap(true, Ordering::AcqRel) {
         let contacts: Vec<DeviceId> = facts(&engine)?.contacts().into_iter().collect();
         for_each(&contacts, |device| {
-            if let Err(error) = exchange::refresh(&engine, &running, device) {
+            let asked = exchange::refresh(&engine, &running, device);
+            if let Err(error) = asked.and_then(|()| social::send(&engine, &running, device)) {
                 tracing::debug!(%error, "a device could not be reached");
             }
         });

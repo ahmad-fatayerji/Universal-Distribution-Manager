@@ -135,9 +135,20 @@ pub trait Backend: Send + Sync + 'static {
     fn create_group(&self, name: &str) -> Result<GroupId>;
     /// `None` invites someone as a friend; otherwise into a group.
     fn create_invitation(&self, group: Option<GroupId>, role: Role) -> Result<Invitation>;
-    /// Reads an invitation without contacting anyone.
+    /// Invitations made here that have not expired or been withdrawn, the
+    /// newest first, used ones too.
+    fn invitations(&self) -> Result<Vec<IssuedInvitation>>;
+    /// An open invitation once more, with the same text.
+    fn invitation(&self, id: InvitationId) -> Result<Invitation>;
+    /// Makes an open invitation worthless and ends the offers that wait for it.
+    fn withdraw_invitation(&self, id: InvitationId) -> Result<()>;
+    /// Reads an invitation without contacting or changing anything. `text` may
+    /// be a whole chat message that holds one, up to [`MAX_INVITATION_MESSAGE`];
+    /// [`ErrorKind::LimitExceeded`] beyond that.
     fn inspect_invitation(&self, text: &str) -> Result<InvitationInfo>;
-    /// Completes with [`JobOutcome::Done`] once the other side confirmed.
+    /// Completes with [`JobOutcome::Done`] once the other side confirmed. Fails
+    /// at once, changing nothing, unless the invitation is
+    /// [`InvitationStanding::Acceptable`] and has not expired.
     fn accept_invitation(&self, text: &str) -> Result<JobId>;
     /// Only for members with a lower role than one's own, up to the one below it.
     /// The owner can make somebody else the owner and is an administrator then.
@@ -157,6 +168,31 @@ pub trait Backend: Send + Sync + 'static {
     fn shared_items(&self) -> Result<Vec<SharedItem>>;
     /// Remembers which local folder a shared item corresponds to.
     fn link_shared_item(&self, collection: CollectionId, target: LinkTarget) -> Result<()>;
+
+    // --- Offers ------------------------------------------------------------
+
+    /// Offers one version to friends and groups. Whoever it is for may download
+    /// that version and is told when reachable. It replaces an earlier offer of
+    /// the same folder to the same people and stays until it is taken back or
+    /// everyone has answered. A folder offered to a group is added to what the
+    /// group shares.
+    fn offer(&self, request: OfferRequest) -> Result<OfferId>;
+    /// Takes an offer back, and with it the access that only it gave, also in
+    /// the middle of a download. Also removes an answered one from the list.
+    fn withdraw_offer(&self, id: OfferId) -> Result<()>;
+    /// What was offered from here, newest first.
+    fn offers(&self) -> Result<Vec<Offer>>;
+    /// What others offer to this PC, newest first.
+    fn incoming_offers(&self) -> Result<Vec<IncomingOffer>>;
+    fn answer_offer(&self, id: OfferId, answer: OfferAnswer) -> Result<()>;
+    /// What friends and group members have installed of a folder that this PC
+    /// and theirs share, as far as their devices said. Somebody who was only
+    /// offered a version appears after getting it.
+    fn friend_versions(&self, id: CollectionId) -> Result<Vec<FriendVersion>>;
+    /// The size of a patch before it is made. `None` if a file list is not at
+    /// hand, as for a folder that was never scanned. Quick enough to follow a
+    /// choice in a list.
+    fn estimate_patch(&self, base: PatchBase, new: PatchTarget) -> Result<Option<PatchEstimate>>;
 
     // --- Jobs ("Transfers") ------------------------------------------------
 

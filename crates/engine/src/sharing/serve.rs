@@ -47,6 +47,33 @@ pub(super) struct Offering {
     pub card: Option<Card>,
     /// Changes when anything a peer is told changes.
     digest: ContentHash,
+    /// The blocks of single versions, worked out for devices that may have only
+    /// one.
+    single: Mutex<HashMap<BuildId, Arc<HashSet<ContentHash>>>>,
+}
+
+impl Offering {
+    /// Whether others can get this version from here.
+    pub(super) fn has(&self, build: BuildId) -> bool {
+        self.builds.iter().any(|offered| offered.build == build)
+    }
+
+    /// Empty if the version is not among those offered.
+    fn blocks_of(&self, engine: &Inner, id: CollectionId, build: BuildId) -> Result<Arc<HashSet<ContentHash>>> {
+        if !self.has(build) {
+            return Ok(Arc::default());
+        }
+        if let Some(found) = self.single.lock().get(&build) {
+            return Ok(found.clone());
+        }
+        let Some(item) = items::lookup(engine, id)? else { return Ok(Arc::default()) };
+        let Some(manifest) = items::manifest(engine, &item, build)? else { return Ok(Arc::default()) };
+        let blocks: HashSet<ContentHash> =
+            manifest.files.iter().flat_map(|file| &file.chunks).map(|chunk| chunk.hash).collect();
+        let blocks = Arc::new(blocks);
+        self.single.lock().insert(build, blocks.clone());
+        Ok(blocks)
+    }
 }
 
 #[derive(Default)]
@@ -54,7 +81,8 @@ pub(super) struct Serving {
     offerings: Mutex<HashMap<CollectionId, Slot>>,
     prepared: Condvar,
     gates: Mutex<HashMap<CollectionId, Arc<Gate>>>,
-    uploads: Mutex<HashMap<CollectionId, Arc<Upload>>>,
+    /// One for each item and device it is sent to.
+    uploads: Mutex<HashMap<(CollectionId, DeviceId), Arc<Upload>>>,
 }
 
 #[derive(Default)]
@@ -101,14 +129,8 @@ impl Serving {
         self.offerings.lock().remove(&id);
     }
 
-    /// A device that may download the item asked for something of it.
-    pub(super) fn asked(&self, id: CollectionId, device: DeviceId) {
-        let upload = self.upload(id);
-        upload.state.lock().devices.insert(device, Instant::now());
-    }
-
-    fn upload(&self, id: CollectionId) -> Arc<Upload> {
-        self.uploads.lock().entry(id).or_default().clone()
+    fn upload(&self, id: CollectionId, device: DeviceId) -> Arc<Upload> {
+        self.uploads.lock().entry((id, device)).or_default().clone()
     }
 
     fn gate(&self, id: CollectionId) -> Arc<Gate> {
@@ -170,8 +192,14 @@ fn prepare(engine: &Arc<Inner>, id: CollectionId, last: Option<Arc<Offering>>) -
         }
     }
     let releases = releases::known(engine, id)?;
-    let mut made =
-        Offering { builds: Vec::new(), blocks: HashSet::new(), folder: None, card: None, digest: ContentHash([0; 32]) };
+    let mut made = Offering {
+        builds: Vec::new(),
+        blocks: HashSet::new(),
+        folder: None,
+        card: None,
+        digest: ContentHash([0; 32]),
+        single: Mutex::default(),
+    };
     let mut offered = Vec::new();
     if let Some(item) = &item {
         let current = facts(engine)?;
@@ -213,8 +241,12 @@ pub(super) fn is_news(engine: &Arc<Inner>, id: CollectionId) -> Result<bool> {
 
 pub(super) fn offers(engine: &Arc<Inner>, device: DeviceId) -> Result<Vec<CollectionOffer>> {
     let mut offers = Vec::new();
-    for collection in facts(engine)?.shared_with(device) {
-        let builds = offering(engine, collection)?.builds.clone();
+    let current = facts(engine)?;
+    for collection in current.shared_with(device) {
+        let mut builds = offering(engine, collection)?.builds.clone();
+        if let Some(only) = current.only(device, collection) {
+            builds.retain(|offered| offered.build == only);
+        }
         if !builds.is_empty() {
             offers.push(CollectionOffer { collection, builds });
         }
@@ -225,30 +257,43 @@ pub(super) fn offers(engine: &Arc<Inner>, device: DeviceId) -> Result<Vec<Collec
     Ok(offers)
 }
 
-pub(super) fn manifest(engine: &Arc<Inner>, id: CollectionId, build: BuildId) -> Result<Option<Vec<u8>>> {
-    if !offering(engine, id)?.builds.iter().any(|offered| offered.build == build) {
+pub(super) fn manifest(
+    engine: &Arc<Inner>,
+    device: DeviceId,
+    id: CollectionId,
+    build: BuildId,
+) -> Result<Option<Vec<u8>>> {
+    let withheld = facts(engine)?.only(device, id).is_some_and(|only| only != build);
+    if withheld || !offering(engine, id)?.has(build) {
         return Ok(None);
     }
     let Some(item) = items::lookup(engine, id)? else { return Ok(None) };
     items::manifest(engine, &item, build)?.map(|manifest| codec::encode_manifest(&manifest)).transpose()
 }
 
-pub(super) fn blobs(engine: &Arc<Inner>, id: CollectionId) -> Result<Option<Arc<dyn BlobSource>>> {
+pub(super) fn blobs(engine: &Arc<Inner>, device: DeviceId, id: CollectionId) -> Result<Option<Arc<dyn BlobSource>>> {
     let offering = offering(engine, id)?;
     if offering.builds.is_empty() {
         return Ok(None);
     }
+    let only = match facts(engine)?.only(device, id) {
+        Some(build) => Some((build, offering.blocks_of(engine, id, build)?)),
+        None => None,
+    };
     let gate = engine.sharing.serving.gate(id);
-    let upload = engine.sharing.serving.upload(id);
+    let upload = engine.sharing.serving.upload(id, device);
     let store = OnceLock::new();
-    Ok(Some(Arc::new(Served { engine: engine.clone(), id, offering, gate, upload, store })))
+    Ok(Some(Arc::new(Served { engine: engine.clone(), id, device, offering, only, gate, upload, store })))
 }
 
 /// The content of one item, for one request.
 struct Served {
     engine: Arc<Inner>,
     id: CollectionId,
+    device: DeviceId,
     offering: Arc<Offering>,
+    /// The one version this device may have and its blocks, where not all.
+    only: Option<(BuildId, Arc<HashSet<ContentHash>>)>,
     gate: Arc<Gate>,
     upload: Arc<Upload>,
     /// Looked up once a request needs it: finding it reads the settings.
@@ -270,12 +315,19 @@ impl Served {
 
 impl BlobSource for Served {
     fn contains(&self, blob: &BlobRef) -> bool {
-        self.offering.blocks.contains(&blob.hash)
+        self.only.as_ref().map_or(&self.offering.blocks, |(_, blocks)| blocks).contains(&blob.hash)
     }
 
     fn read(&self, blob: &BlobRef) -> Result<Vec<u8>> {
         let absent = || Error::new(ErrorKind::MissingData, "this data is not offered");
-        if !self.contains(blob) {
+        // Asked again for every block: what was taken back a moment ago is not
+        // sent on, also where the request for it was let through before.
+        let still = facts(&self.engine).is_ok_and(|facts| {
+            let only = facts.only(self.device, self.id);
+            facts.may_download(self.device, self.id)
+                && only.is_none_or(|now| self.only.as_ref().is_some_and(|(build, _)| *build == now))
+        });
+        if !still || !self.contains(blob) {
             return Err(absent());
         }
         let from_folder = self.offering.folder.as_ref().and_then(|folder| self.gate.read(folder, blob));
@@ -283,7 +335,7 @@ impl BlobSource for Served {
             Some(bytes) => bytes,
             None => self.read_store(blob)?,
         };
-        self.upload.sent(&self.engine, self.id, &self.gate, bytes.len() as u64);
+        self.upload.sent(&self.engine, self.id, self.device, &self.gate, bytes.len() as u64);
         Ok(bytes)
     }
 }
@@ -386,7 +438,7 @@ fn close(gate: Arc<Gate>) -> ServingPaused {
     ServingPaused(gate)
 }
 
-/// The activity of one item towards others.
+/// The activity of one item towards one device.
 #[derive(Default)]
 struct Upload {
     bytes: AtomicU64,
@@ -398,7 +450,12 @@ struct UploadState {
     /// A job is showing this.
     shown: bool,
     last: Option<Instant>,
-    devices: HashMap<DeviceId, Instant>,
+}
+
+impl Upload {
+    fn is_quiet(&self) -> bool {
+        self.state.lock().last.is_none_or(|last| last.elapsed() >= QUIET)
+    }
 }
 
 /// The job that shows an upload. However it ends, or if it never starts, the
@@ -406,21 +463,20 @@ struct UploadState {
 struct Shown {
     upload: Arc<Upload>,
     gate: Arc<Gate>,
+    id: CollectionId,
+    device: DeviceId,
 }
 
 impl Drop for Shown {
     fn drop(&mut self) {
-        let mut state = self.upload.state.lock();
-        state.shown = false;
-        state.devices.retain(|_, last| last.elapsed() < QUIET);
-        drop(state);
+        self.upload.state.lock().shown = false;
         // Files are not kept open for nobody.
         self.gate.let_go();
     }
 }
 
 impl Upload {
-    fn sent(self: &Arc<Self>, engine: &Arc<Inner>, id: CollectionId, gate: &Arc<Gate>, bytes: u64) {
+    fn sent(self: &Arc<Self>, engine: &Arc<Inner>, id: CollectionId, device: DeviceId, gate: &Arc<Gate>, bytes: u64) {
         let shown = {
             let mut state = self.state.lock();
             state.last = Some(Instant::now());
@@ -433,27 +489,37 @@ impl Upload {
         if shown {
             return;
         }
-        let shown = Shown { upload: self.clone(), gate: gate.clone() };
+        let shown = Shown { upload: self.clone(), gate: gate.clone(), id, device };
         let name = engine.db.collection(id).ok().flatten().map_or_else(String::new, |c| c.name);
-        let spec = JobSpec::new(JobKind::Upload, name).about(id).transient();
-        jobs::start(engine, spec, move |_, job| shown.run(job));
+        let to = versions::peer(engine, &mut HashMap::new(), device);
+        let mut spec = JobSpec::new(JobKind::Upload, name).about(id).transient();
+        if let Ok(person) = to {
+            spec = spec.to(person);
+        }
+        jobs::start(engine, spec, move |engine, job| shown.run(engine, job));
     }
 }
 
 impl Shown {
     /// Runs as long as blocks are being asked for.
-    fn run(self, job: &JobContext) -> Result<JobOutcome> {
+    fn run(self, engine: &Arc<Inner>, job: &JobContext) -> Result<JobOutcome> {
         job.set_cancellable(false);
         let upload = self.upload.clone();
-        job.count_peers(Arc::new(move || {
-            let state = upload.state.lock();
-            state.devices.values().filter(|last| last.elapsed() < QUIET).count() as u32
-        }));
+        job.count_peers(Arc::new(move || u32::from(!upload.is_quiet())));
+        // Known where the device says so in answer to an offer. What it had when
+        // this began, as after a pause, was sent before.
+        let reported = || super::offers::reported(engine, self.id, self.device);
+        let before = reported()?;
         loop {
             job.ctx.check()?;
-            let done_bytes = self.upload.bytes.load(Ordering::Relaxed);
-            job.ctx.report(Progress { done_bytes, ..Progress::new(Phase::Downloading) });
-            if self.upload.state.lock().last.is_none_or(|last| last.elapsed() >= QUIET) {
+            let sent = self.upload.bytes.load(Ordering::Relaxed);
+            let total_bytes = reported()?.map(|(total, _)| match before {
+                Some((same, done)) if same == total => total - done,
+                _ => total,
+            });
+            let done_bytes = total_bytes.map_or(sent, |total| sent.min(total));
+            job.ctx.report(Progress { done_bytes, total_bytes, ..Progress::new(Phase::Downloading) });
+            if self.upload.is_quiet() {
                 return Ok(JobOutcome::Done);
             }
             std::thread::sleep(UPLOAD_TICK);

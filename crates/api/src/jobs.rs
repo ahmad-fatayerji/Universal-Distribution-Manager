@@ -38,6 +38,8 @@ pub struct JobInfo {
     /// What it is about, e.g. the item's name. Not a sentence.
     pub subject: String,
     pub collection: Option<CollectionId>,
+    /// Whom an upload sends to.
+    pub person: Option<PeerRef>,
     pub state: JobState,
     pub started: UnixTime,
     pub finished: Option<UnixTime>,

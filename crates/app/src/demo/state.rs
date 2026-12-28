@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use udm_api::*;
 
+use super::invitations::SampleInvite;
 use super::jobs::{Again, Effect, Job};
 use super::seed::{self, DAY, GB, Item, MB, NOW, id};
 use crate::cli::DemoState;
@@ -14,6 +15,15 @@ pub struct State {
     pub(super) shared: Vec<SharedItem>,
     pub(super) friends: Vec<Friend>,
     pub(super) groups: Vec<GroupInfo>,
+    /// Invitations made from here, the newest first, and every text of them,
+    /// which stays this PC's own after it was used.
+    pub(super) invites: Vec<SampleInvite>,
+    pub(super) own_texts: Vec<String>,
+    /// Offers made from here and to here.
+    pub(super) sent: Vec<Offer>,
+    pub(super) incoming: Vec<IncomingOffer>,
+    /// Seconds of progress that nobody has been told of yet.
+    pub(super) offers_told: f32,
     pub(super) me: MyDevice,
     pub(super) interrupted: Vec<InterruptedUpdate>,
     pub(super) jobs: Vec<Job>,
@@ -55,6 +65,11 @@ impl State {
             shared: if empty { Vec::new() } else { seed::shared_items(&groups) },
             friends: if empty { Vec::new() } else { seed::friends() },
             groups: if empty { Vec::new() } else { groups },
+            invites: Vec::new(),
+            own_texts: Vec::new(),
+            sent: Vec::new(),
+            incoming: Vec::new(),
+            offers_told: 0.0,
             me: MyDevice { id: seed::device(9), display_name: "Jordan".into(), connection },
             interrupted: Vec::new(),
             jobs: Vec::new(),
@@ -72,6 +87,10 @@ impl State {
             share_breaks: true,
             mode,
         };
+        if !empty {
+            state.seed_offers();
+            state.seed_invitations();
+        }
         match mode {
             DemoState::Private => state.settings.sharing_enabled = false,
             DemoState::Alone => {
@@ -167,12 +186,13 @@ impl State {
         let upload = self.start(
             JobKind::Upload,
             meridian,
-            "Project Meridian to Alex".into(),
+            "Project Meridian".into(),
             240.0,
             3 * GB,
             Effect::Nothing,
             &mut silent,
         );
+        self.jobs[0].info.person = Some(seed::peer(1));
         self.advance(95.0, &mut silent);
         if let Some(job) = self.jobs.iter_mut().find(|j| j.info.id == upload) {
             job.info.state = JobState::Paused(job.progress());
@@ -314,48 +334,11 @@ impl State {
         friends
     }
 
-    pub(super) fn accept(&mut self, invitation: InvitationInfo) -> Result<()> {
-        if invitation.is_expired {
-            return Err(Error::new(ErrorKind::Unauthorized, "this invitation has expired"));
-        }
-        self.set_sharing(true);
-        let member = |device, name: &str, role, is_me| GroupMember {
-            device,
-            name: name.into(),
-            role,
-            presence: Presence::Direct,
-            is_me,
-        };
-        if let Some(name) = invitation.group {
-            if !self.groups.iter().any(|group| group.name == name) {
-                self.groups.push(GroupInfo {
-                    id: id(203),
-                    name,
-                    my_role: invitation.role,
-                    members: vec![
-                        member(invitation.from_device, &invitation.from, Role::Owner, false),
-                        member(self.me.id, "You", invitation.role, true),
-                    ],
-                    shared_items: Vec::new(),
-                });
-            }
-        } else if !self.friends.iter().any(|friend| friend.id == invitation.from_device) {
-            self.friends.push(Friend {
-                id: invitation.from_device,
-                name: invitation.from,
-                presence: Presence::Direct,
-                blocked: false,
-                shared_items: 0,
-                last_seen: None,
-            });
-        }
-        Ok(())
-    }
-
     /// Lets Robin share something new, once the app has been open for a while.
     pub(super) fn offer_something(&mut self, events: &mut Vec<Event>) {
         let Some(item) = self.items.iter_mut().find(|item| item.info.name == "Brand Design Kit") else { return };
         let offer = seed::spring_refresh();
+        let (id, offered) = (item.info.id, offer.clone());
         events.push(Event::VersionOffered {
             collection: item.info.id,
             name: item.info.name.clone(),
@@ -364,6 +347,7 @@ impl State {
         });
         events.push(Event::ItemChanged(item.info.id));
         item.versions.insert(0, offer);
+        self.receive_offer(id, offered, events);
     }
 
     pub(super) fn profile_mut(&mut self, id: ProfileId) -> Result<(&mut Item, usize)> {
@@ -402,22 +386,6 @@ pub(super) fn name_of(text: &str) -> Result<String> {
         "" => Err(Error::new(ErrorKind::Malformed, "a name cannot be empty")),
         name => Ok(name.into()),
     }
-}
-
-/// `udm1-friend…`, `udm1-group…` and `udm1-expired…` all work.
-pub(super) fn read_invitation(text: &str) -> Result<InvitationInfo> {
-    let Some(rest) = text.trim().strip_prefix("udm1-") else {
-        return Err(Error::new(ErrorKind::Malformed, "an invitation starts with udm1"));
-    };
-    let is_expired = rest.starts_with("expired");
-    Ok(InvitationInfo {
-        from: "Morgan".into(),
-        from_device: seed::device(7),
-        group: rest.starts_with("group").then(|| "Weekend Builders".into()),
-        role: Role::Member,
-        expires: if is_expired { NOW - DAY } else { NOW + DAY },
-        is_expired,
-    })
 }
 
 pub(super) fn title_of(path: &Path) -> String {
