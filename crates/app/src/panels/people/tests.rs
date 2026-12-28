@@ -441,7 +441,7 @@ async fn a_guessed_release_date_is_shared_only_when_confirmed(cx: &mut TestAppCo
             app.click(cx, "Use this date");
             // Rarely needed, so it waits in the details.
             app.click(cx, "Details");
-            app.click(cx, "Channel: Nightly");
+            app.click(cx, "Early version");
         }
         app.click(cx, "Share version");
         app.finish_jobs(cx);
@@ -452,7 +452,7 @@ async fn a_guessed_release_date_is_shared_only_when_confirmed(cx: &mut TestAppCo
     assert_eq!(known(&app), None, "the guess stays a guess");
     assert_eq!(channel(&app), Some(Channel::Stable));
     share(cx, true);
-    assert_eq!(channel(&app), Some(Channel::Nightly));
+    assert_eq!(channel(&app), Some(Channel::Development));
     assert_eq!(known(&app), Some(guess.value));
 }
 

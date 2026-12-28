@@ -74,7 +74,7 @@ pub use tile::Tile;
 pub use time::{date_words, day_label, local_day, local_offset_seconds, time_at};
 pub use toast::{toast_done, toast_failed, toast_failure, toast_info, toast_news, toast_open, toast_warning};
 pub use toggle::Toggle;
-pub use version::{CHANNELS, VersionTitle, channel_name};
+pub use version::{VersionTitle, channel_name};
 
 use gpui_kit::App;
 

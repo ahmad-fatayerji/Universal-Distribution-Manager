@@ -9,7 +9,7 @@ use gpui_kit::component::date_picker::DatePicker;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use udm_api::{Audience, FileScope, SharePreview, format};
+use udm_api::{Audience, Channel, FileScope, SharePreview, format};
 
 use super::ShareDialog;
 use super::form::Form;
@@ -18,8 +18,7 @@ use crate::panels::people::sharing_is_off;
 use crate::panels::people::{audience_name, words};
 use crate::theme::{TextRole as _, dp, tokens};
 use crate::ui::{
-    ButtonExt as _, CHANNELS, Disclosure, FormField, Notice, Segmented, date_words, dialog_part, hint, link, text_area,
-    text_input,
+    ButtonExt as _, Disclosure, FormField, Notice, date_words, dialog_part, hint, link, text_area, text_input,
 };
 
 /// More friends and groups than this scroll in a list of their own.
@@ -186,16 +185,19 @@ impl ShareDialog {
         )
     }
 
-    fn channel(&self, form: &Form, cx: &mut Context<Self>) -> Segmented {
-        let dialog = cx.entity();
-        let at = CHANNELS.iter().position(|(channel, _)| *channel == form.channel).unwrap_or(0);
-        Segmented::new("channel", CHANNELS.map(|(_, name)| name), at, move |at, _, cx| {
-            dialog.update(cx, |dialog, cx| dialog.edit(cx, |form| form.channel = CHANNELS[at].0));
-        })
-        .name("Channel")
+    /// Two answers where there are three channels: ready, or not yet.
+    fn early(form: &Form, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        Checkbox::new("early-version")
+            .label("Early version")
+            .checked(form.channel != Channel::Stable)
+            .on_change(cx.listener(|dialog, early: &bool, _, cx| {
+                let channel = if *early { Channel::Development } else { Channel::Stable };
+                dialog.edit(cx, |form| form.channel = channel);
+            }))
+            .child(hint("Not finished yet", cx))
     }
 
-    /// What is rarely said or asked: the number, channel, notes, which version it follows,
+    /// What is rarely said or asked: the number, whether it is finished, notes, which version it follows,
     /// what exactly is in it and how access ends.
     fn details(&self, form: &Form, cx: &mut Context<Self>) -> Div {
         let open = form.details;
@@ -209,7 +211,7 @@ impl ShareDialog {
             .then(|| hint("Everybody keeps their access. To end it, choose Stop sharing in People.", cx));
         let uploads = form.preview.uploads_allowed.then(|| hint(UPLOADS, cx));
         body.child(FormField::new("Version number").child(text_input(&form.number, "Version number")))
-            .child(FormField::new("Channel").child(div().flex().child(self.channel(form, cx))))
+            .child(Self::early(form, cx))
             .child(FormField::new("Notes").child(text_area(&form.notes, "Notes")))
             .children(self.follows(form, cx))
             .child(

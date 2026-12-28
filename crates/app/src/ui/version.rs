@@ -6,7 +6,7 @@ use super::date_words;
 use crate::theme::{TextRole as _, tokens};
 
 /// How finished a version is meant to be, in the words used everywhere.
-pub const CHANNELS: [(Channel, &str); 3] =
+const CHANNELS: [(Channel, &str); 3] =
     [(Channel::Stable, "Stable"), (Channel::Development, "Development"), (Channel::Nightly, "Nightly")];
 
 pub fn channel_name(channel: Channel) -> &'static str {
