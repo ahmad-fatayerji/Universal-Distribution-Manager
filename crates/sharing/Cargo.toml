@@ -10,16 +10,21 @@ publish.workspace = true
 udm-core.workspace = true
 ed25519-dalek.workspace = true
 keyring.workspace = true
+# The library behind `keyring`, for storing the key on this computer only.
+keyring-core = "1.1.1"
 parking_lot.workspace = true
 rand.workspace = true
 serde.workspace = true
-serde_json.workspace = true
-tracing.workspace = true
+# Passphrase-protected identity backups. All four are RustCrypto crates that the
+# lockfile already contains through other dependencies.
+aes-gcm = "0.11.1"
+pbkdf2 = "0.13.0"
+sha2 = "0.11.3"
+zeroize = "1.9.2"
 
 [dev-dependencies]
 udm-core = { workspace = true, features = ["testkit"] }
 proptest.workspace = true
-tempfile.workspace = true
 
 [lints]
 workspace = true
