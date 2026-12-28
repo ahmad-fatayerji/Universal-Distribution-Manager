@@ -7,16 +7,19 @@
 //! therefore starts after the first few answers, and what is fetched together
 //! is also close together on the holder's disk.
 //!
-//! With several peers, ties are broken differently on every device. Devices
-//! that download the same version at the same time then fetch different parts
-//! first and can pass them on to each other.
+//! Devices that download the same version at the same time share the work
+//! without talking about it: from the device ids, each works out the same turns
+//! for every group of blobs and begins with the groups where it comes first. It
+//! then passes them on to the others. A peer is asked for what nobody else has
+//! before anything else, so that whoever has everything, often on a slow line,
+//! sends most of it only once.
 
 use std::collections::hash_map::RandomState;
 use std::hash::BuildHasher;
 use std::time::Duration;
 
 use tokio::time::Instant;
-use udm_core::BlobRef;
+use udm_core::{BlobRef, DeviceId, Hasher};
 
 /// Peers of one download, limited by the width of the holder set.
 pub(crate) const MAX_PEERS: usize = 64;
@@ -25,6 +28,10 @@ const STRETCH: usize = 32 * 1024;
 /// Blobs that stay together when ties are broken: a few MiB, so that a hard
 /// disk still reads far more than it seeks.
 const GROUP: usize = 64;
+/// A small download has smaller groups, but this many, or devices would too
+/// often begin with the same one.
+const GROUPS: usize = 64;
+const MIN_GROUP: usize = 8;
 /// A batch is late when it runs this long; others may then fetch it as well.
 /// Batches are sized to take half a second.
 const LATE: Duration = Duration::from_secs(2);
@@ -64,6 +71,9 @@ struct Batch {
 struct PeerState {
     /// Position in `order` before which there is nothing left for the peer.
     cursor: usize,
+    /// The same for blobs that only this peer has. Those that become so after
+    /// it has passed them are found with `cursor`.
+    sole_cursor: usize,
     /// Blobs before this index have been asked about in the current round.
     asked: usize,
     /// Blobs covered by answers of the first round.
@@ -86,20 +96,23 @@ pub(crate) struct Schedule {
     begun: usize,
     /// A peer found nothing to do in the open part.
     hungry: bool,
+    me: DeviceId,
+    devices: Vec<DeviceId>,
     peers: Vec<PeerState>,
     batches: Vec<Batch>,
     next_id: u64,
     stored: usize,
     stored_bytes: u64,
     stretch: usize,
+    group: usize,
     /// Breaks ties.
     random: RandomState,
 }
 
 impl Schedule {
     /// `blobs` must be distinct and fewer than `u32::MAX`.
-    pub(crate) fn new(blobs: Vec<BlobRef>, peers: usize) -> Self {
-        assert!(peers <= MAX_PEERS, "peers are limited when a download is created");
+    pub(crate) fn new(blobs: Vec<BlobRef>, me: DeviceId, devices: Vec<DeviceId>) -> Self {
+        assert!(devices.len() <= MAX_PEERS, "peers are limited when a download is created");
         let count = blobs.len();
         Self {
             blobs,
@@ -110,12 +123,15 @@ impl Schedule {
             open: 0,
             begun: 0,
             hungry: false,
-            peers: vec![PeerState::default(); peers],
+            peers: vec![PeerState::default(); devices.len()],
+            me,
+            devices,
             batches: Vec::new(),
             next_id: 0,
             stored: 0,
             stored_bytes: 0,
             stretch: STRETCH,
+            group: (count / GROUPS).clamp(MIN_GROUP, GROUP),
             random: RandomState::new(),
         }
     }
@@ -176,6 +192,7 @@ impl Schedule {
         }
         let state = &mut self.peers[peer];
         state.cursor = state.cursor.min(first);
+        state.sole_cursor = state.sole_cursor.min(first);
         state.answered += covered;
         state.away = false;
     }
@@ -208,8 +225,20 @@ impl Schedule {
         (self.open + self.stretch).min(self.blobs.len())
     }
 
+    /// How many of the others that also lack a group come before this device in
+    /// fetching it. Everybody who needs the same blobs gets the same turns.
+    fn turn(&self, group: usize) -> usize {
+        let draw = |device: &DeviceId| {
+            let mut hasher = Hasher::with_domain("udm 2026-12 download turns v1");
+            hasher.update(self.blobs[group].hash.as_bytes()).update(&device.0).finish()
+        };
+        let mine = draw(&self.me);
+        let lacks = |peer: usize| !self.peers[peer].away && self.holders[group] & (1 << peer) == 0;
+        self.devices.iter().enumerate().filter(|(peer, device)| lacks(*peer) && draw(device) < mine).count()
+    }
+
     /// Opens the next stretch, ordered by rarity (a counting sort) and within
-    /// that by group. Blobs that nobody has come last.
+    /// that by turn. Blobs that nobody has come last.
     pub(crate) fn open_next(&mut self) {
         let range = self.open..self.next_open();
         let rank = |holders: u64| match holders.count_ones() as usize {
@@ -224,11 +253,11 @@ impl Schedule {
         for i in 1..next.len() {
             next[i] += next[i - 1];
         }
-        let mut groups: Vec<usize> = range.clone().step_by(GROUP).collect();
+        let mut groups: Vec<usize> = range.clone().step_by(self.group).collect();
         if self.peers.len() > 1 {
-            groups.sort_by_cached_key(|&group| self.random.hash_one(group));
+            groups.sort_by_cached_key(|&group| (self.turn(group), self.random.hash_one(group)));
         }
-        for index in groups.into_iter().flat_map(|group| group..(group + GROUP).min(range.end)) {
+        for index in groups.into_iter().flat_map(|group| group..(group + self.group).min(range.end)) {
             let at = &mut next[rank(self.holders[index])];
             self.order[*at] = index as u32;
             self.position[index] = *at as u32;
@@ -241,28 +270,20 @@ impl Schedule {
     }
 
     /// Takes the next batch for a peer: at least one blob if there is any for
-    /// it, otherwise at most `count` blobs of `bytes` in total. When nothing is
-    /// left, helps out with batches that are late.
+    /// it, otherwise at most `count` blobs of `bytes` in total. Blobs that nobody
+    /// else has come first. When nothing is left, helps out with batches that
+    /// are late.
     pub(crate) fn take(&mut self, peer: usize, count: usize, bytes: u64, now: Instant) -> Option<Taken> {
-        let mut blobs = Vec::new();
-        let mut room = bytes;
-        let mut cursor = self.peers[peer].cursor;
-        while blobs.len() < count && cursor < self.open {
-            let index = self.order[cursor];
-            let i = index as usize;
-            if self.state[i] == PENDING && self.holders[i] & (1 << peer) != 0 {
-                let size = u64::from(self.blobs[i].len);
-                if size > room && !blobs.is_empty() {
-                    break;
-                }
-                room = room.saturating_sub(size);
-                self.state[i] = 1;
-                self.begun += 1;
-                blobs.push(index);
-            }
-            cursor += 1;
+        let bit = 1u64 << peer;
+        let from = self.peers[peer].sole_cursor;
+        let (mut blobs, cursor) = self.collect(from, count, bytes, |holders| holders == bit);
+        self.peers[peer].sole_cursor = cursor;
+        if blobs.is_empty() {
+            let from = self.peers[peer].cursor;
+            let (shared, cursor) = self.collect(from, count, bytes, |holders| holders & bit != 0);
+            self.peers[peer].cursor = cursor;
+            blobs = shared;
         }
-        self.peers[peer].cursor = cursor;
         if blobs.is_empty() {
             self.hungry = true;
             blobs = self.late(peer, count, bytes, now);
@@ -274,6 +295,35 @@ impl Schedule {
         self.next_id += 1;
         self.batches.push(Batch { id, peer, started: now, blobs: blobs.clone() });
         Some(Taken { id, blobs })
+    }
+
+    /// Begins pending blobs with suitable holders, in order from `cursor` on.
+    /// Also returns where to go on.
+    fn collect(
+        &mut self,
+        mut cursor: usize,
+        count: usize,
+        bytes: u64,
+        suits: impl Fn(u64) -> bool,
+    ) -> (Vec<u32>, usize) {
+        let mut blobs = Vec::new();
+        let mut room = bytes;
+        while blobs.len() < count && cursor < self.open {
+            let index = self.order[cursor];
+            let i = index as usize;
+            if self.state[i] == PENDING && suits(self.holders[i]) {
+                let size = u64::from(self.blobs[i].len);
+                if size > room && !blobs.is_empty() {
+                    break;
+                }
+                room = room.saturating_sub(size);
+                self.state[i] = 1;
+                self.begun += 1;
+                blobs.push(index);
+            }
+            cursor += 1;
+        }
+        (blobs, cursor)
     }
 
     /// Blobs that another peer is taking too long to deliver and that nobody is
@@ -355,7 +405,10 @@ impl Schedule {
         }
         self.begun -= 1;
         let at = self.position[i] as usize;
-        self.peers.iter_mut().for_each(|p| p.cursor = p.cursor.min(at));
+        for peer in &mut self.peers {
+            peer.cursor = peer.cursor.min(at);
+            peer.sole_cursor = peer.sole_cursor.min(at);
+        }
         true
     }
 }
@@ -371,6 +424,10 @@ mod tests {
 
     fn blobs(n: usize) -> Vec<BlobRef> {
         (0..n).map(|i| BlobRef { hash: ContentHash::of(&i.to_le_bytes()), len: 10 }).collect()
+    }
+
+    fn schedule(count: usize, peers: usize) -> Schedule {
+        Schedule::new(blobs(count), DeviceId([99; 32]), (0..peers as u8).map(|i| DeviceId([i; 32])).collect())
     }
 
     /// Lets a peer answer all questions; `has` tells what it holds.
@@ -394,7 +451,7 @@ mod tests {
 
     #[test]
     fn rarest_first_and_in_need_order() {
-        let mut schedule = Schedule::new(blobs(4), 2);
+        let mut schedule = schedule(4, 2);
         assert_eq!(schedule.survey(), Survey::Unknown);
         assert!(take(&mut schedule, 0, 100).is_empty(), "nothing is open yet");
         answer(&mut schedule, 0, |_| true);
@@ -416,7 +473,7 @@ mod tests {
 
     #[test]
     fn a_peer_that_is_away_is_not_waited_for() {
-        let mut schedule = Schedule::new(blobs(4), 3);
+        let mut schedule = schedule(4, 3);
         answer(&mut schedule, 0, |_| true);
         schedule.away(1);
         assert_eq!(schedule.survey(), Survey::Partial);
@@ -426,8 +483,8 @@ mod tests {
 
     #[test]
     fn a_long_download_opens_in_stretches() {
-        let mut schedule = Schedule::new(blobs(1000), 2);
-        schedule.stretch = GROUP;
+        let mut schedule = schedule(1000, 2);
+        (schedule.stretch, schedule.group) = (GROUP, GROUP);
         answer(&mut schedule, 0, |_| true);
         assert_eq!(schedule.peers[0].asked, 2 * GROUP, "asks one stretch ahead");
         answer(&mut schedule, 1, |i| i == 100 || i == 50);
@@ -446,7 +503,7 @@ mod tests {
     #[test]
     fn devices_start_with_different_parts_but_read_sequentially() {
         let order = |peers| {
-            let mut schedule = Schedule::new(blobs(100 * GROUP), peers);
+            let mut schedule = schedule(100 * GROUP, peers);
             (0..peers).for_each(|peer| answer(&mut schedule, peer, |_| true));
             schedule.open_next();
             schedule.order
@@ -458,8 +515,77 @@ mod tests {
     }
 
     #[test]
+    fn what_others_have_gained_meanwhile_is_left_to_them() {
+        let mut schedule = schedule(6, 2);
+        answer(&mut schedule, 0, |_| true);
+        answer(&mut schedule, 1, |_| false);
+        schedule.open_next();
+        let first = take(&mut schedule, 0, 20);
+        // Another receiver now has two of the four that are left.
+        let gained: Vec<u32> = (0..6).filter(|i| !first.contains(i)).take(2).collect();
+        schedule.ask_again(1);
+        answer(&mut schedule, 1, |i| gained.contains(&i));
+        let next = take(&mut schedule, 0, 1000);
+        assert_eq!(next.len(), 2);
+        assert!(next.iter().all(|index| !gained.contains(index)), "only what nobody else has");
+        // With nothing else to do it does not stand still.
+        assert_eq!(take(&mut schedule, 0, 10), gained[..1]);
+        assert_eq!(take(&mut schedule, 1, 1000), gained[1..]);
+    }
+
+    /// Three devices fetch the same from a publisher with a slow line. Between
+    /// them everything is fast, but they learn late what the others have.
+    #[test]
+    fn devices_that_need_the_same_share_the_work() {
+        const BLOBS: usize = 1200;
+        let ids: Vec<_> = (0..4).map(|i| DeviceId([i; 32])).collect(); // the last one publishes
+        let others = |me: usize| (0..4).filter(move |&i| i != me);
+        let mut all: Vec<_> =
+            (0..3).map(|me| Schedule::new(blobs(BLOBS), ids[me], others(me).map(|i| ids[i]).collect())).collect();
+        for schedule in &mut all {
+            (0..3).for_each(|peer| answer(schedule, peer, |_| peer == 2));
+            schedule.open_next();
+        }
+        let mut sent = 0;
+        for round in 1.. {
+            for schedule in all.iter_mut().filter(|s| !s.is_complete()) {
+                let blobs = take(schedule, 2, 100);
+                sent += blobs.len();
+                schedule.complete(&blobs);
+            }
+            if round % 10 == 0 {
+                let held: Vec<Vec<bool>> =
+                    all.iter().map(|s| (0..BLOBS as u32).map(|i| s.has_all(&[i])).collect()).collect();
+                for (me, schedule) in all.iter_mut().enumerate() {
+                    for (peer, other) in others(me).take(2).enumerate() {
+                        schedule.ask_again(peer);
+                        answer(schedule, peer, |i| held[other][i as usize]);
+                        while let blobs @ [_, ..] = &take(schedule, peer, 100)[..] {
+                            schedule.complete(blobs);
+                        }
+                    }
+                }
+            }
+            if all.iter().all(Schedule::is_complete) {
+                break;
+            }
+        }
+        let copies = sent as f64 / BLOBS as f64;
+        assert!(copies < 1.3, "{copies}");
+    }
+
+    #[test]
+    fn small_downloads_are_mixed_in_small_groups() {
+        let mut schedule = schedule(640, 2);
+        (0..2).for_each(|peer| answer(&mut schedule, peer, |_| true));
+        schedule.open_next();
+        let breaks = schedule.order.windows(2).filter(|pair| pair[0] + 1 != pair[1]).count();
+        assert!(breaks > 40, "{breaks}");
+    }
+
+    #[test]
     fn others_help_with_a_late_batch_once() {
-        let mut schedule = Schedule::new(blobs(3), 3);
+        let mut schedule = schedule(3, 3);
         for peer in 0..3 {
             answer(&mut schedule, peer, |i| peer != 2 || i == 0);
         }
@@ -495,7 +621,7 @@ mod tests {
         ) {
             let n = holders.len();
             let mut has = holders.clone();
-            let mut schedule = Schedule::new(blobs(n), 3);
+            let mut schedule = schedule(n, 3);
             schedule.stretch = stretch;
             let mut now = Instant::now();
             let mut stored: HashSet<u32> = HashSet::new();
