@@ -49,6 +49,10 @@ uses the in-memory one in `src/demo/`, touches nothing, and the title bar says
 
 ## The window
 
+This section is the code as it is. `docs/design/MASTER.md` now describes a window
+with one page at a time: no tabs, no side panels and no status bar, but a way back.
+Build towards that; whoever replaces a part corrects what is said about it here.
+
 Title bar with tabs (`shell/tab_bar.rs`, `tabs.rs`), the tab's content, at most
 one side panel (`shell/panel.rs`), the status bar (`status_bar.rs`), and one
 dialog over a scrim. There is no sidebar, no page header with breadcrumbs and no
