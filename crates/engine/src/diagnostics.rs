@@ -174,14 +174,16 @@ fn facts(engine: &Inner, out: &mut String) {
     let _ = writeln!(out, "Free space for app data: {free}");
 }
 
-/// Settings without the two that can name a place.
+/// Settings without those that can name a place.
 fn settings(engine: &Inner, out: &mut String) -> Result<()> {
     let mut settings = engine.settings()?;
     let history = settings.history_folder.take().is_some();
+    let patches = settings.patch_folder.take().is_some();
     let relay = settings.custom_relay.take().is_some();
     let text = serde_json::to_string_pretty(&settings).map_err(|e| Error::internal(e.to_string()))?;
     let _ = writeln!(out, "\n== Settings ==\n{text}");
-    let _ = writeln!(out, "Own folder for kept versions: {history}\nOwn relay: {relay}");
+    let _ =
+        writeln!(out, "Own folder for kept versions: {history}\nOwn folder for patches: {patches}\nOwn relay: {relay}");
     Ok(())
 }
 
@@ -276,7 +278,24 @@ pub(crate) fn export(engine: &Inner, output: &Path) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+    use udm_api::{Backend as _, Settings};
+
     use super::*;
+
+    #[test]
+    fn places_among_the_settings_are_left_out() {
+        let t = crate::testing::TestEngine::new();
+        let place = t.path("Patches of somebody");
+        let relay = "https://relay.somebody.example".to_owned();
+        let settings = Settings { patch_folder: Some(place), custom_relay: Some(relay), ..Settings::default() };
+        t.engine.save_settings(settings).unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let file = temp.path().join("diagnostics.txt");
+        t.engine.export_diagnostics(&file).unwrap();
+        let text = fs::read_to_string(&file).unwrap();
+        assert!(text.contains("Own folder for patches: true"), "{text}");
+        assert!(!text.to_lowercase().contains("somebody"), "{text}");
+    }
 
     #[test]
     fn the_log_stays_small() {

@@ -14,7 +14,8 @@ pub struct Settings {
 
     /// Where kept versions are stored. `None` uses the default location.
     pub history_folder: Option<PathBuf>,
-    /// Where new patches are saved. `None` leaves it to the app.
+    /// Where new patches are saved, and the last one was. `None` leaves it to the
+    /// app.
     pub patch_folder: Option<PathBuf>,
     pub default_retention: RetentionPolicy,
 
