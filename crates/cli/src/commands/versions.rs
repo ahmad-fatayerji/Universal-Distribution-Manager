@@ -1,9 +1,10 @@
 //! The versions of an item.
 
 use serde_json::{Value, json};
-use udm_api::{Availability, CalendarDate, RelationChoice, VersionEdit, VersionInfo, format};
+use udm_api::{Availability, CalendarDate, CopyState, RelationChoice, VersionEdit, VersionInfo, format};
 use udm_core::{Error, ErrorKind};
 
+use super::storage::changer;
 use super::words::{label_json, relationship, table};
 use crate::args::{Relation, VersionCommand};
 use crate::find;
@@ -95,7 +96,15 @@ pub fn change(session: &Session, command: VersionCommand) -> Result<Report, Fail
         VersionCommand::Pin { item, version } => {
             let (id, version) = pair(&item, &version)?;
             backend.set_version_pinned(id, version.build, true)?;
-            Ok(Report::done(format!("{} stays until you unpin it.", version.title())))
+            let detail = backend.item(id)?;
+            let mut text = format!("{} is kept until you unpin it.", version.title());
+            if detail.copy == CopyState::Off {
+                text += &format!(
+                    " That holds when this app replaces it. To keep it also when {} does, run: keep ITEM --copy on",
+                    changer(detail.item.origin.as_deref())
+                );
+            }
+            Ok(Report::done(text))
         }
         VersionCommand::Unpin { item, version } => {
             let (id, version) = pair(&item, &version)?;

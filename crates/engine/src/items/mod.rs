@@ -27,7 +27,7 @@ use udm_storage::{Collection, Installation, StoreUsage};
 
 pub(crate) use memory::{OnDisk, State};
 
-use crate::{Inner, jobs, packages, sharing, update, versions};
+use crate::{Inner, jobs, keeping, packages, sharing, update, versions};
 
 const PAGE: u32 = 500;
 
@@ -136,6 +136,7 @@ pub(crate) fn identity_changed(engine: &Inner, old: CollectionId, new: Collectio
     engine.versions.forget_item(old);
     update::item_changed(engine, old);
     content_changed(engine, new);
+    keeping::copy::recorded(engine, new);
     engine.emit(Event::LibraryChanged);
 }
 
@@ -362,6 +363,7 @@ pub(crate) fn detail(engine: &Arc<Inner>, id: CollectionId) -> Result<ItemDetail
     Ok(ItemDetail {
         item: summary(engine, &item, &usage(engine))?,
         retention: retention_to_api(item.collection.retention),
+        copy: keeping::copy::state(engine, &item)?,
         versions: versions::list(engine, id)?,
         profiles: packages::profiles(engine, id)?,
         shared_with: sharing::audiences(engine, id)?,

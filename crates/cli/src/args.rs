@@ -120,9 +120,18 @@ pub enum Command {
     Patch(PatchCommand),
     /// Write an item's version information to a file for a publisher.
     ExportList { item: String, output: PathBuf },
-    /// Say how many earlier versions to keep: latest, previous, last:N, all,
-    /// pinned, list or budget:SIZE (such as budget:20GB).
-    Keep { item: String, policy: String },
+    /// Say what to keep of an item: how many earlier versions, and whether a
+    /// copy of the installed one. Without either, show what is kept.
+    Keep {
+        item: String,
+        /// latest, previous, last:N, all, pinned, list or budget:SIZE (such as
+        /// budget:20GB).
+        policy: Option<String>,
+        /// Keep a copy of the installed version, so that you can go back after
+        /// its launcher or another program updates it.
+        #[arg(long, value_enum)]
+        copy: Option<Toggle>,
+    },
     /// Show what takes how much space.
     Storage,
     /// Free up space.
@@ -151,6 +160,12 @@ pub enum Command {
     Diagnostics { output: PathBuf },
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum Toggle {
+    On,
+    Off,
+}
+
 #[derive(Debug, Subcommand)]
 pub enum VersionCommand {
     /// Set the number, name, release date or notes of a version.
@@ -169,7 +184,9 @@ pub enum VersionCommand {
     },
     /// Say how one version relates to another.
     Relate { item: String, version: String, relation: Relation, other: String },
-    /// Keep a version whatever the setting says.
+    /// Keep a version whatever the setting says. It is kept when this app
+    /// replaces it; when another program does, only with a safety copy
+    /// (`keep ITEM --copy on`).
     Pin { item: String, version: String },
     /// Let the setting decide about a version again.
     Unpin { item: String, version: String },

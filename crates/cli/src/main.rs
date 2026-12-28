@@ -45,7 +45,11 @@ fn run(cli: Cli) -> Result<report::Report, Failed> {
         report::tell(&format!("warning: {error}"));
     }
     let session = Session::new(engine.clone(), cli.json);
-    let result = session.wait_for_earlier_work().and_then(|()| commands::run(&session, cli.command));
+    let result = session.wait_for_earlier_work().and_then(|()| {
+        let report = commands::run(&session, cli.command)?;
+        session.finish_copies()?;
+        Ok(report)
+    });
     engine.close();
     result
 }

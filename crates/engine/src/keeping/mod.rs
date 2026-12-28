@@ -14,8 +14,12 @@
 //!
 //! The installed version, pinned versions, add-ons and the original files behind
 //! enabled add-ons are never removed here.
+//!
+//! With a safety copy ([`copy`]) the installed version is held in full as well,
+//! and the version before it stays whatever the policy says.
 
 mod cleanup;
+pub(crate) mod copy;
 mod overview;
 mod relocate;
 #[cfg(test)]
@@ -46,6 +50,7 @@ pub(crate) struct State {
     /// What the user was last shown, so that a clean-up removes nothing else.
     previewed: cleanup::Previewed,
     destination: relocate::Destination,
+    pub(crate) copies: copy::State,
 }
 
 /// Runs while the engine opens, after `update::on_open`. A failure is logged
@@ -56,7 +61,7 @@ pub(crate) fn on_open(engine: &Arc<Inner>) -> Result<()> {
     if engine.config.background {
         engine.jobs.background.submit(Task::FreeSpace);
     }
-    Ok(())
+    copy::on_open(engine)
 }
 
 /// Changes what happens after the next update and what clean-up suggests.
@@ -70,7 +75,8 @@ pub(crate) fn set_retention(engine: &Inner, id: CollectionId, policy: udm_api::R
 }
 
 /// A pinned version stays whatever the policy says, also the installed one once
-/// it is replaced.
+/// this app replaces it. That the installed one survives another program
+/// replacing files takes a safety copy.
 pub(crate) fn set_version_pinned(engine: &Arc<Inner>, id: CollectionId, build: BuildId, pinned: bool) -> Result<()> {
     let item = items::find(engine, id)?;
     // An update that is replacing the installed version has already decided
@@ -84,9 +90,12 @@ pub(crate) fn set_version_pinned(engine: &Arc<Inner>, id: CollectionId, build: B
     };
     engine.db.batch(|| {
         let current = items::find(engine, id)?.installation.base_build == Some(build);
+        // What a safety copy holds of the installed version is not the pin's.
+        let copy = engine.db.safety_copy(id)?;
+        let copied = copy.copied == Some(build);
         let kept = engine.db.kept_versions(id)?.iter().any(|kept| kept.build == build);
         match (kept || current, pinned) {
-            (true, false) if current => engine.db.forget_kept_version(id, build),
+            (true, false) if current && !copied => engine.db.forget_kept_version(id, build),
             (true, _) => engine.db.keep_version(id, build, pinned),
             (false, true) => Err(Error::new(ErrorKind::NotPossible, "this version is not kept on this device")),
             (false, false) => Ok(()),
@@ -262,6 +271,7 @@ pub(crate) fn settle(
     let store = engine.store()?;
     let folder = InFolder::new(&applied);
     let current = base.build_id();
+    let copying = engine.db.safety_copy(id)?.keep;
     let previous = previous.filter(|build| *build != current);
 
     // New owners first, so that at no moment a block is without one.
@@ -311,10 +321,13 @@ pub(crate) fn settle(
     }
     // The folder, or what was just set aside for its add-ons, has all of it.
     // Only a pinned version stays on the list, for when it is replaced.
-    if engine.db.kept_versions(id)?.iter().any(|kept| kept.build == current && kept.pinned) {
-        store.release_owner(Owner::Version { collection: id, build: current })?;
-    } else {
-        engine.db.forget_kept_version(id, current)?;
+    // With a safety copy it stays: the folder can change without this app.
+    if !copying {
+        if engine.db.kept_versions(id)?.iter().any(|kept| kept.build == current && kept.pinned) {
+            store.release_owner(Owner::Version { collection: id, build: current })?;
+        } else {
+            engine.db.forget_kept_version(id, current)?;
+        }
     }
 
     let protected: Vec<BuildId> = previous.filter(|_| keep_previous).into_iter().collect();
@@ -326,6 +339,7 @@ pub(crate) fn settle(
     // The versions that can be restored, and offered to others, are not those
     // from before.
     items::content_changed(engine, id);
+    copy::recorded(engine, id);
     Ok(previous_kept)
 }
 
@@ -350,6 +364,13 @@ fn candidates(
             current: Some(kept.build) == current,
             bytes: 0,
         });
+    }
+    // With a safety copy the version before the installed one always stays:
+    // going back to it is what the copy is for.
+    if engine.db.safety_copy(id)?.keep
+        && let Some(before) = candidates.iter_mut().filter(|c| !c.current).max_by_key(|c| c.installed)
+    {
+        before.pinned = true;
     }
     if matches!(item.collection.retention, RetentionPolicy::Budget { .. }) {
         cost_order(&mut candidates);

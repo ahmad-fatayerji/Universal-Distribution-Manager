@@ -177,6 +177,31 @@ it there without replacing anything.
   from the shared memory of `items::manifest`; blocks are looked up with
   `ChunkStore::missing`, never one at a time.
 
+## Safety copies
+
+`keeping/copy.rs`. The copy of the installed version is a kept version like any
+other (`Owner::Version` and a row in `kept`), and `collections.copied` says for
+which build it was last completed.
+
+* The row and the version's owner appear only once every block is stored.
+  Before that the blocks belong to `Owner::Transaction` of an id derived from
+  item and build, which `transactions_in_use` counts, so a restart goes on.
+* Earlier kept versions are completed first, into their own owners: what they
+  find in the folder is what a change from outside takes away.
+* The job names no folder, so the item does not show as busy. It takes the
+  folder with `jobs::hold` for one file at a time and steps back when the hold
+  is cancelled, when paused and while the launcher is updating.
+* Whatever records a state calls `copy::recorded`; `items::record::record_state`
+  does, and `settle` again. It may be called without an `Arc`: the background
+  thread starts the job.
+* While the flag is on, `settle` does not release the installed version, and
+  `candidates` protects the newest earlier one. Retention is applied when a copy
+  of a new state is complete.
+* Turned off, the complete copy is listed by the clean-up preview
+  (`removed_copies`) and a partial one counts as a download to remove.
+* The command line ends the engine with the command, so it waits for copy jobs
+  (`Session::finish_copies`) and not for those resumed at its start.
+
 ## Sharing
 
 * The database holds who and what: devices, groups, audiences, claims, releases,

@@ -43,6 +43,7 @@ fn loss(job: &JobInfo) -> Option<String> {
         JobKind::CreatePatch => format!("The patch for {what} is not saved."),
         JobKind::ImportPackage => format!("The add-on {what} is not added."),
         JobKind::Export => format!("The file for {what} is not saved."),
+        JobKind::KeepCopy => format!("The copy of {what} is finished the next time."),
         // The app looks for updates by itself, and whoever closes it then does not
         // even know.
         JobKind::AppUpdate => match &job.state {

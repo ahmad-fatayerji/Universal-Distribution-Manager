@@ -18,7 +18,7 @@ use udm_core::{BuildId, CollectionId, Error, ErrorKind, JobId, OpContext, Phase,
 use udm_storage::retention::decide;
 use udm_storage::{ChunkStore, Owner};
 
-use super::{candidates, forget_unpinned};
+use super::{candidates, copy, forget_unpinned};
 use crate::items::{self, ItemRecord};
 use crate::jobs::{self, JobSpec, Step};
 use crate::{Inner, update, versions};
@@ -28,6 +28,7 @@ type Versions = Vec<(CollectionId, BuildId)>;
 /// What the user was told would go.
 #[derive(Clone)]
 struct Shown {
+    copies: Versions,
     versions: HashSet<(CollectionId, BuildId)>,
     downloads: HashSet<TransactionId>,
 }
@@ -40,6 +41,8 @@ pub(super) struct Previewed(Mutex<HashMap<Option<CollectionId>, Shown>>);
 pub(super) struct Removal {
     /// Grouped by item, the order of the preview.
     versions: Versions,
+    /// Installed versions held in full for a safety copy that is off.
+    copies: Versions,
     /// Items whose original files are no longer hidden by add-ons.
     originals: Vec<CollectionId>,
     /// Of updates that could be continued.
@@ -96,8 +99,8 @@ fn removal(
     everything: bool,
     is_idle: impl Fn(CollectionId) -> bool,
 ) -> Result<Removal> {
-    let (versions, originals, downloads, transactions) = Default::default();
-    let mut removal = Removal { versions, originals, downloads, transactions, everything };
+    let (versions, copies, originals, downloads, transactions) = Default::default();
+    let mut removal = Removal { versions, copies, originals, downloads, transactions, everything };
     for item in items {
         removal.versions.extend(unwanted(engine, item)?.into_iter().map(|build| (item.id(), build)));
         if originals_are_unused(engine, item)? {
@@ -106,6 +109,8 @@ fn removal(
         if is_idle(item.id()) {
             removal.downloads.extend(update::waiting_downloads(engine, item.id())?);
         }
+        removal.copies.extend(copy::unwanted(engine, item)?.map(|build| (item.id(), build)));
+        removal.downloads.extend(copy::abandoned(engine, item)?);
     }
     if everything {
         removal.transactions = stale_transactions(engine, &*engine.store()?)?;
@@ -135,7 +140,8 @@ impl Removal {
         // Includes what lost its owner earlier and was not collected yet.
         let leftovers = by_releasing(&owners)?;
         let already = owners.len();
-        owners.extend(self.versions.iter().map(|&(collection, build)| Owner::Version { collection, build }));
+        let versions = self.versions.iter().chain(&self.copies);
+        owners.extend(versions.map(|&(collection, build)| Owner::Version { collection, build }));
         owners.extend(self.originals.iter().map(|id| Owner::ProfileOriginals(*id)));
         let total = if owners.len() == already { leftovers } else { by_releasing(&owners)? };
         Ok(Freed { total: total.max(leftovers), temporary: leftovers })
@@ -179,10 +185,18 @@ pub(crate) fn preview_cleanup(engine: &Inner, id: Option<CollectionId>) -> Resul
     let removal = foreseen(engine, &items, id.is_none())?;
     let freed = removal.freed(&*engine.store()?)?;
     let removed_versions = names(engine, &items, &removal.versions)?;
-    let shown =
-        Shown { versions: removal.versions.into_iter().collect(), downloads: removal.downloads.into_iter().collect() };
+    let removed_copies = items
+        .iter()
+        .filter(|item| removal.copies.iter().any(|(copy, _)| *copy == item.id()))
+        .map(|item| item.collection.name.clone())
+        .collect();
+    let shown = Shown {
+        copies: removal.copies,
+        versions: removal.versions.into_iter().collect(),
+        downloads: removal.downloads.into_iter().collect(),
+    };
     engine.keeping.previewed.0.lock().insert(id, shown);
-    Ok(CleanupPreview { freed_bytes: freed.total, removed_versions, temporary_bytes: freed.temporary })
+    Ok(CleanupPreview { freed_bytes: freed.total, removed_versions, temporary_bytes: freed.temporary, removed_copies })
 }
 
 /// Removes what the last preview of this scope listed, as far as it still may
@@ -220,6 +234,7 @@ pub(crate) fn clean_up(engine: &Arc<Inner>, id: Option<CollectionId>) -> Result<
         let mut removal = removal(engine, &now, id.is_none(), |_| true)?;
         removal.versions.retain(|version| shown.versions.contains(version));
         removal.downloads.retain(|download| shown.downloads.contains(download));
+        removal.copies.retain(|copy| shown.copies.contains(copy));
         let store = engine.store()?;
         let _disk = job.disk()?;
         // From here on versions are gone, and "cancelled" would be untrue.
@@ -231,6 +246,9 @@ pub(crate) fn clean_up(engine: &Arc<Inner>, id: Option<CollectionId>) -> Result<
         for versions in removal.versions.chunk_by(|a, b| a.0 == b.0) {
             let builds: Vec<BuildId> = versions.iter().map(|version| version.1).collect();
             forget_unpinned(engine, versions[0].0, &builds)?;
+        }
+        for &(item, build) in &removal.copies {
+            copy::remove(engine, item, build)?;
         }
         for &item in &removal.originals {
             store.release_owner(Owner::ProfileOriginals(item))?;
@@ -244,8 +262,8 @@ pub(crate) fn clean_up(engine: &Arc<Inner>, id: Option<CollectionId>) -> Result<
         let collected = store.collect_garbage(false, &job.ctx);
         // Also after a failure: the versions are gone.
         engine.emit(Event::StorageChanged);
-        let changed: HashSet<CollectionId> =
-            removal.versions.iter().map(|version| version.0).chain(removal.originals.iter().copied()).collect();
+        let versions = removal.versions.iter().chain(&removal.copies).map(|version| version.0);
+        let changed: HashSet<CollectionId> = versions.chain(removal.originals.iter().copied()).collect();
         for item in now.iter().map(ItemRecord::id) {
             match changed.contains(&item) {
                 true => items::content_changed(engine, item),

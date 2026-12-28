@@ -18,6 +18,8 @@ pub enum JobKind {
     ImportPackage,
     Share,
     CleanUp,
+    /// Making or completing the safety copy of an item.
+    KeepCopy,
     Recovery,
     Invitation,
     Export,
@@ -106,6 +108,8 @@ pub enum JobOutcome {
     ImportPreview(Box<ImportPreview>),
     PackageImported(PackageId),
     Exported(PathBuf),
+    /// The safety copy now holds all of this version.
+    CopyKept(VersionLabel),
     CleanedUp {
         freed_bytes: u64,
     },

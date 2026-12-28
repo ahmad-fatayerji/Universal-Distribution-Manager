@@ -49,6 +49,7 @@ pub enum ItemStatus {
 pub struct ItemDetail {
     pub item: LibraryItem,
     pub retention: RetentionPolicy,
+    pub copy: CopyState,
     /// The same list as [`Backend::versions`].
     pub versions: Vec<VersionInfo>,
     pub profiles: Vec<ProfileInfo>,

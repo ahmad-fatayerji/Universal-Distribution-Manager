@@ -4,7 +4,9 @@ use std::io::{IsTerminal, Write};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use udm_api::{Backend, JobId, JobInfo, JobOutcome, JobState, LiveProgress, Phase, format};
+use udm_api::{
+    Backend, CopyBehind, CopyState, JobId, JobInfo, JobKind, JobOutcome, JobState, LiveProgress, Phase, format,
+};
 
 use crate::report::{Failed, tell, write_line};
 
@@ -28,7 +30,7 @@ fn phase_words(phase: Phase) -> &'static str {
         Phase::Rebuilding => "Preparing files",
         Phase::Verifying => "Verifying",
         Phase::Installing => "Installing",
-        Phase::KeepingHistory => "Keeping the previous version",
+        Phase::KeepingHistory => "Keeping files",
         Phase::CleaningUp => "Cleaning up",
     }
 }
@@ -71,11 +73,38 @@ impl Session {
     /// the engine makes up for it when it opens. Only then is what it says about
     /// the folder true.
     pub fn wait_for_earlier_work(&self) -> Result<(), Failed> {
-        while self.backend.jobs()?.iter().any(|job| job.state.is_active()) {
+        // A safety copy changes nothing in a folder and can take hours.
+        while self.backend.jobs()?.iter().any(|job| job.state.is_active() && job.kind != JobKind::KeepCopy) {
             if udm_platform::interrupted() {
                 return Err(Failed::Cancelled);
             }
             std::thread::sleep(POLL);
+        }
+        Ok(())
+    }
+
+    /// Waits for the safety copies that are being made, because they end with
+    /// this program. One that waits for a launcher is left for later. A copy
+    /// that fails is told and does not fail the command: it says so again when
+    /// asked for.
+    pub fn finish_copies(&self) -> Result<(), Failed> {
+        // What was just recorded is taken up a moment later.
+        std::thread::sleep(POLL);
+        let jobs = self.backend.jobs()?;
+        for job in jobs.into_iter().filter(|job| job.kind == JobKind::KeepCopy && job.state.is_active()) {
+            let waits = job.collection.is_some_and(|id| {
+                self.backend.item(id).is_ok_and(|detail| {
+                    matches!(detail.copy, CopyState::Behind { why: CopyBehind::LauncherUpdating, .. })
+                })
+            });
+            if waits {
+                tell(&format!("The safety copy of {} waits for its launcher.", job.subject));
+                continue;
+            }
+            match self.wait(job.id) {
+                Err(Failed::Job(failure)) => tell(&format!("warning: {}: {}", job.subject, failure.detail)),
+                result => _ = result?,
+            }
         }
         Ok(())
     }

@@ -24,6 +24,9 @@ pub(crate) enum Task {
     Measure(CollectionId),
     /// See [`keeping::free_space`].
     FreeSpace,
+    /// Something was recorded about an item with a safety copy: see
+    /// [`keeping::copy::start`].
+    Copy(CollectionId),
     /// See [`app_update::look_if_due`].
     Daily,
 }
@@ -106,6 +109,7 @@ fn run(engine: &Arc<Inner>) {
             Task::Compare(collection) => items::observe::compare(engine, collection).map(drop),
             Task::Measure(collection) => versions::measure::measure(engine, collection),
             Task::Daily => app_update::look_if_due(engine),
+            Task::Copy(collection) => keeping::copy::start(engine, collection),
             Task::FreeSpace => {
                 let ctx = OpContext::new(Arc::new(|_: Progress| {}), engine.jobs.background.cancel.clone());
                 keeping::free_space(engine, &ctx)

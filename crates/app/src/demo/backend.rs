@@ -27,6 +27,7 @@ impl Backend for DemoBackend {
             Ok(ItemDetail {
                 item: s.library_item(item),
                 retention: item.retention,
+                copy: s.copy_state(item),
                 versions: item.versions.clone(),
                 profiles: item.profiles.clone(),
                 shared_with: item.audiences.clone(),
@@ -333,6 +334,27 @@ impl Backend for DemoBackend {
         })
     }
 
+    fn keep_copy_needs(&self, id: CollectionId) -> Result<CopyNeeds> {
+        self.read(|s| {
+            let item = &s.items[s.index(id)?];
+            let folder = s.settings.history_folder.clone().unwrap_or_else(|| "D:\\UDM".into());
+            Ok(CopyNeeds { bytes: item.info.size, free_bytes: seed::DISK_FREE, folder })
+        })
+    }
+
+    fn set_keep_copy(&self, id: CollectionId, keep: bool) -> Result<()> {
+        self.change(|s, events| {
+            s.item_mut(id)?;
+            match keep {
+                true => s.copies.insert(id),
+                false => s.copies.remove(&id),
+            };
+            events.push(Event::ItemChanged(id));
+            events.push(Event::StorageChanged);
+            Ok(())
+        })
+    }
+
     fn set_version_pinned(&self, id: CollectionId, build: BuildId, pinned: bool) -> Result<()> {
         self.change(|s, events| {
             let item = s.item_mut(id)?;
@@ -353,6 +375,8 @@ impl Backend for DemoBackend {
                     installed_bytes: item.info.size,
                     history_bytes: item.info.history_bytes,
                     profile_bytes: item.packages.iter().map(|p| p.stored_bytes).sum(),
+                    // The sample stores nothing, so a copy takes its size.
+                    copy_bytes: if s.copies.contains(&item.info.id) { item.info.size } else { 0 },
                     logical_history_bytes: item.versions.iter().filter(|v| v.kept_bytes > 0).map(|v| v.full_size).sum(),
                     kept_versions: item.versions.iter().filter(|v| v.kept_bytes > 0).count() as u32,
                 })

@@ -22,6 +22,7 @@ pub fn title(job: &JobInfo) -> String {
         JobKind::Share => format!("share {what}"),
         JobKind::CleanUp if moves_kept_versions(job) => "move the kept versions".into(),
         JobKind::CleanUp => "free up space".into(),
+        JobKind::KeepCopy => format!("keep a copy of {what}"),
         JobKind::Recovery => format!("recover {what}"),
         JobKind::Invitation => format!("accept the invitation {what}"),
         JobKind::Export => format!("save {what}"),

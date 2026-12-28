@@ -201,8 +201,7 @@ fn a_shared_item_without_a_folder_has_versions_and_kept_ones_are_available() {
     let (id, builds) = item(&t, &[1, 2]);
     // Version 1 as keeping would leave it: listed as kept, pinned.
     t.inner().db.keep_version(id, builds[0], true).unwrap();
-    let kept = version(&t, id, builds[0]);
-    assert!(kept.pinned);
+    assert!(!version(&t, id, builds[0]).pinned, "a pin does not keep files that are gone");
     // Only the file that both versions share is still on this computer.
     wait_for("the comparison", || (version(&t, id, builds[0]).availability == Availability::Unavailable).then_some(()));
 

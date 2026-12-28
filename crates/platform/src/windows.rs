@@ -374,3 +374,13 @@ pub fn local_offset_seconds(unix: i64) -> i32 {
     };
     offset().and_then(|seconds| i32::try_from(seconds).ok()).unwrap_or(0)
 }
+
+/// Lets everything else on the computer go first from now on: the processor, the
+/// disk and memory pages of the calling thread get low priority. For work
+/// nobody waits for.
+pub fn run_in_background() {
+    use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_MODE_BACKGROUND_BEGIN};
+    // SAFETY: the pseudo handle of the calling thread needs no closing. It fails
+    // if the thread is in background mode already, which is what is wanted.
+    let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN) };
+}

@@ -284,6 +284,14 @@ impl Backend for Engine {
     fn set_retention(&self, id: CollectionId, policy: RetentionPolicy) -> Result<()> {
         keeping::set_retention(&self.inner, id, policy)
     }
+    fn keep_copy_needs(&self, id: CollectionId) -> Result<CopyNeeds> {
+        keeping::copy::needs(&self.inner, id)
+    }
+
+    fn set_keep_copy(&self, id: CollectionId, keep: bool) -> Result<()> {
+        keeping::copy::set_keep(&self.inner, id, keep)
+    }
+
     fn set_version_pinned(&self, id: CollectionId, build: BuildId, pinned: bool) -> Result<()> {
         keeping::set_version_pinned(&self.inner, id, build, pinned)
     }

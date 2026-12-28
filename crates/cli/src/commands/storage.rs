@@ -1,10 +1,11 @@
 //! Kept versions, space and cleaning up.
 
 use serde_json::{Value, json};
-use udm_api::{JobOutcome, RetentionPolicy, format};
+use udm_api::{CopyBehind, CopyState, JobOutcome, RetentionPolicy, VersionLabel, format};
 use udm_core::{Error, ErrorKind};
 
 use super::words::table;
+use crate::args::Toggle;
 use crate::find;
 use crate::report::{Failed, Report, exit};
 use crate::session::Session;
@@ -57,11 +58,86 @@ pub(super) fn policy_word(policy: RetentionPolicy) -> String {
     }
 }
 
-pub fn keep(session: &Session, item: &str, policy: &str) -> Result<Report, Failed> {
-    let policy = parse_policy(policy)?;
+/// Who may change the folder, in words.
+pub(super) fn changer(origin: Option<&str>) -> &str {
+    origin.unwrap_or("another program")
+}
+
+fn copy_words(state: &CopyState) -> String {
+    let can = |complete: &Option<VersionLabel>| match complete {
+        Some(version) => format!(" {} can be restored.", version.title()),
+        None => " No version can be restored from it yet.".to_owned(),
+    };
+    match state {
+        CopyState::Off => "No safety copy.".into(),
+        CopyState::Complete(version) => format!("Safety copy complete: {} can be restored.", version.title()),
+        CopyState::Making { done_bytes, total_bytes, complete } => format!(
+            "Making the safety copy: {} of {}.{}",
+            format::bytes(*done_bytes),
+            format::bytes(*total_bytes),
+            can(complete)
+        ),
+        CopyState::Behind { complete, why } => {
+            let why = match why {
+                CopyBehind::FolderChanged => "the files changed; \"scan\" records them and copies them".into(),
+                CopyBehind::LauncherUpdating => "waiting until the launcher has finished".into(),
+                CopyBehind::NotEnoughSpace { needed, free } => {
+                    format!("it needs {} and {} are free", format::bytes(*needed), format::bytes(*free))
+                }
+                CopyBehind::NotMade => "it has not been made".into(),
+                CopyBehind::Failed => "making it failed".into(),
+            };
+            format!("The safety copy is not up to date: {why}.{}", can(complete))
+        }
+    }
+}
+
+fn copy_json(state: &CopyState) -> Value {
+    let (word, complete) = match state {
+        CopyState::Off => ("off", None),
+        CopyState::Complete(version) => ("complete", Some(version)),
+        CopyState::Making { complete, .. } => ("making", complete.as_ref()),
+        CopyState::Behind { complete, .. } => ("behind", complete.as_ref()),
+    };
+    json!({ "state": word, "canRestore": complete.map(|version| version.title().to_owned()) })
+}
+
+pub fn keep(session: &Session, item: &str, policy: Option<&str>, copy: Option<Toggle>) -> Result<Report, Failed> {
+    let policy = policy.map(parse_policy).transpose()?;
     let item = find::item(&*session.backend, item)?;
-    session.backend.set_retention(item.id, policy)?;
-    Ok(Report::done("Saved. Nothing was removed; \"clean-up\" shows what could go now."))
+    let mut said = Vec::new();
+    if let Some(policy) = policy {
+        session.backend.set_retention(item.id, policy)?;
+        said.push("Saved. Nothing was removed; \"clean-up\" shows what could go now.".to_owned());
+    }
+    match copy {
+        Some(Toggle::On) => {
+            let needs = session.backend.keep_copy_needs(item.id)?;
+            session.backend.set_keep_copy(item.id, true)?;
+            session.say(&format!(
+                "Keeping a copy so that you can go back after {} updates it. Needs up to {} in {} ({} free).",
+                changer(item.origin.as_deref()),
+                format::bytes(needs.bytes),
+                needs.folder.display(),
+                format::bytes(needs.free_bytes)
+            ));
+            session.finish_copies()?;
+        }
+        Some(Toggle::Off) => {
+            session.backend.set_keep_copy(item.id, false)?;
+            said.push("The safety copy is off. Nothing was removed; \"clean-up\" frees its space.".to_owned());
+        }
+        None => {}
+    }
+    let detail = session.backend.item(item.id)?;
+    if copy != Some(Toggle::Off) && (policy.is_none() || copy.is_some()) {
+        said.push(copy_words(&detail.copy));
+    }
+    if policy.is_none() && copy.is_none() {
+        said.insert(0, format!("Earlier versions: {}", policy_word(detail.retention)));
+    }
+    let json = json!({ "retention": policy_word(detail.retention), "copy": copy_json(&detail.copy) });
+    Ok(Report::new(said.join("\n"), json))
 }
 
 pub fn overview(session: &Session) -> Result<Report, Failed> {
@@ -77,8 +153,14 @@ pub fn overview(session: &Session) -> Result<Report, Failed> {
             format::bytes(item.logical_history_bytes),
         ]);
     }
+    let copies: String = overview
+        .items
+        .iter()
+        .filter(|item| item.copy_bytes > 0)
+        .map(|item| format!("\nSafety copy of {}: {}", item.name, format::bytes(item.copy_bytes)))
+        .collect();
     let text = format!(
-        "{}\nApp data: {}\nTemporary: {}\nCan be freed: {}\nFree on the drive: {} of {}",
+        "{}{copies}\nApp data: {}\nTemporary: {}\nCan be freed: {}\nFree on the drive: {} of {}",
         table(&rows),
         format::bytes(overview.database_bytes),
         format::bytes(overview.temporary_bytes),
@@ -95,6 +177,7 @@ pub fn overview(session: &Session) -> Result<Report, Failed> {
                 "name": item.name,
                 "installedBytes": item.installed_bytes,
                 "keptBytes": item.history_bytes,
+                "copyBytes": item.copy_bytes,
                 "addonBytes": item.profile_bytes,
                 "fullCopyBytes": item.logical_history_bytes,
                 "keptVersions": item.kept_versions,
@@ -121,11 +204,15 @@ pub fn clean_up(session: &Session, item: Option<&str>, yes: bool) -> Result<Repo
     for (item, version) in &preview.removed_versions {
         text += &format!("Can no longer be restored: {item}, {version}\n");
     }
-    let nothing = preview.freed_bytes == 0 && preview.removed_versions.is_empty();
+    for item in &preview.removed_copies {
+        text += &format!("The safety copy of {item} would be removed\n");
+    }
+    let nothing = preview.freed_bytes == 0 && preview.removed_versions.is_empty() && preview.removed_copies.is_empty();
     let report = |cleaned: bool, text: String, freed: u64, code: u8| {
         let json = json!({
             "cleaned": cleaned,
             "removed": removed,
+            "removedCopies": preview.removed_copies,
             "freedBytes": freed,
             "temporaryBytes": preview.temporary_bytes,
         });

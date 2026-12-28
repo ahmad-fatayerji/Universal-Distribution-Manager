@@ -101,7 +101,7 @@ pub fn app_for_folder(folder: &Path) -> Option<SteamApp> {
 
 /// Whether Steam is changing the application in `folder`. Also true when it
 /// cannot be told at this moment because Steam is writing a manifest.
-pub(crate) fn is_updating(folder: &Path) -> bool {
+pub fn is_updating(folder: &Path) -> bool {
     match look_up(folder) {
         (Some(app), _) => app.state() == InstallState::Updating,
         (None, in_flux) => in_flux,

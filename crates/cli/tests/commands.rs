@@ -79,6 +79,29 @@ fn versions_are_ordered_only_as_the_user_says_and_kept_as_asked() {
     computer.expect(6, &["keep", "Game", "sometimes"]);
 }
 
+#[test]
+fn a_copy_lets_one_go_back_after_another_program_changed_the_files() {
+    let temp = tempfile::tempdir().unwrap();
+    let computer = Computer::new(temp.path().join("data"));
+    let game = temp.path().join("Game");
+    folder(&game, &old_version());
+    computer.ok(&["add", text(&game), "--name", "Game"]);
+    computer.ok(&["version", "set", "Game", "current", "--number", "1.0"]);
+    assert_eq!(computer.ok(&["keep", "Game"])["copy"]["state"], "off");
+    assert_eq!(computer.ok(&["keep", "Game", "--copy", "on"])["copy"]["state"], "complete");
+
+    fs::write(game.join("app.exe"), random_bytes(20, 40_000)).unwrap();
+    // The scan takes its copy along before the program ends.
+    computer.ok(&["scan", "Game"]);
+    assert_eq!(computer.ok(&["keep", "Game"])["copy"]["state"], "complete");
+    computer.ok(&["switch", "Game", "1.0", "--yes"]);
+    assert_folder(&game, &old_version());
+
+    computer.ok(&["keep", "Game", "--copy", "off"]);
+    let shown = computer.expect(5, &["clean-up", "Game"]);
+    assert_eq!(shown["removedCopies"].as_array().unwrap().len(), 1);
+}
+
 fn find(computer: &Computer, number: &str) -> Value {
     let versions = computer.ok(&["versions", "Game"]);
     let versions = versions["versions"].as_array().unwrap().clone();

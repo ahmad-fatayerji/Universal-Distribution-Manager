@@ -20,7 +20,7 @@ mod interrupt;
 pub use interrupt::{catch_interrupts, interrupted};
 pub use sys::{
     FileStamp, file_stamp, free_space, is_link, keeps_order, local_offset_seconds, move_new, processes_using,
-    replace_file, same_volume, seek_penalty, set_read_only, volume_size, write_out,
+    replace_file, run_in_background, same_volume, seek_penalty, set_read_only, volume_size, write_out,
 };
 
 /// A folder that files may be read from and written to, and nothing outside it.

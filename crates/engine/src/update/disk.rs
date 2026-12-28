@@ -50,6 +50,7 @@ pub(super) fn history(
 fn asks_to_keep(engine: &Inner, item: &ItemRecord, previous: Option<BuildId>) -> Result<bool> {
     let pinned = engine.db.kept_versions(item.id())?.iter().any(|k| Some(k.build) == previous && k.pinned);
     Ok(pinned
+        || engine.db.safety_copy(item.id())?.keep
         || matches!(
             item.collection.retention,
             RetentionPolicy::KeepPrevious

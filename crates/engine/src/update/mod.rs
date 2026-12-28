@@ -190,6 +190,7 @@ pub(crate) fn transactions_in_use(engine: &Inner) -> Result<HashSet<TransactionI
         in_use.extend(engine.db.checkpoints(collection.id)?.iter().map(|intent| TransactionId(intent.id.0)));
     }
     in_use.extend(intent::outside(engine).iter().map(|record| record.id));
+    in_use.extend(crate::keeping::copy::transactions(engine)?);
     Ok(in_use)
 }
 

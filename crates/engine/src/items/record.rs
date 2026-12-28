@@ -10,7 +10,7 @@ use udm_storage::VersionEvent;
 
 use super::memory::OnDisk;
 use super::{content_changed, find, notes};
-use crate::{Inner, now_unix};
+use crate::{Inner, keeping, now_unix};
 
 /// The three facts about a folder, which change together.
 pub(crate) struct NewState {
@@ -79,6 +79,7 @@ pub(crate) fn record_state(
         (memory.on_disk, memory.interrupted, memory.gone) = (Some(OnDisk::Installed), None, false);
     });
     content_changed(engine, id);
+    keeping::copy::recorded(engine, id);
     Ok(base)
 }
 

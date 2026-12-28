@@ -27,12 +27,16 @@ pub(crate) fn storage_overview(engine: &Inner) -> Result<StorageOverview> {
             kept_versions += 1;
         }
         let stored = usage.collections.get(&id);
+        let copy_bytes = installation.base_build.and_then(|current| {
+            stored?.versions.iter().find(|version| version.build == current).map(|version| version.stored_bytes)
+        });
         items.push(ItemStorage {
             id,
             name: item.collection.name.clone(),
             installed_bytes: installation.applied_build.map(size_of).transpose()?.unwrap_or(0),
             history_bytes: stored.map_or(0, |stored| stored.history_bytes),
             profile_bytes: stored.map_or(0, |stored| stored.profile_bytes),
+            copy_bytes: copy_bytes.unwrap_or(0),
             logical_history_bytes,
             kept_versions,
         });

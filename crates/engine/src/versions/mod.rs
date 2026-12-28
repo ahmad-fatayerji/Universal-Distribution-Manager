@@ -261,7 +261,9 @@ pub(crate) fn list(engine: &Inner, id: CollectionId) -> Result<Vec<VersionInfo>>
             channel: channels.get(&build).copied(),
             peers,
             availability,
-            pinned: kept.get(&build).copied().unwrap_or(false),
+            // Files that another program replaced are not kept by a pin.
+            pinned: kept.get(&build).copied().unwrap_or(false)
+                && !matches!(&measured, Known::Measured(measured) if !measured.complete),
             full_size,
             file_count,
             kept_bytes: kept_bytes.get(&build).copied().unwrap_or(0),

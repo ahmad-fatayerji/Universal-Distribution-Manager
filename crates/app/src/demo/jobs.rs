@@ -61,6 +61,7 @@ fn phase(kind: JobKind, fraction: f32) -> (Phase, f32, f32) {
         JobKind::Preview => only(Phase::Planning),
         JobKind::CreatePatch => only(Phase::Compressing),
         JobKind::CleanUp => only(Phase::CleaningUp),
+        JobKind::KeepCopy => only(Phase::KeepingHistory),
         JobKind::Upload => only(Phase::Downloading),
         JobKind::Download | JobKind::AppUpdate if fraction < 0.8 => (Phase::Downloading, 0.0, 0.8),
         JobKind::Download | JobKind::AppUpdate => (Phase::Installing, 0.8, 1.0),

@@ -9371,6 +9371,7 @@ dependencies = [
  "udm-storage",
  "udm-transactions",
  "udm-updater",
+ "uuid",
 ]
 
 [[package]]

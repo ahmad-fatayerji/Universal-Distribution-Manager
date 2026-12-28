@@ -31,6 +31,7 @@ pub fn job_title(job: &JobInfo) -> String {
         JobKind::Share => format!("Sharing {what}"),
         JobKind::CleanUp if moves_kept_versions(job) => MOVING.into(),
         JobKind::CleanUp => "Freeing up space".into(),
+        JobKind::KeepCopy => format!("Keeping a copy of {what}"),
         JobKind::Recovery => format!("Recovering {what}"),
         JobKind::Invitation => format!("Accepting the invitation: {what}"),
         JobKind::Export => format!("Saving {what}"),
@@ -168,6 +169,7 @@ pub fn finished_news(job: &JobInfo) -> Option<(String, bool)> {
         (JobKind::Recovery, _) => format!("{what} is in order again"),
         (JobKind::Invitation, _) => format!("Accepted the invitation: {what}"),
         (JobKind::Export, _) => format!("Saved {what}"),
+        (JobKind::KeepCopy, _) => format!("Kept a copy of {what}"),
     };
     Some((text, true))
 }
