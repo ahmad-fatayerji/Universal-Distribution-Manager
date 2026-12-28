@@ -14,15 +14,15 @@ path = "src/main.rs"
 udm-api.workspace = true
 udm-core.workspace = true
 udm-engine.workspace = true
-anyhow.workspace = true
+udm-platform.workspace = true
+udm-sharing.workspace = true
 clap.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-tracing.workspace = true
-tracing-subscriber.workspace = true
 
 [dev-dependencies]
 udm-core = { workspace = true, features = ["testkit"] }
+udm-engine = { workspace = true, features = ["testing"] }
 tempfile.workspace = true
 
 [lints]

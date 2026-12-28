@@ -6,6 +6,10 @@ edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
 
+[features]
+# `udm_engine::testing`, for tests of this crate and of those above it.
+testing = ["dep:tempfile", "udm-core/testkit"]
+
 [dependencies]
 udm-api.workspace = true
 udm-core.workspace = true
@@ -22,13 +26,20 @@ udm-updater.workspace = true
 directories.workspace = true
 futures.workspace = true
 parking_lot.workspace = true
+postcard.workspace = true
+semver.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+tempfile = { workspace = true, optional = true }
 tokio.workspace = true
 tracing.workspace = true
+tracing-subscriber.workspace = true
 
 [dev-dependencies]
 udm-core = { workspace = true, features = ["testkit"] }
+# Itself, so that the tests in `tests/` find `udm_engine::testing`.
+udm-engine = { path = ".", features = ["testing"] }
+ed25519-dalek.workspace = true
 tempfile.workspace = true
 
 [lints]

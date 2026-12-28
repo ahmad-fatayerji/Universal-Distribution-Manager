@@ -1,0 +1,181 @@
+//! What is written down before an update touches anything, so that a crash can
+//! be recovered from and no stored block is without a claim.
+//!
+//! For a library item that is a checkpoint with the transaction's id. A folder
+//! outside the library cannot have one, so its record is a small file in the
+//! data folder.
+
+use std::fs;
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+use udm_core::release::SignedBytes;
+use udm_core::{BuildId, CollectionId, Error, ErrorKind, PackageId, ProfileId, Result, TransactionId, VersionClaim};
+use udm_storage::{Checkpoint, Owner};
+
+use super::intent_id;
+use crate::jobs::Task;
+use crate::{Inner, files, items, now_unix};
+
+/// Downloads that nobody came back for are given up after this long.
+const DOWNLOADS_KEPT_SECONDS: i64 = 30 * 24 * 60 * 60;
+const MAX_OUTSIDE_BYTES: u64 = 64 * 1024;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) enum Stage {
+    /// Data is being obtained; the folder has not been touched. Kept after a
+    /// failure so that the next attempt goes on where this one stopped.
+    Fetching,
+    /// A transaction was started, or has finished and is being recorded.
+    Applying,
+}
+
+/// The state an item is being brought to. The base version is the checkpoint's
+/// target.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(super) struct Intent {
+    pub stage: Stage,
+    /// The transaction holds downloaded data that a next attempt needs.
+    pub has_downloads: bool,
+    pub profile: Option<ProfileId>,
+    pub applied: BuildId,
+    /// The version that is replaced.
+    pub previous: Option<BuildId>,
+    pub keep_previous: bool,
+    pub patch: Option<PathBuf>,
+    /// Some files are rebuilt with differences, which only the patch has. All
+    /// else are blocks of the version, which others may have too.
+    pub needs_patch: bool,
+    /// What the patch says about versions, stored once it is installed.
+    pub claims: Vec<VersionClaim>,
+    pub release: Option<SignedBytes>,
+    /// Add-ons to switch off.
+    pub dropped: Vec<PackageId>,
+}
+
+pub(super) struct Pending {
+    pub transaction: TransactionId,
+    pub base: BuildId,
+    pub updated: i64,
+    pub intent: Intent,
+}
+
+fn pending(checkpoint: &Checkpoint) -> Result<Pending> {
+    let intent = postcard::from_bytes(&checkpoint.state)
+        .map_err(|_| Error::new(ErrorKind::Database, "the record of an update cannot be read"))?;
+    Ok(Pending {
+        transaction: TransactionId(checkpoint.id.0),
+        base: checkpoint.target,
+        updated: checkpoint.updated,
+        intent,
+    })
+}
+
+pub(super) fn save(
+    engine: &Inner,
+    collection: CollectionId,
+    transaction: TransactionId,
+    base: BuildId,
+    intent: &Intent,
+) -> Result<()> {
+    let state = postcard::to_stdvec(intent).map_err(|error| Error::internal(error.to_string()))?;
+    let id = intent_id(transaction);
+    engine.db.save_checkpoint(&Checkpoint { id, collection, target: base, state, updated: now_unix() })
+}
+
+pub(super) fn load(engine: &Inner, transaction: TransactionId) -> Result<Option<Pending>> {
+    engine.db.checkpoint(intent_id(transaction))?.as_ref().map(pending).transpose()
+}
+
+pub(super) fn remove(engine: &Inner, transaction: TransactionId) -> Result<()> {
+    engine.db.remove_checkpoint(intent_id(transaction))
+}
+
+/// Removes the intent and gives up what the store holds for the transaction.
+pub(super) fn discard(engine: &Inner, transaction: TransactionId) {
+    let discarded =
+        remove(engine, transaction).and_then(|()| engine.store()?.release_owner(Owner::Transaction(transaction)));
+    match discarded {
+        Ok(()) => engine.jobs.background.submit(Task::FreeSpace),
+        // Clean-up releases it later.
+        Err(error) => tracing::warn!(%error, "the data of an update could not be given up"),
+    }
+}
+
+/// The folder is as it was before the update. What was downloaded stays for the
+/// next attempt; without that there is nothing left to remember.
+pub(super) fn step_back(
+    engine: &Inner,
+    collection: CollectionId,
+    transaction: TransactionId,
+    base: BuildId,
+    intent: &Intent,
+) {
+    if !intent.has_downloads {
+        return discard(engine, transaction);
+    }
+    let fetching = Intent { stage: Stage::Fetching, ..intent.clone() };
+    if let Err(error) = save(engine, collection, transaction, base, &fetching) {
+        tracing::warn!(%error, "a download will not be continued");
+    }
+}
+
+/// The intents of one item. One that cannot be read is left alone.
+pub(super) fn of_item(engine: &Inner, collection: CollectionId) -> Result<Vec<Pending>> {
+    let checkpoints = engine.db.checkpoints(collection)?;
+    let readable = checkpoints.iter().filter_map(|checkpoint| {
+        pending(checkpoint).map_err(|error| tracing::warn!(%error, "an intent is ignored")).ok()
+    });
+    Ok(readable.collect())
+}
+
+/// Gives up what no next attempt is going to use: downloads that were started
+/// long ago, and updates that stopped before they changed anything and had
+/// nothing to download. Only while no update can be running.
+pub(super) fn expire(engine: &Inner) -> Result<()> {
+    for collection in items::collections(engine)? {
+        for old in of_item(engine, collection.id)? {
+            let is_of_use = old.intent.has_downloads && now_unix() - old.updated <= DOWNLOADS_KEPT_SECONDS;
+            if old.intent.stage == Stage::Fetching && !is_of_use {
+                discard(engine, old.transaction);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The record of an update of a folder that is not in the library.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(super) struct Outside {
+    pub id: TransactionId,
+    pub root: PathBuf,
+    pub name: String,
+    pub patch: PathBuf,
+    pub started: i64,
+}
+
+fn outside_dir(engine: &Inner) -> PathBuf {
+    engine.config.data_dir.join("outside")
+}
+
+fn outside_file(engine: &Inner, id: TransactionId) -> PathBuf {
+    outside_dir(engine).join(format!("{}.json", id.0.simple()))
+}
+
+pub(super) fn save_outside(engine: &Inner, record: &Outside) -> Result<()> {
+    files::write_json(&outside_file(engine, record.id), record)
+}
+
+pub(super) fn remove_outside(engine: &Inner, id: TransactionId) {
+    if let Err(error) = fs::remove_file(outside_file(engine, id)) {
+        tracing::warn!(%error, "the record of a finished update could not be removed");
+    }
+}
+
+/// Every readable record. A damaged one only loses the offer to continue.
+pub(super) fn outside(engine: &Inner) -> Vec<Outside> {
+    let Ok(entries) = fs::read_dir(outside_dir(engine)) else { return Vec::new() };
+    let paths = entries.flatten().map(|entry| entry.path());
+    let records = paths.filter(|path| path.extension().is_some_and(|extension| extension == "json"));
+    records.filter_map(|path| files::read_json(&path, MAX_OUTSIDE_BYTES)).collect()
+}
