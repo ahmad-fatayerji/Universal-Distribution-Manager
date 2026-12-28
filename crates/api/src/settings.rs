@@ -8,11 +8,14 @@ use crate::*;
 #[serde(default)]
 pub struct Settings {
     pub theme: ThemeChoice,
+    pub accent: AccentChoice,
     pub reduce_motion: bool,
     pub text_scale: TextScale,
 
     /// Where kept versions are stored. `None` uses the default location.
     pub history_folder: Option<PathBuf>,
+    /// Where new patches are saved. `None` leaves it to the app.
+    pub patch_folder: Option<PathBuf>,
     pub default_retention: RetentionPolicy,
 
     /// Turns on networking. Off until the user shares or accepts something.
@@ -41,9 +44,11 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             theme: ThemeChoice::System,
+            accent: AccentChoice::Graphite,
             reduce_motion: false,
             text_scale: TextScale::Normal,
             history_folder: None,
+            patch_folder: None,
             default_retention: RetentionPolicy::LatestOnly,
             sharing_enabled: false,
             upload_limit: None,
@@ -58,6 +63,20 @@ impl Default for Settings {
             block_kib: 64,
         }
     }
+}
+
+/// The colour of what is chosen, sewn and pressed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum AccentChoice {
+    /// No colour: black or white, as the theme needs.
+    #[default]
+    Graphite,
+    Teal,
+    SlateBlue,
+    Moss,
+    Amber,
+    /// The accent of Windows.
+    Windows,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
