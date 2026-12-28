@@ -251,9 +251,9 @@ impl<'a> Here<'a> {
                 || installs.iter().any(|job| matches!(job.state, JobState::Completed(_)))
                 || self.base(offer.collection)? == Some(offer.build);
             let fetched = offer.fetched || !installs.is_empty();
-            let not_now = offer.not_now && !installs.iter().any(|job| job.state.is_active());
-            if (had, fetched, not_now) != (offer.had, offer.fetched, offer.not_now) {
-                news.insert(offer.id, (had, fetched, not_now));
+            let after_all = offer.not_now && installs.iter().any(|job| job.state.is_active());
+            if (had, fetched) != (offer.had, offer.fetched) || after_all {
+                news.insert(offer.id, (had, fetched, after_all));
             }
         }
         if news.is_empty() {
@@ -261,10 +261,11 @@ impl<'a> Here<'a> {
         }
         ledger(self.engine).change(|ledger| {
             for offer in &mut ledger.received {
-                if let Some((had, fetched, not_now)) = news.get(&offer.id) {
+                // Only what is news: the user may have answered meanwhile.
+                if let Some((had, fetched, after_all)) = news.get(&offer.id) {
                     offer.had |= had;
                     offer.fetched |= fetched;
-                    offer.not_now &= not_now;
+                    offer.not_now &= !after_all;
                 }
             }
         })?;
