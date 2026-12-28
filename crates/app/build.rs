@@ -3,8 +3,10 @@
 //! gives it by default, so it gets the 8 MB that other systems give.
 //!
 //! It also puts the logo into the program as its icon, which GPUI shows on the
-//! window and the taskbar: a resource file with resource 1, written by hand so
-//! that no resource compiler is needed.
+//! window and the taskbar, and the name and version that Windows shows above a
+//! notification, in the Task Manager and in the list of startup apps, where it
+//! would otherwise be "udm.exe": a resource file with resource 1 of each, written
+//! by hand so that no resource compiler is needed.
 
 use std::path::Path;
 
@@ -13,6 +15,7 @@ const ICON: &str = "assets/udm.ico";
 
 const RT_ICON: u16 = 3;
 const RT_GROUP_ICON: u16 = 14;
+const RT_VERSION: u16 = 16;
 
 fn main() {
     println!("cargo::rerun-if-changed=build.rs");
@@ -70,5 +73,48 @@ fn resources(icon: &[u8]) -> Vec<u8> {
     }
     // GPUI loads resource 1 for the window.
     entry(&mut file, RT_GROUP_ICON, 1, &group);
+    entry(&mut file, RT_VERSION, 1, &version());
     file
+}
+
+/// Name and version as Windows keeps them (`VS_VERSIONINFO`).
+fn version() -> Vec<u8> {
+    let version = std::env::var("CARGO_PKG_VERSION").expect("cargo sets the version for build scripts");
+    let mut numbers = version.split(['.', '-', '+']).map(|part| part.parse::<u32>().unwrap_or(0));
+    let (major, minor, patch) = (numbers.next(), numbers.next(), numbers.next());
+    let number = [major.unwrap_or(0) << 16 | minor.unwrap_or(0), patch.unwrap_or(0) << 16];
+    // Its mark and own version; those of the file and of the product; which flags
+    // count, and none; for Windows; a program; then nothing more.
+    let fixed = [0xFEEF_04BD, 0x1_0000, number[0], number[1], number[0], number[1], 0x3F, 0, 0x4_0004, 1, 0, 0, 0];
+    let fixed: Vec<u8> = fixed.iter().flat_map(|part: &u32| part.to_le_bytes()).collect();
+
+    let texts = [("FileDescription", "UDM"), ("ProductName", "UDM"), ("FileVersion", &version)];
+    let texts = texts.into_iter().chain([("ProductVersion", version.as_str())]).map(|(name, text)| {
+        let text = wide(text);
+        node(name, true, (text.len() / 2) as u16, &text, [])
+    });
+    // US English in UTF-16.
+    let table = node("040904b0", true, 0, &[], texts);
+    let language = node("Translation", false, 4, &[0x09, 0x04, 0xB0, 0x04], []);
+    let parts = [node("StringFileInfo", true, 0, &[], [table]), node("VarFileInfo", true, 0, &[], [language])];
+    node("VS_VERSION_INFO", false, fixed.len() as u16, &fixed, parts)
+}
+
+fn wide(text: &str) -> Vec<u8> {
+    text.encode_utf16().chain([0]).flat_map(u16::to_le_bytes).collect()
+}
+
+/// One part of the version: its length, that of its value, whether that is text,
+/// its name, the value and the parts below it, each of which starts at a multiple
+/// of four bytes.
+fn node(name: &str, is_text: bool, length: u16, value: &[u8], parts: impl IntoIterator<Item = Vec<u8>>) -> Vec<u8> {
+    let mut node = [[0; 2], length.to_le_bytes(), u16::from(is_text).to_le_bytes()].concat();
+    node.extend(wide(name));
+    for part in std::iter::once(value.to_vec()).chain(parts) {
+        node.resize(node.len().next_multiple_of(4), 0);
+        node.extend(part);
+    }
+    let all = (node.len() as u16).to_le_bytes();
+    node[..2].copy_from_slice(&all);
+    node
 }
