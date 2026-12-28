@@ -4,7 +4,7 @@ Source of truth for every screen of UDM. It describes the look its owner picked 
 
 Parts marked **Drawn** were picked as drawings: build them exactly. Everything else continues the same language and was decided here.
 
-Contents: [What the app is](#what-the-app-is) · [Rules against clutter](#the-rules-against-clutter) · [Tokens](#tokens) · [Room](#room) · [The folder and its seam](#the-folder-and-its-seam) · [Pieces](#pieces) · [Motion](#motion) · [Moving around](#moving-around) · [Screens](#screens) · [Another device](#another-device) · [Dialogs](#dialogs) · [Start and end](#start-and-end) · [Words](#words) · [Keyboard and accessibility](#keyboard-and-accessibility) · [What cannot be promised](#what-cannot-be-promised) · [Where everything went](#where-everything-went) · [Before calling a screen done](#before-calling-a-screen-done)
+Contents: [What the app is](#what-the-app-is) · [Rules against clutter](#the-rules-against-clutter) · [Tokens](#tokens) · [Room](#room) · [The folder and its seam](#the-folder-and-its-seam) · [Pieces](#pieces) · [Motion](#motion) · [Moving around](#moving-around) · [Screens](#screens) · [Friends](#friends) · [Dialogs](#dialogs) · [Start and end](#start-and-end) · [Words](#words) · [Keyboard and accessibility](#keyboard-and-accessibility) · [What cannot be promised](#what-cannot-be-promised) · [Where everything went](#where-everything-went) · [Before calling a screen done](#before-calling-a-screen-done) · [Who builds what](#who-builds-what)
 
 ## What the app is
 
@@ -16,15 +16,15 @@ A quiet Windows tool for people with big folders. In this order of importance:
 4. **Add-ons** on top of a folder.
 5. Exchange versions with friends. Useful, optional, and out of the way until someone asks for it.
 
-Everything from 1 to 4 works alone, offline, without ever reading the word "friend".
+Everything from 1 to 4 works alone and offline. The word "friend" is met in two places then: *Offer to a friend…* in the menu of a folder, and below *Paste invitation*.
 
 **One picture carries the whole app:** a folder made of two pieces, the old version and the new one, held together by a seam with four heavy stitches. It is the logo, the folder page, the patch page and the progress. While UDM works, a thread runs up the seam and closes one stitch after another. That is the signature of the app, and the owner likes nothing better in it. Do not weaken it with a second progress bar beside it, and never let it run without real work behind it.
 
 Four rules follow from the picture:
 
 - **Old first, new second, everywhere.** The piece with the tab (upper left, or left) is the old or installed version, the other piece the new one. The same order holds in sentences ("V1.4.0 to V1.4.1"), menus and dialogs. The new one has the full tone, the old one the quieter tone.
-- **Pieces that touch are both on this PC. Pieces that stand apart belong to two devices.** Together with the words "Stays on this PC" or "Goes to" this shows at a glance where something ends up.
-- **On this PC it is one click.** Friends and devices show up only behind *Send to a device…*, in Settings, and in the "…" menu, and offer themselves only while sharing is on.
+- **Pieces that touch are both on this PC. A gap between them means another PC.** What comes from somebody stands right, as the new version. Whom I give to stands left, where the old version is, and mine stands right.
+- **On this PC it is one click.** A friend shows up only at the version that comes from them, in one line beside *Offer…*, on the offer page and in Settings, and only while sharing is on and there is somebody.
 - **Which version is older comes from evidence only.** If the order of two versions is not known, the installed one takes the first piece, and a sentence says that the order is not known.
 
 ## The rules against clutter
@@ -34,12 +34,12 @@ Checked in review. A screen that breaks one is not done.
 1. **One question per screen.** If it cannot be named in five words, split the screen.
 2. **At most one filled accent button** in view. Everything else is a neutral button, a quiet button or a menu entry.
 3. **No box inside a box.** A surface holds text and rows, separated by space or a 1 px line, never by more borders.
-4. **No badges or pills.** State is a word in muted text, with a 7 px dot in front of it only when it needs attention.
+4. **No badges or pills.** State is a word in muted text, with a 7 px dot in front of it only when it needs attention. A disc with a letter names a person; it never counts anything.
 5. **Say only what is not normal.** No "Ready", "Up to date", "None", "0 files". No empty sections.
 6. **A row has two texts:** a name, and one muted line or one muted value. The rest is one click away.
 7. **Helper text only where someone could lose something** or cannot guess the consequence. One sentence. Never explain a label by repeating it.
 8. **At most one notice per screen**, the most urgent one, and it speaks in the place it is about: in the piece of the folder, in the row, in the foot. There are no notice boxes above the content.
-9. Details (space needed, lists of files, who has it, ids) live behind **Details**, closed by default.
+9. Details (space needed, lists of files, ids) live behind **Details**, closed by default.
 10. When in doubt, leave it out and leave space. The owner's first words were "it feels too cramped".
 
 ## Tokens
@@ -80,6 +80,7 @@ Derived tones are mixed from these and from the accent, so that they follow both
 | `hole` | dark `surface_sunken`, light 10% `fg` in `bg` | `#171717` | `#dddddd` | A stitch that is not sewn |
 | `calm` | 28% `accent` in `surface`, 24% in light | `#5d5d5d` | `#c8c8c8` | A seam that is done |
 | `thread` | 50% `fg` in `surface` | `#8a8a8a` | `#8c8c8c` | The small chain of versions |
+| `face` | 19% `fg` in `surface` | `#4b4b4b` | `#d3d3d3` | The disc of a person |
 | `ghost` | 6% `accent` in `bg`, 4% in light | `#292929` | `#eaeaea` | The faint logo on the window |
 | `ghost_surface` | 5% `accent` in `surface`, 4% in light | `#2e2e2e` | `#f6f6f6` | The faint logo inside a folder |
 
@@ -98,7 +99,7 @@ The owner asked for their colour "in more places and also in the background logo
 | Amber | `#f5b461` `#2b1a00` `#f8c27e` | `#9a5200` `#ffffff` `#8a4a00` |
 | Like Windows | the shade Windows fills its own buttons with (Light 2), `#000000`, the shade as text | Dark 1, `#ffffff`, the shade as text |
 
-`accent_hover` is the accent with 8% of `bg` in it, which is visible for every accent and keeps 4.5:1 with `on_accent`. `accent_text` is for text in the accent colour and has 4.5:1 on `bg`, `surface` and `surface_raised`. With Graphite a link looks like text, so links are underlined under the pointer and always underlined inside a sentence. *Like Windows* is the very shade of Windows' own buttons and changes with it at once. The text on it is that of Windows, black in dark and white in light; only where that would not reach 4.5:1 is it the other one, so the shade itself is never moved. As text (`accent_text`) it is moved toward white or black until it has 4.5:1. Without a colour from Windows the entry is not offered.
+`accent_hover` is the accent with 8% of `bg` in it, which is visible for every accent. Where that would leave less than 4.5:1 for `on_accent`, it moves by 8% the other way, away from the colour of the words. `accent_text` is for text in the accent colour and has 4.5:1 on `bg`, `surface` and `surface_raised`. With Graphite a link looks like text, so links are underlined under the pointer and always underlined inside a sentence. *Like Windows* is the very shade of Windows' own buttons and changes with it at once. The text on it is that of Windows, black in dark and white in light; only where that would not reach 4.5:1 is it the other one, so the shade itself is never moved. As text (`accent_text`) it is moved toward white or black until it has 4.5:1. Without a colour from Windows the entry is not offered.
 
 ### Type
 
@@ -109,7 +110,7 @@ The owner asked for their colour "in more places and also in the background logo
 | Version name in a piece | 34 / 44, 600 Display. 28 / 36 in a tight window. 26 / 34 if it has more than 17 characters |
 | Headline of the foot | 26 / 34, 600 Display |
 | Name of the page or folder (tab), dialog title | 22 / 30, 600 Display |
-| Name of a device on the send page | 20 / 28, 600 Display |
+| Name of a person on the offer page | 18 / 26, 600 Display |
 | Body, buttons, names in rows | 15 / 22; names and section labels 600, buttons 500, the main button 600 |
 | Second line of a row, path, date, keys, title bar | 13 / 18 |
 
@@ -132,11 +133,11 @@ All measures are design pixels: window pixels divided by the text size factor. T
 | `row` | 68 | 60 |
 | Top of the tab, height of the tab row | 52, 68 | 48, 60 |
 | Text line, from the left of the surface | 92 (`pad` + 64) | 88 |
-| Text line on the create and send pages | 108 | 88 |
+| Text line on the create page | 108 | 88 |
 
 - **The text line.** On every page names, headings, rows and the foot begin on one vertical line. Tiles, the back arrow and marks stand to the left of it.
 - **Margins shrink first.** Then, below 900 wide, the text line moves to 76, tiles are 40, the parts of a folder become a menu (see [Folder page](#folder-page)), and what stands beside a button in a piece goes below it. Text wraps before anything is cut; only names and paths are shortened, in the middle, with the full text in a tooltip.
-- **Large windows.** Content is at most 1360 wide and centred. The folder is at most 560 high on the folder page and 640 on the create, send and apply pages; the foot follows it. Rows are at most 96 high. What is left over stays empty.
+- **Large windows.** Content is at most 1360 wide and centred. The folder is at most 560 high on the folder page and 640 on the create, offer and apply pages; the foot follows it. Rows are at most 96 high. What is left over stays empty.
 - **Very little room** (below 660 design pixels, only reached with larger text): commands beside the tab move into "…", and the chain of versions on Home is left out.
 - A page scrolls as a whole only if its fixed parts do not fit. Otherwise only its list scrolls, and the tab, the folder and the foot stay.
 
@@ -146,7 +147,7 @@ All measures are design pixels: window pixels divided by the text size factor. T
 
 ### Outline
 
-`L`, `R` are the left and right of the content column, `T` the top of the tab, `B` = `T` + tab row, `F` the lower edge. `W` is the width of the tab: its content, at least 270 (336 on the create and send pages; 300 there when tight).
+`L`, `R` are the left and right of the content column, `T` the top of the tab, `B` = `T` + tab row, `F` the lower edge. `W` is the width of the tab: its content, at least 270 (336 on the create page; 300 there when tight).
 
 ```text
 (L,T)────────(L+W,T)
@@ -159,7 +160,7 @@ All measures are design pixels: window pixels divided by the text size factor. T
 
 The slope of the tab is 45°. Every corner is rounded with 21, where two edges are too short for it with less. Coordinates lie on half pixels, so that the outline is one sharp pixel.
 
-**Whole:** the outline filled with `surface`. **Two pieces:** the same outline cut along the seam line; the old piece, with the tab, is filled with `piece_old`, the new one with `surface`. A whole folder has the faint logo inside when nothing stands there: `ghost_surface`, 760 square, cut off at the lower right, in the space right of the text.
+**Whole:** the outline filled with `piece`. **Two pieces:** the same outline cut along the seam line; the old piece, with the tab, is filled with `piece_old`, the new one with `piece`. **Hollow:** a left piece that is not there yet has `bg` inside and its outline in `border_strong`; it is filled the moment the folder exists. A whole folder has the faint logo inside when nothing stands there: `ghost_surface`, 760 square, cut off at the lower right, in the space right of the text.
 
 ### The seam line
 
@@ -167,10 +168,10 @@ It runs through the centre of the body (`B` to `F`). `h` is `F` − `B`, `w` is 
 
 | | Steep | Flat |
 | --- | --- | --- |
-| Where | folder page, apply, send to a device | create a patch |
+| Where | folder page, apply, offer | create a patch |
 | Angle to the horizontal | 72° | 20°, less if `h` is small: `atan(min(0.364, 0.78 × h / w))`, so that it always ends at the two sides |
 | Runs | from the lower left to the upper right | the same |
-| Passes through | the middle; on the send page 39% from the left | the middle |
+| Passes through | the middle; on the offer page 60% from the left | the middle |
 | Scale `k` | `h / 330`, between 0.62 and 1.3 | `h / 486`, between 0.75 and 1.3 |
 | Stitch: thickness, length, distance | 21`k`, 68`k`, 43`k` | 32`k`, 104`k`, 72`k` |
 | Corner of a stitch | 0.3 × thickness | 0.22 × thickness |
@@ -184,24 +185,31 @@ Four stitches lie across the line at a right angle, centred, at −1.5, −0.5, 
 
 | State | Pieces | Stitches and thread | Used for |
 | --- | --- | --- | --- |
-| **Rest** | touching | four in `hole`, no thread | two versions, nothing decided |
-| **Sewing** `p` | touching | thread and stitches in `accent`, up to `p` | get, go back, switch, restore, apply, create |
-| **Paused** `p` | touching | as sewing, standing still, at 50% opacity | a paused download |
-| **Done** | whole | complete, in `calm` | the result, until the page is left |
+| **Rest** | touching | four in `hole`, no thread | two versions on this PC, nothing decided; work of which it is not known yet how much it is |
+| **Sewing** `p` | touching; apart while it goes from one PC to another | thread and stitches in `accent`, up to `p` | get, go back, switch, restore, apply, create; a friend getting something from me |
+| **Paused** `p` | as before | as sewing, standing still, at 50% opacity | a paused download |
+| **Held** `p` | apart | as paused | some of a group have it and nobody is getting it at the moment |
+| **Done** | whole; on the offer page they stay apart | complete, in `calm` | the result, until the page is left |
 | **Stopped** | touching | the thread and two stitches in `calm`, two in `hole` | an interrupted update. A drawing, not a measurement |
-| **Apart** | 26 apart | four in `hole` across the gap | another device, or a version file from one |
-| **Waiting** | as before | the four breathe | work without a known amount |
+| **Apart** | 26 apart | four in `hole` across the gap | a version that is not here, whoever has it; an offer that is not made yet, not reached yet, or was answered "not now"; a version file as Old |
+| **Waiting** | apart | the four breathe | a person is waited for: offered and not answered, or an invitation that is not used yet |
 | **None** | whole | no stitches | only one version, lists |
 
-**Sewing.** `p` is `LiveProgress::overall`, from 0 to 1. The line has the length `len`; the thread reaches from its lower end to `x = len × p`. A stitch whose centre is at `c` begins when the thread touches it: `e = clamp((x − c + t/2) / (1.7 t), 0, 1)` with the thickness `t`; its length is `0.5 t + (length − 0.5 t) × e`, growing to both sides of the thread. At `p` = 1 the thread reaches the upper end.
+**Breathing means a person is being waited for. The thread only ever means bytes.** Never the one for the other: while UDM compares or reads and cannot say how much there is to do, the seam rests and the words say what it does.
+
+**Sewing.** `p` is `LiveProgress::overall`, from 0 to 1. The line has the length `len`; the thread reaches from its lower end to `x = len × p`, across the gap as well. A stitch whose centre is at `c` begins when the thread touches it: `e = clamp((x − c + t/2) / (1.7 t), 0, 1)` with the thickness `t`; its length is `0.5 t + (length − 0.5 t) × e`, growing to both sides of the thread. At `p` = 1 the thread reaches the upper end.
+
+**What somebody else gets.** For one person `p` is `done_bytes / total_bytes` as their own PC tells it. It may stand still for a minute; the thread then stands still too and is not hidden. For a group `p` is the average over its members without oneself: having it counts 1, getting it counts its part, everything else 0. It is *Sewing* while at least one is getting it, and *Held* in between. When the group grows it may become less; nothing else goes back.
 
 **Real, and smooth.** The value drawn follows the reported one within about 300 ms, never runs ahead of it and never goes back. Nothing is repainted while the end of the thread moves less than half a pixel: a job of three hours costs next to nothing.
 
-**A failed or cancelled job** goes back to *Rest* in 320 ms; the foot or the piece says what happened. The thread never turns red.
+**When a version has arrived** from another PC the two pieces close up and become whole: now it is on this PC.
+
+**A failed or cancelled job** goes back to *Rest*, or *Apart*, in 320 ms; the foot or the piece says what happened. The thread never turns red.
 
 ### The small seam
 
-**Drawn.** For rows, and for work that belongs to another page: 15 stitches of 4 × 14 with corners of 1.5, 7 apart, 158 wide (tight: 4.8 apart, 128 wide), on a 1 px line in `border_strong`. The first `round(15 p)` are in `accent`; each appears by growing from 20% of its height. Without a known amount the stitches that are there breathe. Beside it at the right: the amount or step in 13 muted, then a quiet ✕ *Cancel* if it can be cancelled.
+**Drawn.** For rows, and for work that belongs to another page: 15 stitches of 4 × 14 with corners of 1.5, 7 apart, 158 wide (tight: 4.8 apart, 128 wide), on a 1 px line in `border_strong`. The first `round(15 p)` are in `accent`; each appears by growing from 20% of its height. Without a known amount only the line is there, and the words beside it say the step. It breathes in one place only, while *Accept invitation* waits for the other person's PC. For a member of a group it has nine stitches and is 92 wide (tight: 4.5 apart, 72 wide). Beside it at the right: the amount or step in 13 muted, then a quiet ✕ *Cancel* if it can be cancelled.
 
 ### The chain of versions
 
@@ -213,7 +221,7 @@ One of each in `ui/`. A screen does not draw its own.
 
 | Piece | Measures |
 | --- | --- |
-| **Tile** | 44 square, radius 10, `tile` with a 1 px `border`, glyph 18 in `fg`; muted in quiet rows. 56 with corners of 14 and a glyph of 24 on the create and send pages (48 and 20 when tight). Glyphs come from the app's own icon set, never emoji |
+| **Tile** | 44 square, radius 10, `tile` with a 1 px `border`, glyph 18 in `fg`; muted in quiet rows. 56 with corners of 14 and a glyph of 24 on the create page (48 and 20 when tight). For a folder that is not here: no fill, a dashed outline of 1.5 in `fg_faint` and an arrow down in `fg_muted`. Glyphs come from the app's own icon set, never emoji |
 | **Neutral button** | 36 high, 18 at the sides, radius 10, `button`, outline `border` with `border_strong` below. `hover` lies over it |
 | **Get button** | the same in `tint` with an outline in `tint_border` and words in `on_tint`: gets a version from a row, where the main button would shout |
 | **Main button** | the same in `accent`, no outline. The one of a page or a piece is **big**: 44 high, 28 at the sides, in the foot at least 148 wide |
@@ -225,6 +233,12 @@ One of each in `ui/`. A screen does not draw its own.
 | **Row on the window** | `row` to 96 high, radius 14, `panel` with an outline; under the pointer `piece_hover` and `border_strong` |
 | **Row on a surface** | at least `row` high, no fill, a 1 px line in `border` between rows from the text line to the right; under the pointer `hover`, radius 14 |
 | **Chosen row** | `hover` and a bar of 3 at the left in `accent`, 22 from top and bottom |
+| **Disc** | a person or a group: round, `face`, the letter in `fg`, 600. 26 with a letter of 13 in lines and at buttons, 32 with 13 in dialogs and for members, 44 with 17 on the offer page. Always neutral: no colours, no pictures, no numbers. The letter is the first of the name; two letters as soon as another person one knows has the same first one ("Ro", "Ri"). A group has the glyph for people. **Not reachable:** no fill, an outline of 1.5 in `fg_faint`, the letter in `fg_muted`, and the word "Offline" or "is offline" near it. A disc never stands without a name or a sentence beside it; its tooltip has the name, and when they were last seen if they are offline |
+| **Several discs** | overlap by 6, with 2 of the ground around each; at most three, then "+2" in the same size on `tile` |
+| **Line with a disc** | a button in `fg_muted`, 36 high, 10 at the sides, moved 8 to the left so that the disc stands where a text would; `hover` and `fg` under the pointer |
+| **Name that can be changed** | the name of a version or a path (26 / 34) with a chevron of 14 beside it, one button with `hover` and radius 10, moved 10 to the left |
+| **Person row** | `row` high, radius 14, 16 at the sides; disc 44, 20, then the name and one muted line of 13; at the right a muted word and a quiet "…", which is there under the pointer, with the focus, or when chosen. Chosen like any row. Somebody who cannot be chosen has the name in `fg_muted`, 500 |
+| **Member row** | 46 high (tight 40), not a button: disc 32, centred below the disc of the group, the name in 600; at the right the small seam while it runs, and one word or amount |
 | **Menu** | `surface_raised`, radius 14, padding 8, 250 to 460 wide, 6 from what opened it, always 12 inside the window. Rows 52 high, 56 with a second line, 14 at the sides, radius 10; glyph, name, at the right a muted word or the key. Lines with 8 around them. More than eight choices: a search field on top, and it scrolls at 320 |
 | **Dialog** | see [Dialogs](#dialogs) |
 | **Toast** | centred at the lower `edge`, at least 56 high, one at a time: a sentence, a muted second one, at most one quiet button, ✕. Gone after 7 s, not while the pointer or the focus is on it |
@@ -244,16 +258,18 @@ One of each in `ui/`. A screen does not draw its own.
 | --- | --- |
 | Pointer over a control | 100 ms |
 | Segmented control | the chosen segment glides, 180 ms |
-| Menu, toast | fade and 4 or 8 px, 120 and 180 ms |
+| Menu | fades in where it stands, 120 ms |
 | Dialog, Settings | it and the dimmed page behind it fade in together where it stands, 180 ms, and out the same way. It does not slide, and nothing inside it moves on its own: the owner called the old way, where the box came down while its content went up, ugly |
+| Toast | fades and rises 8 px from the lower edge, 180 ms. Nothing else comes from an edge |
 | Section of Settings | the bar glides, the new content fades in where it stands, 180 ms |
 | Page | its content fades in, 260 ms; the frame does not move |
 | **Row of Home to folder page** | the row grows into the folder, and its name moves into the tab: 320 ms, `1 − (1 − t)^3.4`. Back the same way |
 | Seam and pieces between two pages or states | position, angle and gap glide, 380 ms, `1 − (1 − t)^4` |
+| Folder page to offer page | with them the version's name glides from the left piece to the right one, where it is the new one |
 | Done | the seam goes from `accent` to `calm` in 900 ms after 150 ms, and the pieces become one in 300 ms |
-| Waiting | each stitch 1 → 0.35 → 1 in 2.4 s, one 0.2 s after the other |
+| Waiting for a person | each stitch 1 → 0.35 → 1 in 2.4 s, one 0.2 s after the other |
 
-Only entering is animated where the toolkit cannot animate leaving. Nothing moves that nobody caused, except the seam at work.
+One calm movement at a time, never two against each other. Only entering is animated where the toolkit cannot animate leaving. Nothing moves that nobody caused, except the seam at work.
 
 **Reduce motion** (the setting, or Windows' own): nothing glides, fades or breathes. Shape and page are there at once. The seam still shows real progress, in quarters: the thread stands at the last full quarter and only whole stitches appear. The words beside it carry the exact amount.
 
@@ -275,7 +291,7 @@ There are no tabs, no side panels and no status bar. The window shows **one page
 ```
 
 - **Title bar:** 44 high, `bg`, no line below; logo, "UDM", the window buttons 46 wide. With sample data the muted words "Sample data" follow. The title for the taskbar is "Project Meridian — UDM".
-- **Pages:** Home; folder (Versions, Add-ons, Files); create a patch; send to a device; apply a patch; friends; activity. Short decisions, forms and the settings are dialogs.
+- **Pages:** Home; folder (Versions, Add-ons, Files); a folder that is not here; create a patch; offer to a friend; apply a patch; activity. Short decisions, forms and the settings are dialogs.
 - **The arrow** in the tab leads back to the page one came from; so do `Alt+Left`, the back button of a mouse, and `Escape` when nothing is open and nothing is being typed. Home has no arrow. The way back is remembered for 32 pages. Coming back restores the scroll position and the focus.
 - **The name in the tab** is a button on the folder and create pages. It opens the folders, last opened first, each with its installed version, then *Add a folder…*. Choosing one shows the same kind of page for that folder and does not lengthen the way back. On other pages the tab only names the page.
 - **Leaving never cancels.** No page asks "are you sure" and no job stops because one looks elsewhere.
@@ -286,10 +302,11 @@ There are no tabs, no side panels and no status bar. The window shows **one page
 | --- | --- | --- | --- |
 | Get, go back, switch, restore, apply | the large seam | the large seam | the row: small seam, amount, ✕ |
 | Creating a patch | the large seam | a line below the folder: "Creating the patch", small seam, amount, ✕; a click opens the page | the row, as above; a click on the seam opens the page |
-| Reading, checking, saving a version file, sharing | – | that line below the folder | the row |
+| Reading, checking, saving a version file | – | that line below the folder | the row |
+| A friend gets something from me | the large seam on the offer page | the line "Robin is getting it" beside *Offer…* | the row: small seam, disc, amount. No ✕: stopping it is a decision about somebody else and belongs to the offer page |
 | Work without a folder: freeing up space, moving kept versions, updating the app | where it was started | – | a word at the lower edge, see [Home](#home) |
 
-When work ends and its page is in view, the page says so. Otherwise a toast does, with one way on: "Patch created, 1.4 GB" *Show in folder*; "Project Meridian is now V1.4.2" *Open*. A failure elsewhere: its title and *Look*, which opens the page or Activity. A toast never offers to do something that cannot be undone.
+When work ends and its page is in view, the page says so. Otherwise a toast does, with one way on: "Patch created, 1.4 GB" *Show in folder*; "Project Meridian is now V1.4.2" *Open*. A failure elsewhere: its title and *Look*, which opens the page or Activity. A toast never offers to do something that cannot be undone. **What a friend does is not a toast**; it stands where it belongs and waits there. The exceptions: somebody offers something while *Tell me about new versions* is on, and somebody has become a friend.
 
 **Pages keep what was filled in.** A create page that was left is there as it was when it is opened again for the same folder; the apply page keeps its file and folder. It starts fresh after its work is done and it was left, or when it is opened with sides or a file of its own. One page per folder and one for folders outside UDM; at most 16 are remembered, and they last until UDM is closed.
 
@@ -317,41 +334,55 @@ While files are dragged over the window it dims, and in the middle stands "Drop 
 
 ```text
 Folders                                   [Apply a patch] [Create patch]
-5 on this PC, 181 GB
+4 on this PC, 193 GB
 
-▭ Project Meridian     ▪▪▪▪▪▪▪───────     0.9 of 1.9 GB  ✕        48 GB
-  V1.4.1
-▭ Orbital Sandbox      ▪┼┼■──□            [Get Milestone 12]      12 GB
+▭ Project Meridian     ▪▪▪▪▪▪▪───────              0.9 of 1.9 GB  ✕    48 GB
+  Getting V1.4.2 from Robin
+▭ Orbital Sandbox      ▪┼┼■──□         (R) Robin  [Get Milestone 12]   12 GB
   Milestone 11
-▭ Skyline Racers       ▪┼┼■                                       31 GB
-  Season 3
+┆↓┆ Skyline Racers     □                  (A) Alex  [Get it…]          31 GB
+  Season 3, not on this PC yet
+▭ Field Recordings     ┃┃┃┃┃──────         (K) 0.6 of 1.4 GB           86 GB
+  Autumn delivery, Kim is getting it
+▭ Winter Archive       ▪┼┼■                                            47 GB
+  V2.0, 3 of 5 have it
 
-+ Add folder   Friends                                         ⚙ Settings
++ Add folder                                                   ⚙ Settings
 ```
 
 - **Header** at `edge`, without a folder shape: the title and one muted line. At the right *Apply a patch* and the main button *Create patch*.
-- **A row** is one large button to the folder page: tile, name with the installed version below, chain, at most one button, size at the right. Columns: 44, 1.15 parts, 160, 1 part (at least 200), 64, with gaps of 20 (tight: 44, 1 part, 130, 170, 56, with gaps of 16). Rows are 12 apart (tight 10). They share the height that is there, between `row` and 96.
-- **The button** is the obvious next step and only there if there is one:
+- **A row** is one large button to the folder page: tile, name with the installed version below, chain, at most one button, size at the right. Columns: 44, 1.15 parts, 160, 1 part (at least 260), 64, with gaps of 20 (tight: 44, 1 part, 130, 246, 56, with gaps of 16). The header counts only folders on this PC. Rows are 12 apart (tight 10). They share the height that is there, between `row` and 96.
+- **The button** is the obvious next step and only there if there is one. A friend whose version it gets is named directly left of it: disc of 26, 8, the name, 16. If that does not fit the name goes first, then the button says *Get it*.
 
-| Folder | Second line | Button |
+| Folder | Second line | At the right |
 | --- | --- | --- |
-| Another version on offer that is not older | "V1.4.1" | *Get V1.4.2*. More than 16 characters: *Get it*, with the full name for screen readers and as tooltip |
-| Files changed | "V1.4.1, files changed" | – |
+| A version of it on offer that is not older | "V1.4.1" | disc, name, *Get V1.4.2*. More than 14 characters: *Get it*, with the full name for screen readers and as tooltip |
+| The same, but the folder only **looks like** the offered one | "V1.4.1" | disc, name, *Get V1.4.2…*, which opens [the page](#a-folder-that-is-not-here) that says where it goes |
+| Offered, and not on this PC | "Season 3, not on this PC yet", dashed tile, one hollow piece as its chain | disc, name, *Get it…* |
+| Whoever has it is offline | unchanged | hollow disc and "Robin is offline", no button |
+| Files changed | "V1.4.1, files changed"; in a folder of a launcher "V1.4.1, probably updated by Steam" | – |
 | Interrupted | dot, "Update interrupted" | *Resume or restore…* |
 | Not found | dot, "Not found" | *Find folder…* |
 | First reading | "Reading files" | small seam |
-| Working | what it is doing | small seam, amount, ✕ |
+| Working | what it is doing: "Getting V1.4.2 from Robin" | small seam, amount, ✕ |
+| A friend is getting mine | "V1.4.1, Robin is getting it" | small seam; disc and "0.6 of 1.4 GB", no ✕ |
+| I offered it to somebody | "V1.4.1, offered to Robin", or "V1.4.1, waits for Sam" while Sam was not reached | – |
+| It waits for an invitation | "V1.4.1, invitation not used yet" | – |
+| I offered it to a group | "V1.4.1, 3 of 5 have it", "nobody has it yet", "all 5 have it" | the small seam while somebody gets it |
+| That offer has ended | "V1.4.1, Robin has it too" or "V1.4.1, Robin said not now" | – |
 | Unknown | "Unknown version" | – |
-| Shared folder without files yet | "Nothing downloaded yet" | *Get …* |
+| In the library, but without files yet | "Nothing downloaded yet" | *Get …* |
 
+- **How an offer ended** stays there until the folder was opened once, then the line is the version again. This is the only news about it: no toast, no dot, no count.
+- *Not now* is not on Home, as the row has one button. A folder that is not here and was answered "not now" loses its row.
 - An offer that is older than what is installed is not announced here; it is one of the versions on the folder page.
-- **Order:** what waits for a decision first, then last opened first. An interrupted update of a folder that is not in UDM has a row too.
-- **Lower edge:** *Add folder* at the left and *Settings* at the right, quiet. *Friends* only while sharing is on, with a dot when something new was offered. Left of *Settings* one quiet line about work without a folder and about what failed: "Freeing up space, 38%", "1 task failed" with a dot, or for a minute "Freed 4.6 GB"; it opens Activity. Nothing to say, nothing there.
+- **Order:** what waits for a decision first, then last opened first. An interrupted update of a folder that is not in UDM has a row too. Of folders that are not here at most three have a row, the newest offers; the others are in *Add a folder*. A friend who offers a hundred folders must not fill the page.
+- **Lower edge:** *Add folder* at the left and *Settings* at the right, quiet. Left of *Settings* one quiet line about work without a folder and about what failed: "Freeing up space, 38%", "1 task failed" with a dot, or for a minute "Freed 4.6 GB"; it opens Activity. Nothing to say, nothing there.
 - **Many folders:** only the visible rows are drawn, the lower edge stays, the edge of the list fades where there is more. From nine folders on a magnifier stands left of *Apply a patch*; `Ctrl+F` works always. The field is 280 wide and takes its place; it looks at names and paths. Nothing found: "No folder is called “xyz”." `Escape` empties and closes it.
-- **No folders:** "What do you want to do?" and three rows in the same shape, 96 high: *Add a folder*, "Keep its versions and go back to them"; *Apply a patch*, "Update a folder with a file"; *Create a patch*, "From two folders on this PC"; their keys at the right. Below them, muted: "Or drop a folder or a patch anywhere." Nothing in the header.
+- **No folders:** "What do you want to do?" and three rows in the same shape, 96 high: *Add a folder*, "Keep its versions and go back to them"; *Apply a patch*, "Update a folder with a file"; *Create a patch*, "From two folders on this PC"; their keys at the right. Below them, muted: "Or drop a folder or a patch anywhere." Nothing in the header. Is a folder offered meanwhile, its row stands above the three.
 - **Loading:** nothing for 200 ms, then three empty rows. **Error:** the error in place of the rows; the header and *Settings* stay.
 
-*Get* on Home does what it does on the folder page and stays on Home.
+*Get* on Home does what it does on the folder page and stays on Home. `Ctrl+V` there, outside a field, is *Paste invitation* (see [Invitations](#invitations)).
 
 ### Folder page
 
@@ -359,68 +390,96 @@ Folders                                   [Apply a patch] [Create patch]
 
 #### Versions
 
-The folder with the steep seam: at the left the installed version, at the right the one that could come next.
+The folder with the steep seam: at the left the installed version, at the right the one that could come next. The pieces stand apart if that one has to come from another PC, and touch if all of it is here.
 
 ```text
 ╭ ←  Project Meridian ⌄ ╲
 │    D:\Games\Project…   ╲──────────────────────────────────╮
-│                              ▰                             │
-│      Installed              ▰        Available             │
-│      V1.4.1                ▰         V1.4.2                │
-│      Released November 30 ▰          Released December 28  │
-│                                                            │
-│      48 GB on this PC              [ Get V1.4.2 ] 1.9 GB from Robin
-╰────────────────────────────────────────────────────────────╯
+│                                ╱  ╱                        │
+│      Installed                ▰▰▰▰     (R) Robin offers     │
+│      V1.4.1                  ▰▰▰▰      V1.4.2               │
+│      Released November 30   ▰▰▰▰       Released December 28 │
+│                            ▰▰▰▰        “The new harbour …”  │
+│      [Offer…] (K) Kim has V1.4.0       [Get V1.4.2] Not now  1.9 GB
+╰───────────────────────────╯  ╰─────────────────────────────╯
        Other versions
   ▣    V1.4.0          Released October 14, 2026          On this PC
   ▣    V1.3.9        • Release date disputed              On this PC
-  ?    Unknown version Shared December 28, 2026    5.0 GB from Robin
+  ?    Unknown version Shared December 28, 2026    5.0 GB from Alex
 ```
 
-- **A piece** has a label (15 muted), the version's name, a date with its word (15 muted), and 28 below (tight 20) an action line of at least 44. The left text begins at the text line; the right one 112 from the middle (tight 92). The block is centred in height.
-- **Which version stands at the right:** the one that is on offer and not older; else the newest one that is known to be newer and complete on this PC (after going back). Otherwise the folder is whole, with the installed version alone and the faint logo.
+- **A piece** has a label (15 muted), the version's name, a date with its word (15 muted), and 28 below (tight 20) an action line of at least 44. The left text begins at the text line; the right one 112 from the seam (tight 92). **The two pieces share their lines:** label beside label, name beside name, date beside date, button beside button; what only one of them has leaves an empty space in the other. Together they are centred in height.
+- **Which version stands at the right:** the newest one that somebody offers me and that is not older; else another one that can be got and is not older; else the newest one that is known to be newer and complete on this PC (after going back). Otherwise the folder is whole, with the installed version alone and the faint logo.
 - **Height:** the folder takes what the list leaves, between 260 (tight 216) and 560. If the space below the tab row cannot hold 260, the label and two rows, the list folds into one row: "Other versions" and, muted, "V1.4.0, V1.3.9 and an unknown one ⌄". Unfolded, the folder takes its least height and the list scrolls.
 
-What the two pieces say:
+What the two pieces say. Where the left one is not named it is "Installed", name, date and [its action line](#the-installed-piece); where the seam is "as it was", the pieces stand as before, touching or apart.
 
 | Situation | Left piece | Right piece | Seam |
 | --- | --- | --- | --- |
-| Newer version on offer | Installed, name, date, "48 GB on this PC" | Available, name, date, **Get V1.4.2**, "1.9 GB from Robin" | rest |
-| The same, everything is here | the same | the button is **Update to V1.4.2**, beside it "On this PC" | rest |
-| Size not known yet | the same | "Size not known yet, from Robin" | rest |
-| Order not known | the same | under the date "Which one is newer is not known." | rest |
-| Alternative, or gone separate ways | the same | "Neither one is newer." | rest |
-| Nobody reachable has it | the same | no button; "Not available. Robin has it but is offline." | rest |
-| Nothing newer, or one version only | Installed, name, date, size | – | none |
+| Somebody offers a version | | disc, "Robin offers", name, date, their line in quotes, **Get V1.4.2**, quiet *Not now*, "1.9 GB" | apart |
+| The same, but the folder only looks like the offered one | | the same with **Get V1.4.2…**, which first shows [where it goes](#a-folder-that-is-not-here) | apart |
+| After *Not now* | | disc, "Available from Robin", the same, *Get V1.4.2* neutral, "1.9 GB" | apart |
+| It can be got without an offer | | "Available", name, date, **Get V1.4.2**, "1.9 GB from Robin" | apart |
+| All of it is here already | | as otherwise; the button is **Update to V1.4.2**, beside it "On this PC" | rest |
+| Size not known yet | | "At most 48 GB" if the size of the whole version is known, otherwise "Size not known yet" | apart |
+| Order not known | | under the date "Which one is newer is not known." | as otherwise |
+| Alternative, or gone separate ways | | "Neither one is newer." | as otherwise |
+| Whoever has it is offline | | hollow disc, "Robin offers", name, date, no button; "Robin is offline. You can get it once both PCs have UDM open." | apart |
+| Nothing newer, or one version only | | – | none |
 | No name known | "Unknown version" in `fg_muted` | | |
-| Nothing downloaded yet | "Nothing downloaded yet" | Available, name, date, **Get …** | rest |
-| Working out what changes | as before | "Comparing", *Cancel* | waiting |
-| Getting it | Installed | "Getting it from Robin", name, date, *Cancel*, *Pause* as a quiet button, "0.6 of 1.9 GB" | sewing |
-| Nothing to download | Installed | "Changing to it" | sewing |
+| Nothing downloaded yet | "Nothing downloaded yet" | Available, name, date, **Get …** | apart |
+| Working out what changes | as before | "Comparing", *Cancel* | as it was |
+| Getting it | | disc, "Getting it from Robin", name, date, *Cancel*, *Pause* as a quiet button, "0.6 of 1.9 GB" | sewing, apart |
+| Nothing to download | | "Changing to it" | sewing |
 | Going back | "Going back", the older version, *Cancel*, step | Installed, the newer version | sewing |
 | Restoring | "Restoring", *Cancel*, step | – (one piece, small seam in the action line) | none |
 | Paused | as above | "Paused", *Resume*, *Cancel*, amount | paused |
 | Cannot be cancelled now | as above | *Cancel* is off; "It cannot be cancelled right now." | sewing |
-| **Afterwards**, newer or not known | "Before", the earlier version, *Go back* | Installed, the new version, size | done |
-| **Afterwards**, gone back | Installed, the older version, size | "Before", the newer version, *Update to V1.4.1* | done |
-| Failed | Installed | the failure's title in place of the label with a `danger` glyph, its advice in place of the date, *Try again*, *Details* | rest |
+| **Afterwards**, newer or not known | "Before", the earlier version, *Go back* | Installed, the new version, its action line | done |
+| **Afterwards**, gone back | Installed, the older version, its action line | "Before", the newer version, *Update to V1.4.1* | done |
+| Failed | | the failure's title in place of the label with a `danger` glyph, its advice in place of the date, *Try again*, *Details* | as it was |
+| It was being got and is no longer offered | | "V1.4.2 is no longer offered", "Robin took it back or does not have it any more. Your files were not changed." | apart |
 | Interrupted | dot, "Updating was interrupted", name, "Nothing is lost." and the two buttons *Put everything back* and **Finish the update**, each only if it is possible | what it was changing to, if known | stopped |
 | Files changed | "Installed, files changed", name, "2 files are different and 1 file is missing", *Keep as a new version*, *Restore…* | as otherwise | as otherwise |
 | Found damaged by a check | "Some files are different", name, the count, *Restore…* | as otherwise | as otherwise |
 | Folder not found | dot, "Folder not found", name, "Was it moved, or is its drive disconnected?", **Find folder…** | – | none |
 | First reading | "Reading the files for the first time", small seam, amount, ✕ | – | none |
 
-"Before" stays until the page is left. It is there only if that version was kept: otherwise the folder is whole. Of several situations the most urgent one speaks, in this order: interrupted, not found, first reading, changed, damaged, add-ons switched off by an update ("Better Lighting was switched off by an update", *Review*, in the action line of the left piece), another version on offer.
+- **The friend's line** is at most three lines high here and 330 wide; a longer one ends in "…" and is whole in the tooltip. It is plain text: no links, no formatting, no line breaks.
+- ***Not now*** asks nothing. The version stays and can still be got. A toast says what happened: "Robin is told: not now", "You can still get it here." It has no *Undo*: getting it is the way back, and the engine has no other.
+- **Several offers for one folder:** the newest one that is not older than what is installed stands in the piece, the others are rows of *Other versions*.
+- **A folder of a launcher** (`LibraryItem::origin`) whose files have changed was most likely updated by it, and making a patch of that has to be effortless. The label is "Probably updated by Steam", **Keep as a new version** the main button, *Restore…* only if the version is kept here. Afterwards *Create patch* is filled in with the version before and the one now: its description is enough, the old files may be gone. If they are gone, "Before" stays without *Go back* and says "Steam has replaced its files, so you cannot go back to it."
+- **No longer offered** is said if the work failed and that offer is not among those that arrived here any more (`incoming_offers`). Whether it was taken back or the version is gone from that PC is not told, so the sentence names both.
+
+"Before" stays until the page is left. Apart from a folder that a launcher has updated it is there only if that version was kept: otherwise the folder is whole. Of several situations the most urgent one speaks, in this order: interrupted, not found, first reading, changed, damaged, add-ons switched off by an update ("Better Lighting was switched off by an update", *Review*, in the action line of the left piece), another version on offer.
+
+#### The installed piece
+
+Alone its action line is "48 GB on this PC". While [there is somebody](#who-sees-what) it is *Offer…*, big and neutral, which offers the installed version, and then **one** thing about friends as a *line with a disc*, the first that applies:
+
+1. "Robin is getting it" (no amount: it changes too often for a quiet page)
+2. "3 of 5 have it", for a group that has an open offer
+3. "Offered to Robin", "Offered to Robin and Kim"
+4. "Waits for Sam"
+5. "Robin said not now"
+6. "Robin has it too", only if `friend_versions` says so of the installed version
+7. "Invitation not used yet", with the glyph for a new person in place of a disc
+8. "Robin has V1.4.0", only if it is known to be older; people who are online first
+9. nobody to name: "48 GB on this PC", plain text
+
+A click on the line opens the offer page at that person or group. In a tight window it goes below the button. While the folder is working both make room for "48 GB on this PC". Where the piece has something of its own to settle (files changed, damaged, interrupted, not found), only those buttons stand there. Versions is the only part with something about friends; Add-ons and Files have nothing.
+
+#### Amounts and other versions
 
 **The amount** beside *Cancel* is the step in words with what it has done: "0.6 of 1.9 GB" while downloading or packing, "Reading files, 12 of 48 GB" while reading, and only the words in the other steps ("Checking", "Putting files in place"). If the time left is known: "0.6 of 1.9 GB, 4 minutes left". Percentages and speed are in Activity. What cancelling costs is said while it costs something: "Cancelling now puts every file back."
 
 **Other versions** are all that are not in the folder above. Rows as wide as the folder, without a line between them: tile, name (190 wide, 600), date, value at the right.
 
 - **Tile:** a clock for a version that was here before, a cloud with an arrow for one that has to be fetched, a question mark for an unknown one. Muted until the pointer is on the row.
-- **Value:** "On this PC", "1.9 GB from Robin", "Size not known yet", "Nothing to download", "Not available".
+- **Value:** "On this PC", "1.9 GB from Robin", "Size not known yet", "Nothing to download", "Not available". No discs in these rows; who has a version is in its details.
 - **Order:** newest first where that is known, as the engine gives it. Versions whose order is not known and those that went separate ways come last, 10 px apart from the rest.
 - **Dates** always with their word: "Released", "Shared", "First seen". Disputed: a dot and "Release date disputed". Two versions that would read the same on one day show the time as well.
-- Under the pointer or with the focus the value makes room for *Create patch* (quiet, only if the version's files are here) and the one action: *Go back* only for versions known to be older, *Update* for newer ones, *Get it* if something must be fetched, otherwise *Switch*. *Create patch* opens the create page with this version and the installed one, in the right order.
+- Under the pointer or with the focus the value makes room for *Offer…* (quiet, only while there is somebody and if the version is complete here), *Create patch* (quiet, only if the version's files are here) and the one action: *Go back* only for versions known to be older, *Update* for newer ones, *Get it* if something must be fetched, otherwise *Switch*. *Create patch* opens the create page with this version and the installed one, in the right order.
 - The list is drawn only where it is visible: a folder can have hundreds of versions.
 - Failed to load: the error stands in place of the list, and the folder above stays.
 
@@ -434,9 +493,9 @@ What the two pieces say:
 
 #### The "…" menu of a folder
 
-*Open in Explorer* · *Rename…* (in place: the name in the tab becomes a field with *Save name* and *Cancel*) · line · *Check files* · *Keep as a new version…* · *Save a version file…* · line · *Send to a device…* · *Keep previous versions* ▸ · *Free up space…* · line · *Apply a patch…* `Ctrl+O` · *Settings* `Ctrl+,` · line · *Remove from library…*
+*Open in Explorer* · *Rename…* (in place: the name in the tab becomes a field with *Save name* and *Cancel*) · line · *Check files* · *Keep as a new version…* · *Save a version file…* · line · *Offer to a friend…* · *New versions from Robin* ▸ · *Keep previous versions* ▸ · *Free up space…* · line · *Apply a patch…* `Ctrl+O` · *Settings* `Ctrl+,` · line · *Remove from library…*
 
-Entries that make no sense at the moment (a folder that is missing or busy) are off. *Keep previous versions* shows the seven choices, each with its meaning as second line and the chosen one marked. Fewer than before is confirmed, since versions can be lost with it.
+Entries that make no sense at the moment (a folder that is missing or busy) are off. *Offer to a friend…* is always in the menu, also for somebody alone: it is the way to the first friend. *New versions from Robin* is there only if somebody else offers versions of this folder, once for each of them: *Only show them*, *Tell me*, *Install them automatically…*. A folder follows one person at a time, so *Tell me* for Robin ends it for Alex. The last one is confirmed ("Whatever Robin offers for Project Meridian replaces the files on this PC without asking first. Only choose this for someone you trust completely."). *Keep previous versions* shows the seven choices, each with its meaning as second line and the chosen one marked. Fewer than before is confirmed, since versions can be lost with it.
 
 #### Add-ons
 
@@ -455,6 +514,28 @@ Entries that make no sense at the moment (a folder that is missing or busy) are 
 
 The drawing shows "Changes since V1.4.0" with a size for each file. The engine cannot tell that, so it is not there.
 
+### A folder that is not here
+
+**Drawn.** "Where does it go?" The folder page of a folder that does not exist yet, opened by *Get it…* on Home or from *Add a folder*.
+
+```text
+╭ ←  Skyline Racers  ╲
+│    Not on this PC…  ╲──────────────╮  ╭──────────────────────╮
+│                                   ╱  ╱   (A) Alex offers      │
+│     Goes to                      ▰▰▰▰    Season 3             │
+│     E:\Games\Skyline Racers ⌄   ▰▰▰▰     Released October 2   │
+│     A new folder, 212 GB free  ▰▰▰▰      [Get Season 3] Not now  31 GB
+╰───────────────────────────────╯  ╰────────────────────────────╯
+```
+
+- No segmented control, no *Create patch*, no "…". The tab is not a menu; below the name it says "Not on this PC yet".
+- **The left piece is hollow** until the folder exists.
+- **The place** is a *name that can be changed*. Its menu: the folder that looks like it, if there is one, "Looks like the same folder"; new folders below the places where the user's folders are, each with "A new folder"; line; *Another place…*. The free space is that of the drive chosen. Not enough: a dot and "It needs 31 GB, 12 GB are free.", and the button is off. Another choice holds only while the page is open. A long path in a tight window keeps its drive and its last name: `E:\…\Skyline Racers`.
+- **A folder looks like it** (`OfferedFolder::LooksLike`): it is chosen beforehand, the tab says "Check where it goes", the line "Looks like the same folder, with V1.4.0", and the left piece is filled. The size is then only what is missing. It is a suggestion, and never linked without this page.
+- *Get Season 3* links the folder (`link_shared_item`) and starts. The page stays: "Getting it from Alex", the seam sews, *Cancel*. At the end it is the folder page of that folder.
+- *Not now* leads Home, where the row is gone. Toast: "Alex is told: not now", "You can still get it under Add folder."
+- A folder that somebody shares without an offer (an older UDM on their side) opens the same page from *Add a folder*, with "Available from Alex" and without *Not now*.
+
 ### Create a patch
 
 **Drawn: "first what, then where".** "Which two versions?" The folder with the flat seam. In the tab the folder's name with a chevron and "Create patch" below; at the right of the tab row a quiet button *Options…*.
@@ -471,7 +552,7 @@ The drawing shows "Changes since V1.4.0" with a size for each file. The engine c
 │              ╱                              This PC        │
 │     ╱                                       Released Nov…  │
 ╰────────────────────────────────────────────────────────────╯
-       Turns V1.4.0 into V1.4.1   [▭ Send to a device…] [Create patch]
+       About 1.4 GB instead of 48 GB  [Offer to a friend…] [Create patch]
        Stays on this PC, in D:\Patches ⌄
 ```
 
@@ -479,18 +560,19 @@ The drawing shows "Changes since V1.4.0" with a size for each file. The engine c
 - **Where it is:** "This PC", "Another folder on this PC", "From a version file". An empty piece says "Choose" with "A version or a folder on this PC", for Old also "or a version file".
 - **The menus of the pieces:** the versions on this PC with their date, the installed one with the word "Installed"; *From another folder in UDM…*, a list with search; *Another folder on this PC…*; for Old also *A version file from somebody…*; *Swap old and new*, unless Old is a version file.
 - **Filled in when it opens.** From a folder: New is the installed version, Old the one before it; from a version's row that version and the installed one. Nothing is filled in if it is not certain which came before. Choosing one side fills the other only where the choice is as good as made. From Home it opens for the folder that was opened last if that has two versions here, otherwise empty.
-- **The foot** says what the patch does. The size is not known before it is made, and the page does not guess. The line button chooses the place: the last one, *Next to the folder*, *Documents*, *Choose place and name…*. If the name is taken the line reads "That name is taken, so this one gets a number."
+- **The foot** says about how large the patch will be: "About 1.4 GB instead of 48 GB" from `estimate_patch`, with "About" and "instead of" in `fg_muted` 400. It is always "About": it is worked out from the two lists of files, before anything is compressed. If a list is not here it says what the patch does: "Turns V1.4.0 into V1.4.1". The line button chooses the place: the last one, *Next to the folder*, *Documents*, *Choose place and name…*. If the name is taken the line reads "That name is taken, so this one gets a number."
 - **Options…** is a dialog with *Speed or size* (Fast, Balanced, Smallest), *Name* and *Notes*. Nobody has to open it.
 - **Not ready:** the headline says what is missing ("Choose the old version"), both buttons are off. The same on both sides: "These are identical. There is nothing to patch." A side that cannot be used says why in its last line, with a dot.
 - Choosing the folder is one thing, the order another: if New is known to be older than Old, the foot says "Goes back from V1.4.1 to V1.4.0" and it can still be made.
+- ***Offer to a friend…***, big and neutral, stands left of the main button only while [there is somebody](#who-sees-what), if New is a version of a folder in UDM and Old is no version file. It opens the offer page with New; the arrow leads back here with both sides as they were. Alone, the page has only *Create patch*.
 
 **Working.** The chevrons, *Options…* and both buttons go; the pieces stay and are no longer buttons. The seam is sewn. Foot: "Creating the patch", the amount below ("1.2 of 1.9 GB"), and *Cancel*, big and neutral. This is the picture the owner loves: large, calm, nothing else on it.
 
-**Done.** The pieces become one, the seam goes grey. Upper left: tile with a file, "Patch file", "V1.4.0 to V1.4.1", its place. Lower right: "Size", "1.4 GB", "Instead of 48 GB". Foot: "Patch created", "312 files changed, 41 added, 9 removed", *Show in folder*, and the main button *Done*, which leads back to where one came from. If Old was another folder on this PC, *Apply it there…* stands before *Show in folder* and opens the apply page with both filled in.
+**Done.** The pieces become one, the seam goes grey. Upper left: tile with a file, "Patch file", "V1.4.0 to V1.4.1", its place. Lower right: "Size", "1.4 GB", "Instead of 48 GB". Foot: "Patch created", "312 files changed, 41 added, 9 removed", *Show in folder*, and the main button *Done*, which leads back to where one came from. If Old was another folder on this PC, *Apply it there…* stands before *Show in folder* and opens the apply page with both filled in. If a friend is known to have exactly the Old version and was not offered New yet, *Offer to Robin* stands before *Done*: one click offers it and shows the offer page. Of several, the one who is online; nobody, no button.
 
 **Not done.** Cancelled: the page as before, with "Cancelled. Nothing was changed." as the line until something is changed. Failed: the failure's title and advice in the foot, *Details*, and *Try again*. Both sides turned out the same: "These are identical." and "There is nothing to patch."
 
-**A version file as Old** moves the pieces apart, since the old version is on another device: "Old", its file name, "From a version file". The line button then says "**A file to send back,** in D:\Patches ⌄", and afterwards "Patch created" with "Send it back. It opens in UDM."
+**A version file as Old** moves the pieces apart, since the old version is on another PC: "Old", its file name, "From a version file". The line button then says "**A file to send back,** in D:\Patches ⌄", and afterwards "Patch created" with "Send it back. It opens in UDM."
 
 ### Apply a patch
 
@@ -538,23 +620,11 @@ On the folder page the left piece says it with the two buttons (see the table th
 - Only putting back: only that button.
 - Only finishing: only that button, with "It takes what the folder holds now as its version."
 
-### Friends
-
-A page, reached from Home's lower edge while sharing is on, from the send page and from Settings. "Friends" in the tab; at the right *Invite…* and "…" with *Enter invitation…* and *New group…*. A whole folder, a list with up to three labels:
-
-- **Offered to you:** folders that are not on this PC yet. Tile, name, "From Sam, V1.4.2, 42 GB", the button *Get it…*. Below them, folders that are on this PC and can be followed: "Following Robin ⌄" or *Follow ⌄* with *Tell me about Robin's versions*, *Install Robin's versions automatically…* (confirmed), *Stop following*.
-- **Friends:** tile with a monitor, name, one muted line: presence, and what goes back and forth ("Online. Gets Project Meridian from you."). "…": *Stop sharing …* for each folder, *Block…* or *Unblock*, *Remove friend…*.
-- **Groups:** name, "5 members, Hollow Reach and Voxel Workshop"; a click opens the group.
-
-Opened for one folder (*Who can get this…* on the send page), it begins with that folder and who has access.
-
-**Sharing is off:** the page is one sentence and one button: "Friends can get versions straight from this PC, and you from theirs. Nothing is sent before you choose to." *Turn on sharing*. **On, but nobody yet:** "Invite someone first. No account is needed." *Invite…*, *Enter invitation…*. **Not connected:** one muted line at the top: "Connecting" or "On this network only".
-
 ### Activity
 
 A page, reached from the line on Home, from Settings, and with `Ctrl+J`. "What is UDM doing?" A whole folder with rows:
 
-- **Now:** title ("Downloading Orbital Sandbox"), below it the step, the small seam, at the right "35%, 68 MB/s, 4 minutes left", *Pause*, ✕. A click goes to its page, where there is one.
+- **Now:** title ("Getting Orbital Sandbox from Robin", "Robin is getting Project Meridian"), below it the step, the small seam, at the right "35%, 68 MB/s, 4 minutes left", *Pause*, ✕. A click goes to its page, where there is one.
 - **Waiting for you:** interrupted updates (*Resume or restore…*) and what failed, with a dot, its reason and advice: *Try again*, *Look again* where the change must be compared afresh, *Details*, ✕ *Remove from the list*.
 - **By day:** what is over, one line each: "Patch created for Project Meridian", "1.4 GB instead of 48 GB". At the end *Clear finished*.
 
@@ -562,79 +632,203 @@ Nothing yet: "What UDM does is listed here." No totals, no statistics.
 
 ### Settings
 
-**A popup, not a page**, over the dimmed page one was on: 760 × 560 in the middle, `surface_raised`, corners of 14, no folder shape. At the left, 212 wide, "Settings" and the sections *General, Storage, Sharing, Advanced, About & updates*, each 40 high with a glyph, the open one with the bar of 3; at the right the section's name, ✕, and its rows, which scroll on their own. A row has a name, at most one muted line, and the control at the right, with a 1 px line between rows. In a small window it keeps 24 to the edges; where that leaves less than 700, the sections stand above the rows without glyphs.
+**A popup, not a page**, over the dimmed page one was on: 760 × 560 in the middle, `surface_raised`, corners of 14, no folder shape. At the left, 212 wide, "Settings" and the sections *General, Storage, Friends, Advanced, About & updates*, each 40 high with a glyph, the open one with the bar of 3; at the right the section's name, ✕, and its rows, which scroll on their own. A row has a name, at most one muted line, and the control at the right, with a 1 px line between rows. In a small window it keeps 24 to the edges; where that leaves less than 700, the sections stand above the rows without glyphs.
 
-A click beside it, `Escape`, ✕ and `Ctrl+,` close it, and one is exactly where one was: nothing reloads, work goes on. The click beside it presses nothing below. **Everything is saved as it is changed**, and a value typed halfway is taken on closing if it is valid, so leaving never loses anything. *Free up space…* and *Keyboard shortcuts* open in its place and lead back to it.
+A click beside it, `Escape`, ✕ and `Ctrl+,` close it, and one is exactly where one was: nothing reloads, work goes on. The click beside it presses nothing below. **Everything is saved as it is changed**, and a value typed halfway is taken on closing if it is valid, so leaving never loses anything. *Free up space…*, *Keyboard shortcuts* and questions such as *Remove friend…* open in its place and lead back to it.
 
 | Part | Rows |
 | --- | --- |
-| **General** | Theme: *Windows, Dark, Light* · Accent colour: first *Like Windows* by name with a dot of its colour, then a dot of 22 in a target of 34 for each other, named by its tooltip; the chosen one with a ring of 2 in `fg` and its name as the line of the row ("Your Windows colour" for the first) · Text size: *Normal, Large, Larger* · Reduce motion · 24 of space · Kept versions, for new folders, with the meaning of the choice as its line, and *How many* or *Space limit per folder* below it where the choice needs it · Patches are saved in, with the folder · Sharing, "Exchange versions with friends" or, when off, "Nothing is sent or received." · **Window:** *When I close the window: Keep running in the tray* (at the start), *Quit UDM* · *When I minimise the window: To the taskbar* (at the start), *To the tray* · *Start with Windows*, off at the start, "Starts quietly in the tray."; off as well where the Task Manager turned it off, and turning it on here undoes that |
+| **General** | Theme: *Windows, Dark, Light* · Accent colour: first *Like Windows* by name with a dot of its colour, then a dot of 22 in a target of 34 for each other, named by its tooltip; the chosen one with a ring of 2 in `fg` and its name as the line of the row ("Your Windows colour" for the first) · Text size: *Normal, Large, Larger* · Reduce motion · 24 of space · Kept versions, for new folders, with the meaning of the choice as its line, and *How many* or *Space limit per folder* below it where the choice needs it · Patches are saved in, with the folder · Sharing, "Friends get what you offer them, and nothing else." or, when off, "Nothing is sent or received." · **Window:** *When I close the window: Keep running in the tray* (at the start), *Quit UDM* · *When I minimise the window: To the taskbar* (at the start), *To the tray* · *Start with Windows*, off at the start, "Starts quietly in the tray."; off as well where the Task Manager turned it off, and turning it on here undoes that |
 | **Storage** | the data bar of the disk · "4.6 GB can be freed", *Free up space…* · *By folder*, closed · *Where kept versions are stored*, *Choose folder…*, *Use the default*, or that they are being moved |
-| **Sharing**, only while it is on | *Name of this PC*, "Friends see this name." · *Tell me about new versions* · *Connection* · *Download limit*, *Upload limit* · *Friends and groups*, opens that page |
+| **Friends**, only while sharing is on | the friends and groups themselves, then what they see and the connection: see [Friends in Settings](#friends-in-settings) |
 | **Advanced** | *Speed or size* · *Block size* · *Find friends on this network* · *Connect through a server when needed* · *A server of your own* · *File for somebody who helps you*, *Export diagnostics…* · *ID of this PC* |
 | **About** | the version with its state and *Check now* or *Download and install* · *When there is an update* · *Channel* · *Keyboard shortcuts* · *Activity* |
 
-## Another device
+## Friends
 
-The app does not push anything to anybody. It can **offer** a folder to friends and groups; they get it when they want to. That is good, and the words say exactly that.
+UDM does not push anything to anybody. A version is **offered** to friends and groups; they get it when they want to, and their PC tells how far it is. Everything here follows from one picture, [a gap between the two pieces means another PC](#what-the-app-is): what comes from somebody is the new piece on the right, and when I give, mine is the new one and those who get it stand on the left. The thread runs across the gap while something goes over, the same thread on both PCs.
 
-### Send to a device
+There is no friends page, no list of news and no number. **One direction, one place, one button:** getting happens where the version stands, giving on the offer page and nowhere else. The clicks to count when it is built, from the folder page or, where it says so, from Home:
 
-**Drawn, with honest words.** Behind *Send to a device…* on the create page and in the "…" menu; the arrow leads back to either. The folder changes: the seam turns steep and the pieces move apart. In the tab "Send to a device" below the name.
+| | Clicks |
+| --- | --- |
+| Get from a friend | 1 on Home, 2 through the folder page |
+| Give to the likely friend | 2: *Offer…*, *Offer to Robin* |
+| Give to another friend or a group | 3 |
+| Give right after creating a patch | 1 |
+| The first friend, with sharing off | 3: "…", *Offer to a friend…*, *Turn on and copy invitation*. On the other side: *Add folder*, *Paste invitation*, *Accept* |
+| See who of a group has it | 1 |
+
+### Who sees what
+
+**There is somebody** while sharing is on **and** there is at least one friend or group, or an invitation that is still open (`AppStore::is_social`). Everything about friends shows only then.
+
+| | Alone, or sharing off | There is somebody |
+| --- | --- | --- |
+| Home | nothing | disc and name at a button; what became of an offer in the second line |
+| Folder, installed piece | "48 GB on this PC" | *Offer…* and one line |
+| Folder, "…" | *Offer to a friend…* | the same |
+| Row of a version | *Create patch*, *Go back* | also *Offer…* |
+| Create a patch | *Create patch* | also *Offer to a friend…* |
+| Settings | the row *Sharing*, "Nothing is sent or received." | also the section *Friends* |
+| Add a folder | *Paste invitation* | the same |
+
+So somebody alone meets the word "friend" twice: in one menu entry of a folder, and below *Paste invitation*, which has to be there for whoever is invited. No empty list, no hint, no dot, no dimmed entry. Turning sharing off hides all of it at once and deletes nothing.
+
+### The offer page
+
+**Drawn.** "Who gets it?" Reached by *Offer…*, by the line beside it, by *Offer…* on a version, by "…", from the create page and right after a patch. The arrow leads back to where one came from. In the tab "Offer to a friend" below the name; the steep seam at 60%, always apart; the foot at the normal text line.
 
 ```text
 ╭ ←  Project Meridian ╲
-│    Send to a device  ╲──────────────╮  ╭───────────────────╮
-│                                    ╱  ╱  Goes to            │
-│   ▣   Installed                   ╱  ╱ ▌▭ Robin             │
-│       V1.4.1                     ╱  ╱  ▌  Online, has V1.4.0│
-│                                 ╱  ╱     ▭ Sam              │
-│                                ╱  ╱        Offline          │
-╰───────────────────────────────╯  ╰   ▭ With a file          ╯
-       Offer V1.4.1 to Robin                          [ Offer to Robin ]
-       Robin gets it when it suits. Nothing changes there before that.
+│    Offer to a friend ╲──────────────────────╮  ╭────────────────╮
+│        Goes to                             ╱  ╱                  │
+│ ▌(R)   Robin                         …    ▰▰▰▰    Installed      │
+│ ▌      Online, has V1.4.0                ▰▰▰▰     V1.4.1 ⌄       │
+│  (S)   Sam                      Waits   ▰▰▰▰      Released Nov…  │
+│        Offline, has V1.3.9             ▰▰▰▰       ✎ Add a line…  │
+│  (∷)   Friday Crew      3 of 5 have it ╱  ╱                      │
+│        5 people                       ╱  ╱                       │
+│        ⚇ Someone new…   ⚇ New group… ╱  ╱                        │
+╰─────────────────────────────────────╯  ╰────────────────────────╯
+       About 1.4 GB for Robin                       [ Offer to Robin ]
+       Robin decides when to get it. Nothing changes there before that.
 ```
 
-- **Left piece:** what goes. Label "Installed", the installed version, "This PC", its date. An offer is always the folder as it is now; versions kept here can be got as well. If another version was chosen as New, the left piece says "New" with that version as long as *With a file* is chosen, since only a file can carry exactly that one.
-- **Right piece:** "Goes to", then rows, one chosen: friends who are not blocked, then groups, last *With a file*. Tile 52, name in 20 / 28, one muted line, 76 to 116 high (tight 60); more than fit scroll.
+**Left: who.** "Goes to" at the text line, then *person rows*, 12 from the left edge of the piece (tight 8), 116 free at the right for the seam (tight 96): friends the folder is shared with, other friends, groups, and last an open invitation. Blocked people are not there. The list scrolls between "Goes to" and the two quiet buttons below it, *Someone new…* and *New group…*; its edge fades over 44 where it goes on.
 
-| Row | Muted line | At the right |
+- **Muted line:** "Online" or "Offline", then ", has V1.4.0" · ", has the newer V1.4.2" · ", has an unknown version" · ", not shared yet" · nothing, if it is shared and nothing was heard. A group: "5 people", without oneself. An invitation: "Someone new", "Invited, until January 4, 2027"; its "…" has *Copy again*, which copies the same text, and *Withdraw invitation*, which ends the offer that waits for it as well.
+- **At the right**, only for rows that are not chosen, as the foot speaks about the chosen one: "Offered" · "Waits" · "0.6 of 1.4 GB" · "Has it" · "Not now" · "Offered V1.4.0" for another version · "3 of 5 have it".
+- **Cannot be chosen:** somebody who has a newer version; a group with which this folder is not shared yet and in which one is only a member: "5 people. Only some may offer here."
+- **Chosen when it opens:** the person of the line that was clicked; from the create page whoever has exactly the Old version. Otherwise the best match: online before offline, known to have an older version before not known, a person before a group, nobody who has it or was offered it already; with nobody, *Someone new*. It is a suggestion in a list, and nothing goes out before the button.
+
+**Right: what.** "Installed" or "On this PC", the version, its date. The name can be changed if more than one version is complete here. Not while an offer to the chosen one is open: then this is the version that was offered. *Add a line…* turns into a field, 240 wide, 140 characters, "A line for Robin"; it goes out with the offer and stands there in quotes afterwards. A version without a name has a field *Name* in place of the date, since the friend would read "Unknown version" too; it can be offered without one.
+
+#### The foot
+
+It says every state once, in words that stay true when the page is left.
+
+| State | Headline | Line | Buttons | Seam |
+| --- | --- | --- | --- | --- |
+| Not offered, their version known | "About 1.4 GB for Robin" | "Robin decides when to get it. Nothing changes there before that." | **Offer to Robin** | apart |
+| Not offered, not known | "At most 48 GB for Kim" | "Less if Kim has an older version. Nothing changes there before Kim gets it." | **Offer to Kim** | apart |
+| Not offered, offline | "About 2.6 GB for Sam" | "Sam is offline. It goes out once both PCs have UDM open." | *Create a file instead*, **Offer to Sam** | apart |
+| Not offered, a group | "V1.4.1 for Friday Crew" | "Each of the 5 decides when to get it. Nothing changes there before that." | **Offer to Friday Crew** | apart |
+| `NotReached` | "Waits for Sam" | "Sam is offline. It goes out once both PCs have UDM open." | *Take it back*, **Done** | apart |
+| `Offered` | "Offered to Robin" | "Robin decides when to get it. Keep UDM open until then." | *Take it back*, **Done** | waiting |
+| `Getting` | "Robin is getting it" | "0.6 of 1.4 GB" | *Take it back*, **Done** | sewing |
+| `HasIt` | "Robin has V1.4.1" | – | **Done** | done |
+| They have it without an offer | "Robin has V1.4.1" | "There is nothing to offer." | **Done** | done |
+| `NotNow` | "Robin said not now" | "Robin can still get it for as long as you offer it." | *Take it back*, **Done** | apart |
+| `AppTooOld` | "Offered to Robin" | "Robin's UDM is too old to answer, so you will not see here what becomes of it." | *Take it back*, **Done** | apart |
+| `available` is false | "V1.4.1 is no longer on this PC" | "Robin cannot get it now." | *Take it back*, **Done** | apart |
+| Offered with a group | as above | "Offered with Friday Crew." in place of the line | **Done** | as above |
+
+- **The size** is `download_bytes` of `friend_versions` for the installed version, otherwise `estimate_patch` from their version to this one; if neither is known "At most" with the size of the whole version. Sizes and names in `fg` 600, "About", "At most" and "for" in `fg_muted` 400.
+- While somebody who is online was not reached yet, the line of "Waits for Sam" is "It goes out in a moment."
+- *Create a file instead* is there only if a patch from their version can be made here, which is when `estimate_patch` gives a size.
+- *Offer to …* is also the yes to uploads (`allow_uploads`); the row *Sharing* in Settings says it once more. One person or one group at a time. Offering the folder to the same people again replaces the earlier offer, without a question.
+- **Before the first offer of a folder** a dialog asks about files that look private, once, if `SharePreview::sensitive` is not empty.
+- *Take it back* acts at once and asks nothing: nothing is lost by it, and it can be offered again. If it is being fetched, that stops.
+- *Done* leads to the folder page. The offer goes on without the page, over a restart as well, for as long as UDM runs. One that everybody has answered goes by itself after two weeks.
+
+#### A group
+
+Offering to a group opens its members in place of the list; so does a click on a group with an open offer, and the line on the folder page.
+
+```text
+   ←    All friends
+  (∷)   Friday Crew                        …
+  (R)   Robin                         Has it
+  (K)   Kim                           Has it
+  (J)   Jo          ┃┃┃──────  0.5 of 1.4 GB
+  (S)   Sam                Offline, it waits
+```
+
+"All friends" is a quiet row of 36 with an arrow; 10 below it the group with a disc of 44 and its name in 22 / 30; then *member rows*: first who has it, then getting, offered, not now, offline. The words at the right: "Has it", the amount, "Offered", "Not now", "Offline, it waits".
+
+Foot: "Offered to Friday Crew", "Each of them decides when to get it. Keep UDM open until then." as long as nobody has begun; then "3 of 5 have it" with who is missing: "Jo is getting it, Sam is offline." Two names at most, then the number: "3 are getting it". "Nobody has it yet", "All 5 have it". *Take it back* takes it back from everybody and is gone when all have it.
+
+#### Someone new, or sharing off
+
+**Someone new** takes the place of the list; with friends there is "← All friends" above it.
+
+| Moment | Left piece | Foot |
 | --- | --- | --- |
-| A friend | "Online", "Online, connection may be slower" or "Offline, last seen December 27, 2026", then ", has V1.4.0" if that device offers exactly one version of this folder | "Directly"; "Can get it already" if the folder is offered to them; "Has it already" if they offer the installed version |
-| A group | "Group, 5 members" | "Directly" or "Can get it already" |
-| *With a file* | "For anyone else. You pass it on yourself." | – |
+| Sharing off, nobody known | disc with the glyph, "Someone new" as large as a version's name, "This turns on sharing: friends can then get what you offer them, straight from this PC, and nothing else.", "They see you as" and a field with the name, 180 wide | "An invitation for one person", "Send it in a chat. It works once, for 7 days.", *Create a file instead*, **Turn on and copy invitation** |
+| Sharing on | the same; "You can then offer each other versions of your folders. Nobody gets anything else.", no name | the same with **Copy invitation**, without the file |
+| Copied | "Waiting for your friend. The invitation can be used once, until January 4, 2027. Whoever has it can use it." | "Invitation copied", "Send it in a chat. V1.4.1 is offered as soon as your friend has used it.", *Copy again*, **Done**. Seam waiting |
+| Used | the list, with the new friend chosen and offered to | "Offered to Robin", "Robin has used your invitation, and decides when to get it." |
+| Sharing off, friends known | disc of a group, "Your friends", "They can get what you offer them, straight from this PC, and nothing else." | "Sharing is off", "Your friends and what you offered are still here.", **Turn on sharing** |
 
-- **Chosen: a friend or group.** Foot: "Offer V1.4.1 to Robin", "Robin gets it when it suits. Nothing changes there before that.", main button *Offer to Robin*, and a quiet *What is shared…*. If the friend is offline the line is "Robin gets it when both PCs are online." and *Create a file instead* stands beside the main button.
-- **Chosen: with a file.** Foot: "A file for them", the line button "For V1.4.0, saved in D:\Patches ⌄", main button *Create file*. It makes the patch from Old to New on the same page, sewn like any other, with the pieces apart. "For …" matters: the file only works on that version. Its menu has the versions here and *A version file from them…*. A friend whose version is known and measured here brings it along.
-- **What has to be asked first** comes in a dialog, once: files that look private (*Review files*), and *Let them download from this PC*, "Uploading uses your connection while UDM is open." If the version has no name yet, the field for it is there too. If nothing is open, the button offers at once.
+One click turns sharing on, makes the invitation, ties the offer to it and copies it (`flows/invitation.rs`). If one of these fails sharing stays as it was, and the foot says why in place of its line. The engine keeps the offer with the invitation and makes it when somebody uses it, also after a restart. *Create a file instead* opens the create page.
 
-**After *Offer*:**
+#### A file instead
 
-| Moment | What is known | Seam | Foot |
+For a friend who is offline, or from a person's "…", if their version is known. It is made on this page: seam sewing, "Creating a file for Sam", the amount, *Cancel*. Then done: "Patch file for Sam", "V1.3.9 to V1.4.1, 2.6 GB, in D:\Patches", *Show in folder*, **Done**. It is made for the version Sam was last heard to have; the line names both, because it fits only that one.
+
+### Invitations
+
+An invitation is one line of several hundred characters beginning with `udm1`. **It is never shown for reading or typing.** One button copies it, one button pastes it. It works once, for seven days, and whoever has it can use it.
+
+- **What is copied**, so that the friend knows what to do with it: "Get versions of my folders with UDM. Open UDM, choose Add folder, then Paste invitation:", a line break, the invitation. The engine finds it inside a whole chat message of at most 64 KiB (`MAX_INVITATION_MESSAGE`); nothing longer is put into a field or handed on.
+- ***Paste invitation*** is in *Add a folder*, in Settings and, as `Ctrl+V`, on Home. UDM looks into the clipboard only then. What it finds decides what the dialog says, and looking changes nothing and turns nothing on:
+
+| Found | Title | Text and buttons |
+| --- | --- | --- |
+| Nothing | "There is no invitation to paste" | "Copy the whole message from the chat first, then try again.", *Cancel*, **Try again** |
+| One that can be accepted | "Alex invites you" | "You can then offer each other versions of your folders. Nothing comes to this PC without your yes." While sharing is off also "This turns on sharing. Alex sees your answers, and which version you have of a folder you share." and "Alex sees you as" with the field. *Cancel*, **Accept** |
+| Into a group | "Alex invites you to Friday Crew" | the same, and "Everybody in it sees who is in it." |
+| One's own | "This is your own invitation" | "Send it to a friend, it works on their PC.", *Copy invitation*, *Close* |
+| From a friend, or into a group one is in | "You and Robin are friends already", "You are in Friday Crew already" | *Close* |
+| From somebody blocked | "You have blocked Robin" | *Unblock…*, *Close* |
+| Too old | "This invitation has expired" | "Ask Alex for a new one.", *Close* |
+
+- *Accept* stands only where `InvitationInfo.standing` is `Acceptable` and it is not expired. The name is what the inviter's PC says about itself.
+- **Accepted:** "Connecting to Alex", "Alex's PC has to have UDM open now.", the small seam breathing, *Stop waiting*. The only place where a window waits for somebody else's PC.
+- **Not reached:** "Alex's PC cannot be reached", "Ask Alex to open UDM, then try again. The invitation still works until January 4, 2027.", *Cancel*, **Try again**. **Refused** (used, too old, withdrawn): the engine's own sentence, which is in `Failure::detail`, *Close*.
+- **Connected:** the window closes. What Alex offers stands on Home; only if that is nothing a toast: "You and Alex are friends now", "What Alex offers you shows up under Folders." On the inviter's side the offer page or the second line on Home says it, elsewhere a toast: "Robin is your friend now", "V1.4.1 is offered to Robin".
+- **Without a folder**, from Settings: a dialog "Invite someone" with **Copy invitation**, then "Copied. Paste it in a chat. It can be used once, until January 4, 2027, by whoever has it.", *Copy again*, **Done**.
+
+### Friends in Settings
+
+The section stands between *Storage* and *Advanced*, only while sharing is on. From top to bottom:
+
+1. The friends, then the groups, each at least 58 high, with a disc of 32, the name, one muted line and "…". The line of a friend names the folders that are shared, so that "who can see this?" has an answer: "Project Meridian, Orbital Sandbox and Skyline Racers", or "No folder shared". A group: "5 people". Nobody: "Nobody yet." An open invitation: "Someone new", "Invited, until January 4, 2027", with *Copy again* and *Withdraw invitation* in "…".
+2. *Invite someone…*, *Paste invitation*, *New group…*, side by side.
+3. **Blocked**, only if there is somebody, each with *Unblock*.
+4. **What friends see:** *Your name* · *Tell friends which version I have*, "Only of folders you share with them."
+5. **Connection:** *Connection* ("Online", "Connecting", "On this network only") · *Download limit*, *Upload limit* · *Tell me about new versions*.
+
+### Rare things
+
+Everything about one person or group is in the "…" of their row, on the offer page and in Settings (`flows/people.rs`). All questions are asked once and say what stays.
+
+| Entry | Where | Question | Said with it |
 | --- | --- | --- | --- |
-| Getting ready | the share job, with progress in reading | waiting | "Getting V1.4.1 ready", the amount, *Cancel* |
-| Offered | the friend has access | apart, at rest | "Offered to Robin", "Robin gets it when it suits. Keep UDM open until then.", *Stop offering*, **Done** |
-| Robin fetches | an upload of this folder with its bytes and the number of devices | waiting, in `accent` | "Sending to 1 device", "640 MB so far" |
-| It ends or breaks off | only that nothing is asked for any more | apart, at rest | as "Offered" |
-| Robin goes offline | presence | apart, at rest | the line becomes "Robin is offline. It works when both PCs are online." |
-| Robin's PC offers that version itself | that build has Robin among those who offer it | done, in `calm`, pieces apart | "Robin has V1.4.1" |
+| *Create a file for Robin* | offer page, if Robin's version is known and older | – | – |
+| *Stop sharing this folder…* | offer page, if it is shared | "Stop sharing Project Meridian with Robin?" | "What Robin has already stays there. You no longer see each other's version of it." For a group: "What people in it have already stays with them. They get nothing new of it from you." |
+| *Block Robin…* | both | "Block Robin?" | "Robin gets nothing from this PC any more, not through a group either. Robin is not told." In `danger` |
+| *Remove friend…* | both | "Remove Robin?" | "Offers between you end. The folders on both PCs stay as they are. You both stay in Friday Crew. To be friends again you need a new invitation." The third sentence only if it is so. In `danger` |
+| *Who is in it…* | a group | the dialog *Group*: the members, "Online" or "Offline" | "What you offer to it, all of them can get." Roles, removing a member and handing over are in here |
+| *Invite people…* | a group, only with the right to | *Someone new* with the group's name | "People in the group see who else is in it, and may get what is offered to it.", then "Send it to one person in a chat. The next one needs a new invitation." What they may do is under *Details*, *Member* at the start |
+| *Leave group…* | a group | "Leave Friday Crew?" | "You get nothing from the group any more, and it nothing from you. Your folders stay as they are." In `danger`. The owner first chooses, in the same question, who looks after it then |
 
-**There is no waiting for a yes and no "declined".** Nobody is asked, so nobody can say no; whoever does not want it does nothing. Therefore the page never says "Waiting for Robin", "Accepted", "Declined", "Sent" or a percentage. *Stop offering* asks "Stop offering Project Meridian to Robin?" and says "What they already have stays with them."
-
-**Sharing is off** (the default): the right piece has two rows. *Friends*, "Sharing is off, so nothing reaches another device.", at the right the button *Turn on sharing*; and *With a file*, which is chosen. **On, but no friends:** the first row is *Invite a friend…*. A new friend appears by itself.
+**New group:** "What you offer to a group, everybody in it can get.", a name, *Create group*. It is empty then: "Nobody is in Weekend Builders yet", "Everybody joins with an invitation of their own.", **Invite people…**. Friends cannot be put into a group: each of them has to accept an invitation. **Unblock** makes somebody what they were before.
 
 ### What the other person sees
 
-Nothing pops up over their work and nothing asks for an answer.
+An offer pops up over nothing and asks for no answer. It stands on Home, on the page of the folder or on that of [a folder that is not here](#a-folder-that-is-not-here).
 
-- **They have the folder** (the same one, or linked with it): on Home its row gets *Get V1.4.1*, on the folder page the right piece "Available". If they follow the sender and want to be told, also a toast: "Alex shared V1.4.1 of Project Meridian" *Open*.
-- **They do not have it:** a dot on *Friends* and a row under *Offered to you*. *Get it…* opens "Get Project Meridian": which version if there are several; where it goes: the folder that looks like the same thing ("Only a suggestion"), another one they already have, or a new, empty one; then *Compare and continue*, which leads to the folder page and the decision.
-- **They follow with "install automatically":** it is installed by itself if nothing has to be decided, otherwise it waits like any other offer.
-- **The sender is offline or closes UDM meanwhile:** the download fails with the engine's words, on the folder page with *Try again*. "Your files were not changed." Before it is started, the right piece says "Not available. Alex has it but is offline."
+- **While *Tell me about new versions* is on** there is also a toast: "Robin offers Milestone 12", "Orbital Sandbox", *Open*. If the window is not in view it is a notification of Windows with the same words and "Click to open it."; the click opens that folder's page. One that Windows would not show is not repeated, since Home shows the offer in any case.
+- **They follow with "install automatically":** a version is installed by itself if nothing has to be decided, otherwise it waits like any other.
+- **The sender goes offline or closes UDM meanwhile:** the work fails with the engine's words, on the folder page with *Try again*. "Your files were not changed."
+- **The sender takes it back meanwhile:** see "no longer offered" in the table of the folder page.
 
 ### Without a connection
 
-- **They need an update from me:** *With a file*. If I do not know what they have, they save a version file (their folder, "…", *Save a version file…*), send it to me, and I choose it as Old or drop it on UDM.
+- **They need an update from me and their version is known:** *Create a file instead* on the offer page, or *Create a file for Robin* in their "…".
+- **It is not known, or they are no friend:** they save a version file (their folder, "…", *Save a version file…*), send it to me, and I choose it as Old on the create page or drop it on UDM.
 - **They get my patch file:** a double click opens *Apply a patch* on their PC.
 
 ## Dialogs
@@ -645,26 +839,24 @@ The focus starts in the first field, otherwise on the main button, and on the wa
 
 | Dialog | Question and content |
 | --- | --- |
-| **Add a folder** | drop place, *Choose folder*, *Choose a file*, *Games found on this PC*; then the path with ✕, *Name*, a problem or "This is already in your library." with *Open it*. *Add* closes it: the row on Home shows the first reading; *Stop adding* is ✕ there and forgets the folder |
+| **Add a folder** | 460 wide, rows of `row` with a tile: *Choose a folder…*, "Or drop it on the window"; *Choose a file…*; *Games found on this PC…*; the folders others offer that have no row on Home, with a disc: "Skyline Racers…", "Season 3, Alex offers it"; *Paste invitation*, "From a friend, copied from a chat". After a folder was chosen: the path with ✕, *Name*, a problem or "This is already in your library." with *Open it*. *Add* closes it: the row on Home shows the first reading; *Stop adding* is ✕ there and forgets the folder |
 | **The decision** | see [above](#the-decision) |
 | **Update interrupted** | see [above](#an-interrupted-update) |
 | **Options for this patch** | *Speed or size*, *Name*, *Notes* |
-| **What is shared** | *Version name*, *Release date* ("Unknown"; a guess is offered beside it, *Use this date*), private files, consent, *Already offered to …*; *Details*: number, channel, notes, *This version follows V1.4.0* with the warning, how many files and what is left out, how access ends. Main button *Offer* |
+| **Private files** | once, before the first offer of a folder in which some look private: "2 files look private", their names, "They are offered too, unless you leave them out.", *Review files*, *Cancel*, **Offer anyway** |
 | **Add an add-on** | which folder, if not known; *Choose folder* or *Other ways* (a modified copy, what changed in this folder, an add-on file); then the files by kind with ticks and search, private-looking ones unticked, *Name*, *Add add-on*; then which profile gets it: "It is not switched on yet." |
 | **New, rename, duplicate a profile** | *Name*, and for a new one the add-ons that fit |
 | **Edit version** | *Name*, *Version number*, *Release date*, *Notes*; "Which release date is right?" with who says so; *Details*: where each value comes from |
 | **Newer or older** | *Compared with*, then "V1.4.2 is": *Newer, Older, An alternative, On a separate line, Not known*. A contradiction is explained and not saved |
-| **Get a shared folder** | see [What the other person sees](#what-the-other-person-sees); *Details*: *Tell me when Alex shares a new version* |
-| **Invite someone** | a friend or into a group, what they may do; then the text with *Copy invitation*, "Treat it like a password", when it expires; if sharing is off, *Turn on sharing* |
-| **Accept invitation** | *Paste*, who invites to what and which role, until when it is valid; "Accepting turns sharing on"; then waiting for the other PC with *Stop waiting*; "You and Sam are now friends." |
-| **Group**, **New group** | members with role and presence, *Invite someone…*, *Leave group…*, remove, change role, make owner, each with its question in the same dialog |
+| **Invite someone**, **Accept invitation** | see [Invitations](#invitations) |
+| **Group**, **New group** | see [Rare things](#rare-things): members with role and presence, *Invite people…*, *Leave group…*, remove, change role, make owner, each with its question in the same dialog |
 | **Free up space** | "You cannot go back to these afterwards:" and the versions by folder; what is left over from downloads; a warning if the wanted version is among them; *Free up 4.6 GB*, never by `Enter` |
 | **Keyboard shortcuts** | the list; no buttons |
 | **Confirmations** | a question as title, what will be gone and what stays as text, the verb as button. In `danger` if something is lost |
 
-Confirmed are: removing a folder from the library, removing a kept version, keeping fewer versions, keeping changes as a version, deleting an add-on or a profile, blocking or removing a friend, ending an offer, installing automatically, everything about members and owners of a group, closing while work runs.
+Confirmed are: removing a folder from the library, removing a kept version, keeping fewer versions, keeping changes as a version, deleting an add-on or a profile, blocking or removing a friend, stopping to share a folder with somebody, leaving a group, installing automatically, everything about members and owners of a group, closing while work runs.
 
-The waiting in *Accept invitation* is the only place where UDM truly waits for another person's PC.
+*Accept invitation* is the only window that waits for another person's PC. What waits for a person elsewhere breathes on its page and lets one go.
 
 ## Start and end
 
@@ -677,22 +869,31 @@ The waiting in *Accept invitation* is the only place where UDM truly waits for a
 
 ## Words
 
-Folder, version, patch, version file, add-on, profile, friend, group. *Create patch*, *Apply patch*, *Get V1.4.2*, *Go back*, *Update*, *Switch*, *Restore*, *Check files*, *Free up space*, *Offer*.
+Folder, version, patch, version file, add-on, profile, friend, group, invitation. *Create patch*, *Apply patch*, *Get V1.4.2*, *Not now*, *Go back*, *Update*, *Switch*, *Restore*, *Check files*, *Free up space*, *Offer*, *Take it back*.
 
 | Say | Not |
 | --- | --- |
 | Old, New (a patch); Installed, Available, Before (a folder) | From, To, source, target, base |
 | Stays on this PC, in D:\Patches | local, output folder |
-| Offer to Robin; Robin can get it | send, push, share with, accept, deliver |
+| Offer to Robin; Robin offers; Take it back | send, push, share with, cancel offer |
+| Get V1.4.1; Getting it from Robin | download, accept, receive |
+| Robin is getting it; Robin has V1.4.1 | uploading, sent, delivered, seen |
+| Robin said not now; *Not now* | declined, rejected, no |
+| Waits for Sam; it goes out once both PCs have UDM open | pending, queued, unreachable |
+| Invitation; Copy invitation; Paste invitation; Accept (only here) | code, link, key, token |
+| Someone new; friend; group; 5 people | contact, user, peer, member count |
+| Online, Offline | direct, relayed, connected |
 | Version file | file list, manifest, version information |
 | Kept on this PC | recorded, archived, retained |
-| Not available; Robin has it but is offline | missing blocks, no peers |
+| Not available; Robin is offline | missing blocks, no peers |
 
-Never: manifest, hash, chunk, delta, build id, peer, sync, retention, payload. The heading *Send to a device…* stays, since that is what people look for; the page behind it says *offer*.
+Never: manifest, hash, chunk, delta, build id, peer, device, sync, retention, payload. An own second PC is a friend like any other, since the engine knows no difference. Names stand at the beginning of a sentence where that is possible: "Robin decides when to get it."
+
+**For every sentence with a name in it:** does UDM know this right now, or did it know it once? What was heard once is a version ("Robin has V1.4.0"), never a behaviour ("Robin still has", "is behind", "has not answered").
 
 Sentence case. No exclamation marks, no full stop after labels and headlines. Buttons are verbs; "…" follows when a question or a choice comes first. Between a value and its place stands a comma, not a dot or a dash: "1.9 GB from Robin", "1.2 of 1.9 GB". Sizes and dates come from `udm_api::format`, `VersionLabel` and `DateLabel`. "Newer" and "older" only when `Relationship` says so. A date that is not a release date, or only an estimate, says so.
 
-**Sentences that are only sometimes true** are written from the facts, never from habit: "V1.4.1 stays on this PC" only if it is kept (by default UDM keeps only the installed one); "On this PC" only if all of it is here; "from Robin" only if Robin offers it now.
+**Sentences that are only sometimes true** are written from the facts, never from habit: "V1.4.1 stays on this PC" only if it is kept (by default UDM keeps only the installed one); "On this PC" only if all of it is here; "from Robin" only if it can be got from there now.
 
 ## Keyboard and accessibility
 
@@ -707,37 +908,44 @@ Sentence case. No exclamation marks, no full stop after labels and headlines. Bu
 | `Alt+Left`, back button of the mouse | Back |
 | `Ctrl+J` | Activity |
 | `Ctrl+,` | Settings, and closes them |
+| `Ctrl+V` | on Home, outside a field: *Paste invitation* |
 | `F1` | Keyboard shortcuts |
-| Arrows, `Home`, `End`, `Page` keys | through lists, menus and segments |
-| `Enter` | opens a row or menu; outside a control, the main button of the foot or dialog |
+| Arrows, `Home`, `End`, `Page` keys | through lists, menus and segments. On the offer page they choose the person at once |
+| `Enter` | opens a row or menu; outside a control, the main button of the foot or dialog. On the chosen person and in the field for a line or a name: the main button of the foot. On a group with an open offer: its members |
 | `Space` | the same as a click |
 | `Alt+Up`, `Alt+Down` | moves an add-on |
-| `Escape` | closes the menu, then the dialog, then the toast, then the details; then goes back |
+| `Escape` | closes the menu, then the dialog, then the toast, then the details, the field for a line, the members of a group or *Someone new*; then goes back |
 
-- **`Escape` never cancels work.** Neither does `Enter` start something that can lose files.
+- **`Escape` never cancels work.** Neither does `Enter` start something that can lose files, take an offer back or say *Not now*.
 - Everything is reachable with `Tab` in visual order: arrow, name, commands, old piece, new piece, list, foot. A list is one stop. What appears under the pointer also appears with the focus.
-- The focus is a ring of 2 in `fg`, outside a control, inside a row, and along the outline of a piece. After a button that had it is gone, the focus goes to the next thing to do, never nowhere.
-- Pieces are buttons with full names: "Old: V1.4.0, this PC, released October 14, 2026". The seam is a progress indicator with the name of the work and its value; its step is announced, the percentage is not. Tiles, the chain and the faint logo are decoration.
+- The focus is a ring of 2 in `fg`, outside a control, inside a row, and along the outline of a piece. After a button that had it is gone, the focus goes to the next thing to do, never nowhere. On the offer page it stands on the chosen person at first, on *Done* after offering, and on *Offer…* after coming back.
+- Pieces are buttons with full names: "Old: V1.4.0, this PC, released October 14, 2026". The seam is a progress indicator with the name of the work and its value; its step is announced, the percentage is not. A person row reads "Robin, online, has V1.4.0, offered", *Get* on Home "Get V1.4.2 from Robin". Tiles, discs, the chain and the faint logo are decoration.
 - Text has 4.5:1 in both themes with every accent, controls and their states 3:1. Nothing is told by colour or by the seam alone: the words beside it say the same.
 - Nothing smaller than 28 × 28 to click; rows and pieces are large on purpose.
 
 ## What cannot be promised
 
-Where a drawing shows more than the engine can do, this is what the app says instead. When the engine learns it, the line can go.
+Where a drawing shows more than the engine can do, or where one would like to say more than is known, this is what the app says instead. When the engine learns it, the line can go.
 
-| Drawn | True today | So the app |
+| Not | Because | So the app |
 | --- | --- | --- |
-| "1.4 GB instead of 48 GB" before the patch is made | the size is known only afterwards | says it afterwards |
-| *Send to Robin*, "Waiting for Robin", "Sending, 67%", "Sent" | access can be given and taken; an upload shows bytes and the number of devices, without names, total or outcome, and leaves no trace | offers, and says what it sees |
-| Sending exactly the chosen version | an offer covers the folder: the installed version, and the kept ones that are complete | says "Installed", and has *With a file* for the rest |
-| "1.4 GB, directly" for a device | what they would download is not known here | says "Directly" |
-| "Has V1.4.0" for every device | known only for devices that offer the folder back | says it only then |
+| "1.4 GB instead of 48 GB" as a fact before the patch is made | it is worked out from two lists of files, before anything is compressed; and only if both lists are here | says "About 1.4 GB"; without the lists, what the patch does. The exact size afterwards |
+| "Sent", "Delivered", "Seen" | an offer is known to have reached their PC; nobody knows if somebody read it | says "Offered to Robin" |
+| "Robin has not answered" | they may have got it another way, or told UDM not to say what they have | says "Offered to Robin", forever if need be |
+| "Sam gets it when he is online" | both PCs have to run UDM at the same time; there is no server between them | says "It goes out once both PCs have UDM open." |
+| "Robin has V1.4.0" for any folder | told only of folders the two share, only if Robin allows it, only as of the last contact, and by somebody who was only offered a version only after getting it | says "Online" and nothing after it; the tooltip has "Heard December 27, 2026". The first offer to somebody mostly says "At most 48 GB" |
+| "Robin still has V1.4.0", "is behind" | only a known order allows older and newer | names the version, and nothing if the order is not known |
+| A time ("in 5 minutes") or a percentage for somebody else's download | not known | shows bytes of bytes |
+| "Robin took it back", as a fact | an offer also goes when the version is gone from that PC; the engine tells no difference | says "V1.4.2 is no longer offered" and names both reasons |
+| Undo after *Not now* | the engine has none; getting it ends it | says "You can still get it here." |
+| What others in a group answered, to its members | only the sender hears it | says nothing |
+| That a file for Sam fits | it is made for the version last heard | names both versions |
+| That *Take it back* undoes a finished download | what they have stays theirs | takes the button away once they have it |
+| "V1.4.1 stays on this PC", about a friend's PC | depends on what their UDM keeps | says nothing |
+| "V1.4.1 stays on this PC", about this one | only if it is kept | says it only then |
 | "Update that folder right away" | there is no single step; a patch is made, then applied | offers *Apply it there…* afterwards |
 | "Changes since V1.4.0" with a size for each file | only counts and names, for a change that is about to be made | leaves it out |
 | A list of patches to choose from | patch files are not remembered | opens a file |
-| "V1.4.1 stays on this PC" | only if it is kept | says it only then |
-
-The accent and *Patches are saved in* need a place in the settings.
 
 ## Where everything went
 
@@ -749,9 +957,11 @@ Every function of the app before this design, and its place now. Nothing is left
 | Folder list, search, order, placeholders, error | Home |
 | Notice about an interrupted update | the folder's row, first in the list |
 | Tabs, `+` and its chevron | pages, the arrow, the folder list in the tab, Home, the shortcuts |
-| *People* button with a dot, side panel | *Friends* on Home's lower edge with a dot, Friends page |
-| Top part of People about the open folder | send page: who can get it; *Who can get this…* |
-| *Turn on sharing* | Settings, send page, Friends page |
+| *People* button with a dot, side panel | the offer page and Settings, Friends |
+| Folders on offer in People, *Get a shared folder* | Home, [a folder that is not here](#a-folder-that-is-not-here), *Add a folder* |
+| Following somebody's versions | *New versions from Robin* in the folder's "…" |
+| Top part of People about the open folder | the offer page: its rows and their "…" |
+| *Turn on sharing* | Settings, the offer page, accepting an invitation |
 | Status bar: running work | the seams; Home's lower edge; Activity |
 | Status bar: last result, confirmations such as "Renamed" | the page itself where one sees it, otherwise a toast |
 | Status bar: gear | Home's lower edge, "…" menu, `Ctrl+,` |
@@ -765,7 +975,7 @@ Every function of the app before this design, and its place now. Nothing is left
 | Progress, result, *Show in Explorer*, *New patch* | the same page: seam, foot. A new one starts after *Done* |
 | Apply a patch: patch, folder, *Your folders*, signature, caution | apply page |
 | Folder header: rename, open, summary | tab, "…" menu, the pieces |
-| *Create patch*, *Share* | tab row; *Send to a device…* in the "…" menu and on the create page |
+| *Create patch*, *Share* | tab row; *Offer…* in the installed piece, *Offer to a friend…* in the "…" menu and on the create page |
 | Check files, keep as a new version, export version information, keep previous versions, free up space, remove from library | "…" menu; *Export version information* is now *Save a version file* |
 | Notices of a folder (seven kinds) | the pieces, by the table on the folder page |
 | Versions list: value, one action, disputed dates, twins of one day, separate ways | the folder and *Other versions* |
@@ -775,9 +985,11 @@ Every function of the app before this design, and its place now. Nothing is left
 | Preview dialog | the decision, only when there is something to decide or to lose |
 | Progress dialog with pause, cancel, amount, speed, time left | folder page, create and apply page; speed in Activity |
 | Recovery dialog | folder page; the dialog from Home and Activity |
-| Settings dialog, five sections | the same popup in the new look, the same rows. *What to keep* and the switch for sharing are in General |
+| Settings dialog, five sections | the same popup in the new look, the same rows. *What to keep* and the switch for sharing are in General, *Friends* stands in place of *Sharing* |
 | All other dialogs | the same dialogs in the new look |
-| Share dialog | *What is shared…* on the send page; with whom is chosen on the page |
+| Share dialog: with whom, private files, consent, ending access | the offer page; the question about private files; *Offer to …* is the consent; *Stop sharing this folder…* |
+| Share dialog: name, number, date, channel, notes, what it follows | *Edit…* and *Newer or older…* of the version |
+| Invitations sent and received, groups, blocking, removing | [Invitations](#invitations), [Rare things](#rare-things) |
 | Drop hint, second start, "is waiting. Open it now?" | the same |
 | Start-up failure, "already running", saving details, closing question, closing cover, news after an update | [Start and end](#start-and-end) |
 | Shortcuts | the same keys. `Ctrl+Tab` goes through folders and `Ctrl+W` goes Home |
@@ -797,7 +1009,23 @@ Gone or different, on purpose:
 - Watch it work: several pictures while a job runs. The thread moves with the real amount; paused, cancelled, failed and finished look as described.
 - Leave the page in the middle, look at Home and the folder, come back.
 - Dark and light; Graphite and one colour; 1120 × 740, 760 × 560 and 1920 × 1080; text size *Larger*; Reduce motion; keyboard only.
-- Long names and paths, an unknown version, a disputed date, a hundred versions, no friends, sharing off.
+- Long names and paths, an unknown version, a disputed date, a hundred versions.
+- Alone, with sharing off: the word "friend" twice, and nothing else. With friends: two with the same first letter, a name of 40 characters, twelve friends and three groups, a group of fifty, a line of 280 characters in Arabic, an offer for a folder that looks like one here and is another.
+- Two copies with their own data folder: count the clicks against the table in [Friends](#friends). The friend goes offline in the middle, the sender closes UDM, both start again: the words are true before, during and after.
 - Count: filled buttons, boxes, sentences. Remove one of each and look again.
 - Read every word aloud. Is it true in this very state? Delete what nobody would miss.
 - Go through [Where everything went](#where-everything-went) for the part that was rebuilt.
+
+## Who builds what
+
+*For the two who build the rest at the same time. Whoever joins their work at the end removes this section.*
+
+| | Lane A: the folder and its flows | Lane B: what is around it |
+| --- | --- | --- |
+| Screens | folder page: Versions, details of a version, header, "…" menu; Home; create a patch; apply a patch; get, go back, switch, restore, interrupted updates | Add-ons, Files, Activity, all dialogs, Settings, start and end |
+| Friends | offering, receiving, answering: the lines and buttons on Home and the folder page, a folder that is not here, the whole offer page with groups, *Someone new* and *A file instead*, *Offer to Robin* on the create page, *New versions from Robin*, the toast and the notification about an offer | invitations (paste, accept, connect, *Invite someone*), groups (new, members, invite, leave), blocking, removing, stopping to share, Friends in Settings, *Paste invitation* and offered folders in *Add a folder* |
+| Files | `pages/home`, `pages/item/{mod,header,keep,notice,words,versions}`, `pages/{new_patch,apply_patch}`, `pages/{actions,sides,retention}.rs`, new `pages/offer`, `flows/change`, `flows/{recovery,run,progress}.rs`, `shell/tray.rs` for the notification | `pages/item/{profiles,files}`, `pages/activity.rs`, `panels`, `dialogs`, `flows/{people,invitation,add_folder}.rs`, `flows/import_addon`, `shell/{startup,closing}.rs` |
+
+- Lane A calls `flows/people.rs` and `flows/invitation.rs` and does not change them.
+- `ui/`, `theme.rs`, `store/`, `nav.rs` and the rest of `shell/` belong to both: only small additions, and each says so when it hands its work over.
+- `panels/people` and `pages/friends.rs` stay until lane A no longer needs their words, then they go. `dialogs/share` and `dialogs/link_item.rs` go with the pages that replace them.
