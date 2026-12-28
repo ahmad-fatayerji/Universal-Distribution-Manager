@@ -9,6 +9,7 @@ Read `PROJECT_SPEC_UDM.md` for *what*, `docs/ARCHITECTURE.md` for *how* and `doc
 - **Content is identity, everything else is a claim.** Never derive "newer" from hashes, sizes, counts, folder names or file times. Unknown versions are shown as "Unknown version". A date is always shown with what it is (Released, Shared, First seen, Installed, Last scanned).
 - **No panics on external input.** `unwrap`/`expect` only in tests or where an invariant is stated in the message. Use `udm_core::Error` with the right `ErrorKind`; the UI derives its wording from the kind.
 - **Bound everything**: memory, queues, counts, decompression. Stream files. Check `ctx.check()?` at least once per chunk.
+- **Local first in the UI.** Patches and versions on this PC are the app; friends and groups stay in the background. A screen that feels full is wrong (`docs/design/MASTER.md`, "The rules against clutter").
 - **Plain language in the UI.** "Update", "Check files", "Friend", "Free up space". Never manifest, hash, chunk, delta or BuildId outside *Advanced* and diagnostics.
 - **Never execute received content.** Never touch DRM, licensing or anti-cheat components.
 - Small modules, clear names, comments that explain *why*. No speculative abstraction, no dead code, no TODOs left behind.
