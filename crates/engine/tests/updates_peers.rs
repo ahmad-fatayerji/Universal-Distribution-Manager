@@ -50,7 +50,11 @@ fn shut(alex: &TestEngine, sam: &TestEngine) {
 fn what_was_downloaded_for_an_update_that_was_undone_is_not_downloaded_again() {
     let (alex, mut sam, id) = shared();
     publish(&alex, &sam, id, &version(2), "2", &[build(&version(1))]);
-    people::version(&sam, id, "2");
+    // Its number may arrive a moment before what it follows.
+    wait_for("the order of the versions", || {
+        let newer = matches!(people::version(&sam, id, "2").relationship, Relationship::Newer(_));
+        newer.then_some(())
+    });
     let shown = preview(&sam, kept_version(id, &version(2)));
     assert!(matches!(shown.relationship, Relationship::Newer(_)));
     assert!(shown.download_bytes > 0 && shown.unavailable_bytes == 0);
