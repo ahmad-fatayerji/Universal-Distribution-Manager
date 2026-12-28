@@ -483,6 +483,21 @@ The publisher need not send a reverse patch or have old bytes. The recipient alr
 
 When returning to V1, also preserve required V2-only data if the user intends to switch back later. An offline availability indicator must account for all target chunks/dependencies, not just the presence of a manifest.
 
+UDM can only capture what it replaces itself. A folder that a launcher or another program updates in place has already lost the old files when UDM learns of it, so keeping a previous or pinned version does not cover that case.
+
+#### Safety copy
+
+Per item, off by default: **Keep a copy so that I can go back after another program changes it** (naming the program where it is known, such as Steam). With it, UDM stores all of the installed version once, and after that only what changed whenever another state is recorded. With add-ons, these are the base version's original files.
+
+- Before turning it on, say the most it can take and the free space of the drive that holds it. Refuse, with the numbers, if it does not fit. A later copy that does not fit leaves the older state as it is and says so.
+- The copy is made in the background by a task that can be paused and cancelled, runs at low priority, goes on after a restart, takes every block by its content, and waits while the launcher is updating the folder.
+- Only what can really be restored is called available offline. Files replaced while the copy is made are not promised; what was complete before stays.
+- The version before the installed one stays while the option is on; the retention policy decides about the others.
+- A state that nobody recorded before the next update is not copied.
+- Turning it off removes nothing at once; *Free up space* names the copy and removes it.
+
+Without the option nothing changes.
+
 ### 8.3 Content-addressable storage
 
 - Use strong content hashes to identify immutable cached chunks.
@@ -502,7 +517,7 @@ Preserve metadata separately from bulk data. Delete exported/downloaded patch pa
 
 A publisher describes a release with a signed release record: version number and name, release date with its confidence, publication date, predecessors, publisher, channel, notes and BuildId. Predecessor links, not dates or publication order, establish order. The publisher confirms them. A record may have no known predecessor or, after a merge, several; histories may diverge and a collection may have several publishers.
 
-Keep version information independently of content: a build stays in the history after its old bytes are removed. A file list or release record is no promise that the version can be recovered; show availability from the data that is actually on this device or offered by reachable peers.
+Keep version information independently of content: a build stays in the history after its old bytes are removed. A version is called available offline only if every block is in the installed files or held in storage by something that lasts; data that cleanup or an unfinished download may drop does not count. A file list or release record is no promise that the version can be recovered; show availability from the data that is actually on this device or offered by reachable peers.
 
 For each version in the history the user can see its information, correct or annotate it, state how it relates to another, switch to it in either direction, keep or stop keeping it, and use it as the base of an offline patch.
 
@@ -924,6 +939,7 @@ Security-sensitive implementation details must be reviewed and tested before pro
 - [ ] Local capture of necessary rollback data before commit.
 - [ ] Offline V1 → V2 → V1 → V2 switching for retained versions.
 - [ ] Chunk store, reference accounting and safe garbage collection.
+- [ ] Optional safety copy of the installed version, to go back after another program updated the folder.
 - [ ] Version history with status labels, attributed relationships and contradiction refusal.
 - [ ] Persistent add-on packages with added, replaced and removed files, imported from a folder, a modified copy or an exported file without a duplicate installation.
 - [ ] Profiles composed into ordinary targets through the existing planner and transactions, with original-state recovery.

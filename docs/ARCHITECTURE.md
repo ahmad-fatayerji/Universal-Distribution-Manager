@@ -167,7 +167,7 @@ pub fn restore(root: &Path, ctx: &OpContext) -> Result<()>;
 
 All changed files are rebuilt and verified in staging before the first original is touched, so local source ranges stay valid and cancelling before *Installing* changes nothing. During *Installing* each replaced or removed original is first renamed into the transaction folder; it is deleted only after the committed state is verified.
 
-Work happens in `<root>/.udm/`, on the same volume, so that commits are renames. The scanner never reports that folder and `RelPath` never accepts it.
+Work happens in `<root>/.udm/`, on the same volume, so that commits are renames. The scanner never reports that folder and `RelPath` never accepts it. A folder outside the library, which a patch was applied to, keeps none of it: `tidy` removes the transactions while it holds the lock, the lock file only if nobody else has opened it by then, and folders only when empty; whoever takes the lock at that moment makes them again.
 
 ### udm-storage
 
@@ -198,7 +198,7 @@ Repositories on `Database` cover collections, installations, builds and manifest
 | `update` | Preview, install, recovery, following a publisher |
 | `packages` | Add-ons and profiles |
 | `patches` | Creating patches between any two local versions, inspecting them, version information files |
-| `keeping` | Retention, ownership of stored chunks, clean-up, storage overview |
+| `keeping` | Retention, ownership of stored chunks, safety copies, clean-up, storage overview |
 | `sharing` | Identity, friends, groups, invitations, sharing, offers of one version and their answers, the `Host` for peers, exchange of metadata |
 | `settings`, `app_update`, `diagnostics` | As named |
 | `files` | Replacing and reading the few small files that are not in the database |
@@ -232,6 +232,8 @@ On start, and before any job that relies on what is recorded, an *Applying* inte
 **Creating a patch.** Each side is a folder, or a version of a library item. A version's files are read from the folder where it has them and otherwise block by block from the folder and the chunk store; nothing is written for that. The new side must be complete, or the job fails: every block is checked against the version's list, so the patch cannot hold anything else. A folder of the library stands for the version it holds, without add-ons and without the user's own files, which must not reach others by accident. An update of either side that finished on disk but was not written down is settled first; one that stopped halfway has to be finished by the user. The patch is written under another name and renamed without replacing anything. Both folders are held while it is made.
 
 **Available offline** means that every block is in files of the installed version or in the chunk store, held there by a kept version, an add-on or the original files behind one. The user's own files in the folder do not count, since they can go without anyone being asked. Neither do stored blocks that nobody holds (the next collection removes them, which follows an update in the background) or that only an unfinished download holds (given up after 30 days). A version is not called available before that has been looked at; for kept versions the list waits for it.
+
+**Safety copy.** A kept version protects against updates by this app, which saves what it replaces. It cannot protect against a launcher that changes the folder. With the safety copy of an item (off by default) the installed version is stored in full as soon as it is recorded, as a kept version of its own. It is made by an ordinary job at low priority that reads the folder file by file without taking it from others, waits while a launcher is updating, and takes each block by its content, so that a file that changed on the way gives only less, never something wrong. Until it is complete the blocks belong to a transaction and nothing is listed; a restart goes on from them. A copy that does not fit, or that the files changed under, leaves what was complete before. While the option is on, the version before the installed one stays whatever the retention policy says. A state that nobody records between two updates is not copied.
 
 **Freeing space** needs a preview of the same scope and removes no version and no download that it did not list. A stricter setting alone removes nothing until the next update of that item.
 
