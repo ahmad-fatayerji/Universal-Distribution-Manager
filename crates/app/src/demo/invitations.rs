@@ -136,6 +136,10 @@ impl State {
         Ok(())
     }
 
+    pub(super) fn awaits_somebody(&self) -> bool {
+        self.invites.iter().any(|invite| invite.used_in.is_some())
+    }
+
     /// Kim uses what was made in the app, once it has been out for a while.
     pub(super) fn use_invitations(&mut self, seconds: f32, events: &mut Vec<Event>) {
         let mut due = Vec::new();

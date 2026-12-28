@@ -48,8 +48,10 @@ fn sample_failure() -> Error {
     Error::new(ErrorKind::Database, "sample failure asked for with --demo-state error")
 }
 
+/// Something in the sample world happens with time: a job, or somebody who is
+/// about to use an invitation.
 fn running(state: &State) -> bool {
-    state.jobs.iter().any(|job| matches!(job.info.state, JobState::Running(_)))
+    state.jobs.iter().any(|job| matches!(job.info.state, JobState::Running(_))) || state.awaits_somebody()
 }
 
 impl DemoBackend {
