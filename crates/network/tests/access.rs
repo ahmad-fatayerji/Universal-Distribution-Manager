@@ -13,7 +13,7 @@ use udm_core::version::{MetadataSource, VersionFact};
 use udm_core::{
     BlobRef, BlobSource, BuildId, CollectionId, Confidence, ErrorKind, MemoryBlobs, OpContext, VersionClaim,
 };
-use udm_network::{BuildOffer, CollectionOffer, ConnectionState, Event};
+use udm_network::{BuildOffer, CollectionOffer, ConnectionState, Event, Relays, Settings};
 
 #[test]
 fn two_devices_exchange_offers_a_manifest_and_blobs() {
@@ -153,4 +153,43 @@ fn a_hash_is_not_a_permission() {
         let error = remote.prepare(&secret, &OpContext::detached()).unwrap_err();
         assert_eq!(error.kind(), ErrorKind::MissingData);
     }
+}
+
+#[test]
+fn a_device_is_found_at_the_same_port_after_a_restart() {
+    let (first, other) = (Device::new(11), Device::new(12));
+    let (port, hints) = (first.node.port(), first.node.address_hints());
+    assert_ne!(port, 0);
+    first.node.stop();
+    drop(first);
+    let again = Device::with(11, Settings { port, ..settings() });
+    assert_eq!(again.node.port(), port);
+    other.node.add_address(again.id(), &hints).unwrap();
+    other.node.ping(again.id()).unwrap();
+    // Something else may have it by then, which is no reason to stay offline.
+    let second = Device::with(13, Settings { port, ..settings() });
+    assert!(second.node.port() != 0 && second.node.port() != port);
+}
+
+#[test]
+fn a_port_can_be_kept_on_all_interfaces() {
+    let everywhere = |port| Settings { bind: None, port, ..settings() };
+    let first = Device::with(14, everywhere(0));
+    let port = first.node.port();
+    first.node.stop();
+    drop(first);
+    let again = Device::with(14, everywhere(port));
+    assert_eq!(again.node.port(), port);
+    let second = Device::with(15, everywhere(port));
+    assert!(second.node.port() != 0 && second.node.port() != port);
+}
+
+#[test]
+fn a_relay_that_does_not_answer_does_not_count() {
+    assert!(!Device::new(9).node.has_relay(), "switched off");
+    // Nothing listens there.
+    let relays = Relays::Custom("http://127.0.0.1:9".into());
+    let device = Device::with(10, Settings { relays, ..settings() });
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(!device.node.has_relay());
 }

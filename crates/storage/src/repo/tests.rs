@@ -478,3 +478,132 @@ fn settings_of_a_newer_app_are_not_lost() {
     let version = db.read(|c| crate::repo::optional(c, "SELECT version FROM settings", [], |r| r.get(0))).unwrap();
     assert_eq!(version, Some(7), "still marked as written by the newer app");
 }
+
+#[test]
+fn a_collection_goes_on_under_the_id_of_a_shared_one_with_everything_it_has() {
+    let (dir, db) = database();
+    let store = std::sync::Arc::new(crate::ChunkStore::open(&dir.path().join("history"), &db).unwrap());
+    let (old, new) = (collection(&db), collection(&db));
+    let installation = Installation {
+        id: InstallationId::new(),
+        collection: old,
+        root: dir.path().join("game"),
+        scope: udm_core::scope::TrackedScope::default(),
+        chunking: ChunkingParams::DEFAULT,
+        origin: None,
+        base_build: None,
+        active_profile: None,
+        applied_build: None,
+        last_scan: None,
+        last_check: None,
+    };
+    db.save_installation(&installation).unwrap();
+    db.record_version(old, build(1), VersionEvent::Installed, 20).unwrap();
+    db.record_version(new, build(1), VersionEvent::Seen, 10).unwrap();
+    db.record_version(new, build(2), VersionEvent::Seen, 30).unwrap();
+    let friend = DeviceId([9; 32]);
+    let claim = |name: &str, contributor, source| VersionClaim {
+        build: build(1),
+        fact: VersionFact::Name(name.into()),
+        source,
+        confidence: Confidence::UserConfirmed,
+        contributor,
+        recorded_unix: 1,
+    };
+    db.record_claim(old, claim("mine", None, MetadataSource::Person)).unwrap();
+    db.record_claim(new, claim("theirs", Some(friend), MetadataSource::Person)).unwrap();
+    db.record_claim(new, claim("released", Some(friend), MetadataSource::Release)).unwrap();
+    db.keep_version(old, build(1), true).unwrap();
+    db.share_with(old, SharedWith::Friend(friend)).unwrap();
+    let profile = db.create_profile(old, "with extras", &[]).unwrap();
+    db.set_installed_state(installation.id, Some(build(1)), Some(profile), Some(build(1))).unwrap();
+
+    let blob = |bytes: &[u8]| udm_core::BlobRef { hash: udm_core::ContentHash::of(bytes), len: bytes.len() as u32 };
+    let chunk = blob(b"kept bytes");
+    udm_core::BlobSink::put(&*store, &chunk, b"kept bytes").unwrap();
+    store.set_owner_blobs(crate::Owner::Version { collection: old, build: build(1) }, &[chunk]).unwrap();
+    store.set_owner_blobs(crate::Owner::ProfileOriginals(old), &[chunk]).unwrap();
+
+    db.change_collection_id(old, new).unwrap();
+    assert!(db.collection(old).unwrap().is_none());
+    let moved = db.installations_of(new).unwrap();
+    assert_eq!((moved[0].id, moved[0].active_profile), (installation.id, Some(profile)));
+    let known = db.known_version(new, build(1)).unwrap().unwrap();
+    assert_eq!((known.first_seen, known.installed), (10, Some(20)));
+    assert!(db.known_version(new, build(2)).unwrap().is_some(), "what was heard of stays");
+    assert_eq!(db.claims(new, build(1)).unwrap().len(), 3);
+    assert!(db.kept_versions(new).unwrap()[0].pinned);
+    assert_eq!(db.shared_with(new).unwrap(), [SharedWith::Friend(friend)]);
+    assert_eq!(db.profiles(new).unwrap().len(), 1);
+    let report = store.collect_garbage(false, &udm_core::OpContext::detached()).unwrap();
+    assert_eq!(report.removed_chunks, 0, "the kept chunk still has its owners");
+    let owners = [crate::Owner::Version { collection: new, build: build(1) }, crate::Owner::ProfileOriginals(new)];
+    assert!(store.freed_by_releasing(&owners).unwrap() > 0, "they belong to the new id now");
+
+    db.withdraw_statements_by(new, friend).unwrap();
+    let left = db.claims(new, build(1)).unwrap();
+    assert_eq!(left.len(), 2, "own statements and releases stay");
+    assert!(left.iter().all(|c| c.fact != VersionFact::Name("theirs".into())));
+
+    let other = collection(&db);
+    db.save_installation(&Installation {
+        id: InstallationId::new(),
+        collection: other,
+        root: dir.path().join("b"),
+        ..installation
+    })
+    .unwrap();
+    assert_eq!(db.change_collection_id(other, new).unwrap_err().kind(), ErrorKind::Conflict);
+}
+
+#[test]
+fn a_later_release_corrects_the_earlier_one_of_the_same_build() {
+    let (_dir, db) = database();
+    let (id, publisher, other) = (collection(&db), DeviceId([7; 32]), DeviceId([8; 32]));
+    for n in 1..=4 {
+        db.record_version(id, build(n), VersionEvent::Seen, 500).unwrap();
+    }
+    let claim = |contributor, fact, at| VersionClaim {
+        build: build(3),
+        fact,
+        source: MetadataSource::Release,
+        confidence: Confidence::Official,
+        contributor: Some(contributor),
+        recorded_unix: at,
+    };
+    let follows = |contributor, subject, object, at| BuildRelation {
+        subject: build(subject),
+        kind: RelationKind::NewerThan,
+        object: build(object),
+        basis: RelationBasis::ReleaseHistory,
+        contributor: Some(contributor),
+        recorded_unix: at,
+    };
+    let date = VersionFact::ReleaseDate(udm_core::CalendarDate::new(2024, 3, 5).unwrap());
+    let number = |text: &str| VersionFact::Number(text.into());
+    let apply = |by, at, claims, relations| db.apply_release(id, build(3), Some(by), at, claims, relations).unwrap();
+
+    let first = || vec![claim(publisher, number("1.0"), 100), claim(publisher, date.clone(), 100)];
+    assert!(apply(publisher, 100, first(), vec![follows(publisher, 3, 1, 100)]));
+    assert!(!apply(publisher, 100, first(), vec![follows(publisher, 3, 1, 100)]), "the same again is no news");
+    assert!(apply(other, 90, vec![claim(other, number("1.0b"), 90)], Vec::new()));
+    let known = db.known_version(id, build(3)).unwrap().unwrap();
+    assert_eq!((known.first_seen, known.shared), (500, Some(90)), "when it was shared, not when it was seen");
+
+    // The correction has another number, no date, and another predecessor.
+    assert!(apply(publisher, 200, vec![claim(publisher, number("1.1"), 200)], vec![follows(publisher, 3, 2, 200)]));
+    let said: Vec<_> = db.claims(id, build(3)).unwrap().into_iter().map(|c| (c.contributor, c.fact)).collect();
+    assert_eq!(said, [(Some(other), number("1.0b")), (Some(publisher), number("1.1"))]);
+    let graph = db.version_graph(id).unwrap().0;
+    assert!(matches!(graph.relationship(build(3), build(2)), Relationship::Newer(_)));
+    assert!(matches!(graph.relationship(build(3), build(1)), Relationship::Unknown));
+    assert_eq!(db.known_version(id, build(3)).unwrap().unwrap().shared, Some(90));
+
+    // What contradicts another publisher's history is left out, every time.
+    db.relate(id, follows(other, 4, 3, 50)).unwrap();
+    let wrong = || vec![follows(publisher, 3, 4, 300)];
+    assert!(apply(publisher, 300, vec![claim(publisher, number("1.1"), 200)], wrong()));
+    assert!(!apply(publisher, 300, vec![claim(publisher, number("1.1"), 200)], wrong()));
+    let graph = db.version_graph(id).unwrap().0;
+    assert!(matches!(graph.relationship(build(4), build(3)), Relationship::Newer(_)));
+}

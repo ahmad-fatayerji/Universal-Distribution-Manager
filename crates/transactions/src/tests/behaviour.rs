@@ -55,6 +55,28 @@ fn an_update_changes_exactly_what_differs() {
     unlock(dir.path());
 }
 
+/// What the report says about a file can be relied on without reading it again.
+#[test]
+fn written_files_are_reported_as_they_are_in_place() {
+    let case = rich_case();
+    let dir = case.folder();
+    let report = case.apply(dir.path()).unwrap();
+    assert_eq!(report.verified.len() as u64, report.files_written);
+    for (path, stamp) in &report.verified {
+        let file = std::fs::File::open(dir.path().join(path.as_str())).unwrap();
+        assert_eq!(udm_platform::file_stamp(&file).unwrap(), *stamp, "{path}");
+        assert_eq!(case.target.file(path).unwrap().size, stamp.size);
+    }
+    unlock(dir.path());
+
+    // Other file systems have times too coarse to tell.
+    let dir = case.folder();
+    let env = Env { ordered: Some(false), ..Env::real() };
+    let report = apply_in(case.request(dir.path(), None), &env, &OpContext::detached()).unwrap();
+    assert!(report.files_written > 0 && report.verified.is_empty());
+    unlock(dir.path());
+}
+
 #[test]
 fn moving_a_file_needs_no_space_and_no_data() {
     let content = random_bytes(3, 100_000);
@@ -130,6 +152,11 @@ fn not_enough_space_is_refused_before_anything_happens() {
     let env = Env { free_space: |_| Ok(1000), ..Env::real() };
     let error = refused(&case, dir.path(), case.request(dir.path(), None), &env, ErrorKind::InsufficientSpace);
     assert!(matches!(error, Error::InsufficientSpace { available: 1000, needed } if needed > 30_000), "{error}");
+    // Whoever shows an update beforehand comes to the same number.
+    let request = case.request(dir.path(), None);
+    let shown = crate::preflight(dir.path(), request.installed, request.base, request.target, request.plan).unwrap();
+    let expected = crate::space_needed(shown.staging_bytes, request.plan.files.len());
+    assert!(matches!(error, Error::InsufficientSpace { needed, .. } if needed == expected), "{error}");
 }
 
 struct Damaged(MemoryBlobs);

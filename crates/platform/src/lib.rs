@@ -16,6 +16,8 @@ mod sys;
 #[cfg(not(windows))]
 compile_error!("udm-platform is only implemented for Windows");
 
+mod interrupt;
+pub use interrupt::{catch_interrupts, interrupted};
 pub use sys::{
     FileStamp, file_stamp, free_space, is_link, keeps_order, local_offset_seconds, move_new, processes_using,
     replace_file, same_volume, seek_penalty, set_read_only, volume_size, write_out,
@@ -256,6 +258,25 @@ mod tests {
                 assert_eq!(root.open_to_scan(&path(name)).unwrap_err().kind(), expected, "{name}");
             }
         }
+    }
+
+    #[test]
+    fn after_the_clock_has_passed_every_write_gives_another_stamp() {
+        let dir = tempfile::tempdir().unwrap();
+        let name = dir.path().join("file");
+        for round in 0..20u8 {
+            // Neither the size nor, at once, the time tells the two apart.
+            fs::write(&name, [round, 0]).unwrap();
+            let stamp = file_stamp(&File::open(&name).unwrap()).unwrap();
+            stamp.let_clock_pass();
+            fs::write(&name, [round, 1]).unwrap();
+            assert_ne!(file_stamp(&File::open(&name).unwrap()).unwrap(), stamp);
+        }
+        let old = FileStamp { size: 0, modified: 0, changed: 0, volume: 0, file_id: 0 };
+        let started = std::time::Instant::now();
+        old.let_clock_pass();
+        FileStamp { changed: u64::MAX, ..old }.let_clock_pass();
+        assert!(started.elapsed().as_millis() < 15, "nothing to wait for");
     }
 
     #[test]

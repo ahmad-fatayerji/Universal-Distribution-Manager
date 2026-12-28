@@ -141,6 +141,51 @@ Opening did not change; the difference is noise. With a million files, most of w
 - Verifying a 731 MiB patch, 1 GiB of content, takes 0.26 to 0.43 s with reading it. Unpacking alone needs 0.1 s.
 - With the old folder at hand, only changed regions are read, so the 1 GiB insert/delete case takes 0.06 s.
 
+## Whole operations
+
+```sh
+cargo test -p udm-engine --release --test whole_operations -- --ignored --nocapture
+```
+
+What a user waits for, through the interface of the engine: 5000 files, 4635 MB, of which half cannot be compressed; 4000 files of 4 to 64 KiB, 900 up to 3 MiB, and 100 of 8 to 50 MiB with two thirds of the data. The update replaces every twentieth of the smaller files, removes and adds 25 each, and rewrites one part in twenty of each large file. That is 261 MB of new blocks, but it touches 3123 MB of files, and every touched file is written anew as a whole. The program needs 15 GB in the folder for temporary files (`TMP`) and prints the time of every phase.
+
+Windows 11 desktop, 20 hardware threads, consumer NVMe SSD with 3 % free space, NTFS, virus scanner on. MB are 10^6 bytes. Files that were just written are still in the file cache, so reading is as fast as hashing; a folder that was not used since the start of the computer takes as long as the drive needs to read what has to be read. Kept versions are on the same drive as the folder. The best and the worst of three runs. Of the repeated switches only those count that the drive took at full speed, see below. The rows about a friend come last, after 30 GB of writing, and include a slower drive; one update from a friend that met it at its worst took 94 s and is left out.
+
+| operation | seconds | of which |
+| --- | ---: | --- |
+| add the folder, first scan | 0.66 to 0.67 | reading, cutting and hashing 7.9 GB/s |
+| scan, nothing changed | 0.03 | |
+| check every byte | 0.44 to 0.50 | 10 GB/s |
+| create the patch, 191 MB | 1.1 | scanning the new folder 0.57, packing 0.50 |
+| look at the patch | 0.02 | |
+| preview the patch | 0.14 to 0.17 | |
+| install it, keep the old version | 2.9 to 3.2 | rebuilding 1.6 to 2.2, keeping 0.14 to 0.16, reading back 0.28 to 0.31 |
+| scan after it | 0.03 to 0.04 | |
+| preview a switch to a kept version | 0.21 to 0.25, once 0.87 | asking which programs use the files 0.10 to 0.17 |
+| switch, offline | 2.5 to 2.7 | rebuilding 1.6 to 1.7, keeping 0.12 to 0.14, reading back 0.28 |
+| share a version | 0.05 to 0.09 | |
+| preview a first install from a friend | 0.13 to 0.20 | fetching the file list |
+| first install from a friend, 4635 MB | 22 to 31 | downloading 9.3 to 27, rebuilding 3.4 to 14 |
+| preview an update from a friend | 0.15 to 0.17 | |
+| install it, 261 MB to download | 3.5 to 3.8 | downloading 0.60, rebuilding 2.0 to 2.4 |
+
+The process with both devices in it needed at most 416 MB of memory.
+
+Compared with what is possible here:
+
+- **Installing.** The drive alone writes one file of 2 GiB, with the flush, at 1560 MB/s, which would be 2.0 s for 3123 MB. Rebuilding and keeping take 1.7 to 1.8 s together on the unused drive, so writing several files at once is no slower than that. The rest are the scan that makes sure of the folder, the renames, and reading every written file back before the originals go.
+- **From a friend.** Both devices are this computer: one drive is read, written as downloaded blocks, read again and written as files. Loopback carries 590 MB/s of such data, 7.9 s for all of it.
+- **The drive gets slower while it is being written to.** Alone, with nothing else running, it took about 1400 MB/s for the first 20 GB, then 620, and at times only 90 to 240. One run of this benchmark writes almost 50 GB. Later switches in the same run therefore took 4 to 6 s, and those that met the drive at its worst 14 to 30 s, all of the difference in rebuilding and keeping.
+
+What was wasted, and is not any more: after an update, the next scans did not trust files that had changed within the last seconds, and read everything that had just been written and verified once more. Installing now tells the scan cache.
+
+| operation | before | after |
+| --- | ---: | ---: |
+| scan after an update | 0.44 | 0.03 |
+| preview a switch right after an update | 0.60 to 1.36 | 0.21 to 0.25 |
+| share the version just installed | 0.43 to 0.46 | 0.05 to 0.09 |
+| preview an update after a first install | 1.24 | 0.15 to 0.17 |
+
 ## Where it does not help
 
 - **Content that is new or recompressed.** Nothing can be reused, and the patch is as large as compressing the files. The manifest adds about 0.1 %.

@@ -60,6 +60,24 @@ pub(crate) fn delete_owner(connection: &Connection, owner: Owner) -> Result<()> 
     execute(connection, "DELETE FROM owners WHERE kind = ?1 AND key = ?2", params![kind, key]).map(drop)
 }
 
+/// Gives the kept versions and original files of a collection to another id,
+/// which is part of their keys. Where the new id owns the same thing already,
+/// the old claim goes with its collection.
+pub(crate) fn move_owners(connection: &Connection, old: CollectionId, new: CollectionId) -> Result<()> {
+    let query = "SELECT id, kind, key FROM owners WHERE collection = ?1";
+    let owned: Vec<(i64, u8, Vec<u8>)> =
+        rows(connection, query, [old.0.as_bytes()], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+    for (owner, kind, mut key) in owned {
+        // Both kinds that name the collection begin with it.
+        if matches!(kind, VERSION | PROFILE_ORIGINALS) && key.len() >= 16 {
+            key[..16].copy_from_slice(new.0.as_bytes());
+        }
+        let query = "UPDATE OR IGNORE owners SET key = ?2, collection = ?3 WHERE id = ?1";
+        execute(connection, query, params![owner, key, new.0.as_bytes()])?;
+    }
+    execute(connection, "DELETE FROM owners WHERE collection = ?1", [old.0.as_bytes()]).map(drop)
+}
+
 /// Calls `each` for every chunk an owner needs, by ascending id within a row.
 pub(super) fn owned(connection: &Connection, owner: i64, mut each: impl FnMut(Entry)) -> Result<()> {
     let mut statement = connection.prepare_cached("SELECT blobs FROM refs WHERE owner = ?1").map_err(sql)?;
@@ -97,6 +115,17 @@ impl Listed {
         Ok(())
     }
 
+    /// The chunks of everybody but these. Not to be updated afterwards.
+    pub fn update_without(&mut self, connection: &Connection, released: &[Owner]) -> Result<()> {
+        let released = released.iter().map(|owner| row_id(connection, *owner)).collect::<Result<Vec<_>>>()?;
+        for owner in rows(connection, "SELECT id FROM owners", [], |r| r.get(0))? {
+            if !released.contains(&Some(owner)) {
+                owned(connection, owner, |chunk| _ = self.ids.insert(chunk.id))?;
+            }
+        }
+        Ok(())
+    }
+
     /// Whether it is still true for this owner. Its lists only ever go all at
     /// once.
     fn is_current(&self, connection: &Connection, owner: i64) -> Result<bool> {
@@ -108,8 +137,8 @@ impl Listed {
 impl ChunkStore {
     /// Adds references inside the caller's transaction. `had` is what the owner
     /// is known to have; it is only right afterwards if the transaction
-    /// succeeds. [`ErrorKind::MissingData`] if a chunk is not stored.
-    fn attach(&self, tx: &Connection, owner: Owner, blobs: &[BlobRef], had: &mut Listed) -> Result<()> {
+    /// succeeds. Gives the chunks that are not stored.
+    fn attach(&self, tx: &Connection, owner: Owner, blobs: &[BlobRef], had: &mut Listed) -> Result<Vec<BlobRef>> {
         let (kind, key, collection) = owner.columns();
         execute(
             tx,
@@ -129,10 +158,13 @@ impl ChunkStore {
         wanted.dedup();
         let lengths = self.state.lock().lengths.clone();
         let mut entries = Vec::with_capacity(wanted.len());
+        let mut missing = Vec::new();
         for blob in wanted {
             let found = find(tx, &blob.hash)?.filter(|f| !f.bad && f.record.len == blob.len);
-            let found = found.filter(|f| lengths.holds(&f.record));
-            let found = found.ok_or_else(|| Error::new(ErrorKind::MissingData, "data to be kept is not stored"))?;
+            let Some(found) = found.filter(|f| lengths.holds(&f.record)) else {
+                missing.push(blob);
+                continue;
+            };
             if had.ids.insert(found.id) {
                 entries.push(Entry { id: found.id, stored: found.record.stored, len: blob.len });
             }
@@ -142,7 +174,7 @@ impl ChunkStore {
             execute(tx, "INSERT INTO refs (owner, blobs) VALUES (?1, ?2)", params![owner, refs::encode(part)])?;
             had.last = tx.last_insert_rowid();
         }
-        Ok(())
+        Ok(missing)
     }
 
     /// Ownership now protects these, so the protection of new chunks can go.
@@ -177,7 +209,10 @@ impl ChunkStore {
         let _shared = self.enter()?;
         self.commit(|tx| {
             before(tx)?;
-            self.attach(tx, owner, blobs, &mut had)
+            match self.attach(tx, owner, blobs, &mut had)?.as_slice() {
+                [] => Ok(()),
+                _ => Err(Error::new(ErrorKind::MissingData, "data to be kept is not stored")),
+            }
         })?;
         self.claimed(blobs);
         Ok(had)
@@ -192,6 +227,15 @@ impl ChunkStore {
     /// Like [`ChunkStore::set_owner_blobs`], keeping what the owner has.
     pub fn add_owner_blobs(&self, owner: Owner, blobs: &[BlobRef]) -> Result<()> {
         self.commit_owned(owner, blobs, |_| Ok(()))
+    }
+
+    /// Adds those of `blobs` that are stored to what the owner has, and gives
+    /// the others.
+    pub fn add_stored_blobs(&self, owner: Owner, blobs: &[BlobRef]) -> Result<Vec<BlobRef>> {
+        let _shared = self.enter()?;
+        let missing = self.commit(|tx| self.attach(tx, owner, blobs, &mut Listed::default()))?;
+        self.claimed(blobs);
+        Ok(missing)
     }
 
     /// The owner needs nothing any more. Space is freed by the next

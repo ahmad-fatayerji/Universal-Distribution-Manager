@@ -40,6 +40,9 @@ pub enum ErrorKind {
     MissingData,
     /// Another operation is already running on this folder.
     Busy,
+    /// The request itself cannot be carried out, for example a folder that must
+    /// not be added or a name that is empty. The message says why.
+    NotPossible,
     /// An interrupted update must be resolved first.
     RecoveryRequired,
     Unauthorized,

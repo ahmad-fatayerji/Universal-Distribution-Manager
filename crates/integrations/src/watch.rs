@@ -205,16 +205,32 @@ impl FolderWatcher {
     /// after this returns is noticed. Watching a path again replaces its scope.
     pub fn watch(&self, path: &Path, scope: Option<ScopeMatcher>) -> Result<()> {
         let metadata = std::fs::metadata(path).map_err(Error::io("could not watch", path))?;
-        let target = Arc::new(Target { path: path.to_owned(), single_file: metadata.is_file(), scope });
+        let target = Target { path: path.to_owned(), single_file: metadata.is_file(), scope };
         // Taken before registering: if the folder is swapped in between, the
         // next check sees another identity and registers the new one.
         let seen = target.stamp().map_err(Error::io("could not watch", path))?;
+        self.add(target, seen)
+    }
+
+    /// The same for a path where nothing may be yet, for example on a drive
+    /// that is not connected. `Changed` is reported when it appears.
+    pub fn watch_even_if_missing(&self, path: &Path, single_file: bool, scope: Option<ScopeMatcher>) -> Result<()> {
+        let target = Target { path: path.to_owned(), single_file, scope };
+        // What cannot be reached now is asked for again at every check.
+        let seen = target.stamp().unwrap_or(None);
+        self.add(target, seen)
+    }
+
+    fn add(&self, target: Target, seen: Option<FileStamp>) -> Result<()> {
+        let target = Arc::new(target);
+        let path = target.path.as_path();
         let mut registrar = self.registrar.lock();
         let id = registrar.next_id;
         registrar.next_id += 1;
         let folder = Folder { target: target.clone(), seen, lost: false, last_change: None, unannounced: false };
         self.folders.lock().insert(id, folder);
-        if let Err(e) = registrar.register(id, &target) {
+        // What is not there is registered when it appears.
+        if let Some(Err(e)) = seen.map(|_| registrar.register(id, &target)) {
             self.folders.lock().remove(&id);
             return Err(Error::new(ErrorKind::Io, format!("could not watch {}: {e}", path.display())));
         }
@@ -416,6 +432,22 @@ mod tests {
         assert_eq!(next(&events), WatchEvent::Settled(dir.path().into()));
         assert!(started.elapsed() >= SETTLE);
         silent(&events);
+    }
+
+    #[test]
+    fn a_folder_that_is_missing_at_first_is_watched_once_it_appears() {
+        let dir = tempfile::tempdir().unwrap();
+        let (watcher, events) = watcher();
+        let folder = dir.path().join("later");
+        watcher.watch_even_if_missing(&folder, false, None).unwrap();
+        silent(&events);
+        fs::create_dir(&folder).unwrap();
+        assert_eq!(next(&events), WatchEvent::Changed(folder.clone()));
+        assert_eq!(next(&events), WatchEvent::Settled(folder.clone()));
+        fs::write(folder.join("file"), "x").unwrap();
+        assert_eq!(next(&events), WatchEvent::Changed(folder.clone()), "registered with the system by now");
+        assert_eq!(next(&events), WatchEvent::Settled(folder));
+        assert!(watcher.watch(&dir.path().join("never"), None).is_err());
     }
 
     #[test]

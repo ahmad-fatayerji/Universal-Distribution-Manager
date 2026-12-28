@@ -23,7 +23,6 @@ udm-integrations = { path = "crates/integrations" }
 udm-engine = { path = "crates/engine" }
 udm-updater = { path = "crates/updater" }
 
-anyhow = "1.0.105"
 blake3 = { version = "1.8.9", features = ["rayon"] }
 clap = { version = "4.6.10", features = ["derive"] }
 crossbeam-channel = "0.5.17"

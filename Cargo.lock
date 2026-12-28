@@ -9216,16 +9216,15 @@ dependencies = [
 name = "udm-cli"
 version = "0.1.0"
 dependencies = [
- "anyhow",
  "clap",
  "serde",
  "serde_json",
  "tempfile",
- "tracing",
- "tracing-subscriber",
  "udm-api",
  "udm-core",
  "udm-engine",
+ "udm-platform",
+ "udm-sharing",
 ]
 
 [[package]]
@@ -9266,16 +9265,21 @@ name = "udm-engine"
 version = "0.1.0"
 dependencies = [
  "directories",
+ "ed25519-dalek",
  "futures",
  "parking_lot 0.13.0",
+ "postcard",
+ "semver",
  "serde",
  "serde_json",
  "tempfile",
  "tokio",
  "tracing",
+ "tracing-subscriber",
  "udm-api",
  "udm-core",
  "udm-delta",
+ "udm-engine",
  "udm-integrations",
  "udm-manifest",
  "udm-network",

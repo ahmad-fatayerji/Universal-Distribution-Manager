@@ -1,5 +1,7 @@
 //! Which files of a folder are tracked (spec 4.3).
 
+use std::collections::HashSet;
+
 use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
 use serde::{Deserialize, Serialize};
 
@@ -63,16 +65,34 @@ impl TrackedScope {
             set.add(glob);
         }
         let exclude = set.build().map_err(|e| Error::malformed(e.to_string()))?;
-        Ok(ScopeMatcher { only: self.only.clone(), exclude })
+        Ok(ScopeMatcher { only: self.only.clone(), exclude, included: HashSet::new() })
     }
 }
 
 pub struct ScopeMatcher {
     only: Option<Vec<RelPath>>,
     exclude: GlobSet,
+    /// Tracked whatever `exclude` says, with the folders above them.
+    included: HashSet<RelPath>,
 }
 
 impl ScopeMatcher {
+    /// Tracks these files even if an exclusion matches them, but nothing else
+    /// beside them. For the files of an installed version: rules say what to
+    /// leave out of a folder, not that a version lacks what it has.
+    pub fn including<'a>(mut self, files: impl IntoIterator<Item = &'a RelPath>) -> Self {
+        if self.exclude.is_empty() {
+            return self;
+        }
+        for file in files {
+            if self.is_excluded(file) {
+                self.included.extend(file.ancestors());
+                self.included.insert(file.clone());
+            }
+        }
+        self
+    }
+
     /// The explicit file list, if the scope is restricted to one.
     pub fn only(&self) -> Option<&[RelPath]> {
         self.only.as_deref()
@@ -80,7 +100,9 @@ impl ScopeMatcher {
 
     /// True when the path or one of its ancestors is excluded.
     pub fn is_excluded(&self, path: &RelPath) -> bool {
-        self.exclude.is_match(path.as_str()) || path.ancestors().any(|dir| self.exclude.is_match(dir.as_str()))
+        let is_excluded =
+            self.exclude.is_match(path.as_str()) || path.ancestors().any(|dir| self.exclude.is_match(dir.as_str()));
+        is_excluded && !self.included.contains(path)
     }
 
     pub fn is_tracked(&self, path: &RelPath) -> bool {
@@ -102,6 +124,20 @@ mod tests {
         assert!(tracked("sub/not-root.log"));
         assert!(tracked("Game/Saved/Config.ini"));
         assert!(TrackedScope { only: None, exclude: vec!["a[".into()] }.compile().is_err());
+    }
+
+    #[test]
+    fn files_of_a_version_are_tracked_although_they_match_an_exclusion() {
+        let scope = TrackedScope { only: None, exclude: vec!["logs".into(), "**/*.tmp".into()] };
+        let path = |p: &str| RelPath::parse(p).unwrap();
+        let installed = [path("app.exe"), path("logs/deep/keep.txt"), path("a.tmp")];
+        let matcher = scope.compile().unwrap().including(&installed);
+        for tracked in ["app.exe", "a.tmp", "logs", "logs/deep", "logs/deep/keep.txt", "other.txt"] {
+            assert!(matcher.is_tracked(&path(tracked)), "{tracked}");
+        }
+        for left_out in ["b.tmp", "logs/run.txt", "logs/deep/other.txt", "logs/else"] {
+            assert!(matcher.is_excluded(&path(left_out)), "{left_out}");
+        }
     }
 
     #[test]

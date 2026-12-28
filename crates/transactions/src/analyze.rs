@@ -108,7 +108,8 @@ pub(crate) struct Analysis<'a> {
 }
 
 /// Bytes that must be free before `jobs` files of `bytes` in total are staged.
-pub(crate) fn space_needed(bytes: u64, jobs: usize) -> u64 {
+/// `apply` insists on it, so whoever previews an update should count with it.
+pub fn space_needed(bytes: u64, jobs: usize) -> u64 {
     bytes.saturating_add(bytes / 100).saturating_add(jobs as u64 * 4096 + MARGIN)
 }
 
