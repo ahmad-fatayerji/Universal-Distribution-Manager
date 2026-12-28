@@ -68,7 +68,7 @@ status bar.
 `shell/pages.rs` keeps the page shown, the way back (32 places) and the views (16
 at most), so that a page is found as it was left and its work goes on unseen.
 There is one view per folder, one create page per folder and one for folders
-outside UDM, and one each of apply, friends and activity. Going Home
+outside UDM, one offer page per folder, and one each of apply, friends and activity. Going Home
 forgets the way. `Alt+Left`, the arrow, the fourth mouse button and `Escape` go
 back; `Escape` only if nothing nearer to the focus takes it, so listen for it
 with `on_key_down` and `stop_propagation`, never with a key binding.
@@ -77,7 +77,9 @@ Home and the pieces of the folder (`ui/folder`, `ui/seam.rs`, `ui/page.rs`) are
 as `docs/design/MASTER.md` draws them. The folder, create, apply, friends and
 activity pages are still the former ones, standing under a bar with the arrow and
 their name (`shell/old_frame.rs`). Whoever rebuilds one takes it out of that frame
-and corrects what is said about it here.
+and corrects what is said about it here. The offer page (`Place::Offer`) has its
+place but no view yet, and nothing leads to it. The friends page goes: its work is
+done by the offer page and by the section *Friends* of the settings.
 
 While files are dragged over the window it says that they can be dropped anywhere.
 Pages that have places of their own to drop on (`View::takes_drops`: the two patch
@@ -100,11 +102,14 @@ with `cx.stop_propagation()` on the root of such a page if that is not wanted.
 | `ui/room.rs` | The measures of every page, from the window: margins, text line, tiles, rows |
 | `ui/folder.rs`, `ui/folder/geometry.rs` | The folder: one drawn shape with its tab, whole or cut in two |
 | `ui/folder/travel.rs` | How it gets from one page to the next, and out of a row of Home and back |
+| `ui/folder/lines.rs` | What two pieces say, laid out so that both share their lines |
 | `ui/seam.rs` | The seam of a cut folder and the small one in a row |
+| `ui/person.rs` | The disc of a person or group, several of them, and a line with one |
 | `ui/page.rs` | `PageFrame` (tab, folder, what is below) and `Foot` |
 | `ui/` | The other shared pieces. Nothing is kept there that no screen uses, apart from what the pages still to be rebuilt stand on |
 | `nav.rs`, `shell/`, `app.rs`, `instance.rs` | Routing, the window, starting |
-| `store/` | Library, shared items, interrupted updates, jobs, settings |
+| `flows/people.rs`, `flows/invitation.rs` | The "…" of a friend or group with its questions, and making an invitation, wherever they are needed |
+| `store/` | Library, shared items, interrupted updates, jobs, settings; `people.rs` friends, groups, offers and invitations |
 | `theme.rs`, `motion.rs`, `system.rs` | Tokens (the only literal colours), motion, what Windows says |
 | `backend.rs`, `demo/` | Opening the engine and ending it; the sample backend |
 
@@ -113,9 +118,10 @@ folder: `complete` in `pages/new_patch/mod.rs`, with `pages::item::version_befor
 which answers only when it is certain which version came before. The bar under two
 ticked versions gets its direction from `patch_order` in `pages/item/versions/model.rs`.
 
-**Sharing stays out of the way.** While it is off (`panels::people::sharing_is_on`),
-Home has no *Friends* and a folder's page has no *Share* button, only an entry in
-its menu.
+**Friends stay out of the way.** What is about them shows only while
+`AppStore::is_social()` is true: sharing is on, and there is a friend, a group or an
+open invitation. `store.people()` has all of them. The pages that are still the former
+ones ask `panels::people::sharing_is_on` instead.
 
 ## Fill in a screen
 
@@ -130,14 +136,25 @@ its menu.
 closure that fills the `FolderSurface` for a `Room`, and optionally a switcher,
 commands, a list below and a `Foot`.
 
-- `.making()` is for the create and send pages, `.tall()` for the apply page. The
+- `.making()` is for the create page, `.tall()` for the offer and apply pages. The
   `Room` that the closure gets has the measures of that kind; for what stands
   below the folder ask `Room::of(window)`. Never use numbers of your own.
 - A `Piece` has its content, `.tile(glyph)` beside it, and `.button(name, act)` if
   all of it is one. A control that lies on such a piece goes through
   `ui::folder::own_click`.
+- `Piece::lines(Lines::new(label, name).date(..).note(..).action([..]))` says what a
+  version is. If both pieces have `Lines`, label stands beside label and button beside
+  button. `Piece::filling` is for a list that scrolls in its piece, `.hollow(true)`
+  for a folder that is not there yet.
+- `FolderSurface::apart(true)` is for a version that is on another PC, `.pose(OFFER)`
+  the seam of the offer page. Its pieces are about one person at a time: name them
+  with `.about(key)`, so that the seam of the next one begins anew.
 - The seam takes a `SeamState`; give it the job's progress and it moves smoothly by
-  itself, and costs nothing while nothing changes.
+  itself, and costs nothing while nothing changes. The thread only ever means bytes,
+  and `Waiting`, which breathes, only that a person is waited for. Work that cannot
+  say how much there is to do is `Rest`, or `SmallSeam::new(id, None, name)`.
+- A person is `ui::person::Disc::of(&peer, &people)`, never without a name or a
+  sentence beside it; `person_label` and `person_line` have both.
 - The folder glides from the page before by itself, and its content fades in. Name
   what a page shows one after the other in it with `FolderSurface::part`, and that
   fades in as well. Do not animate the opacity of a cached view: it is not redrawn.
@@ -210,6 +227,7 @@ nav::go(Place::Folder { id, tab: ItemTab::Versions }, window, cx);
 nav::back(window, cx);
 nav::open_dialog(Dialog::Preview(source), window, cx);        // replaces any open dialog
 nav::toggle_panel(Panel::People, window, cx);
+nav::go(Place::Offer { item, build, to }, window, cx);         // whom: `OfferTo`, or left to the page
 nav::open_settings(SettingsSection::Storage, window, cx);     // over the page, which stays
 nav::page_shows(cx.entity_id(), Place::ApplyPatch { file }, window, cx); // your own page, once it shows something else
 nav::report("Renamed", window, cx);                           // a toast
@@ -226,6 +244,7 @@ Never on the UI thread. Pick by what you need:
 | Need | Use |
 | --- | --- |
 | Library, shared items, interrupted updates, jobs, settings | `app::store(cx).read(cx)`, and `cx.subscribe` to `StoreEvent` |
+| Friends, groups, offers in both directions, open invitations | `store.people()`, and `StoreEvent::People`, which also tells how far somebody is |
 | Other data that a page shows | `store::Loaded::new(cx, load, depends_on)`, then `cx.observe` it |
 | An answer for this view, e.g. checking a path while typing | `store::run` / `store::run_in`; keep the task in a field: a newer one replaces it and drops the late answer |
 | A button that does something | `store::perform(window, cx, Some("Renamed"), work)`, which says it in a toast |
@@ -355,6 +374,7 @@ What the sample world offers, unless said otherwise in every state with folders:
 - Nebula Cinematic Asset Library (`--item 3`, or 2 with `full`) has a hundred versions.
 - Add-ons of Project Meridian: two that overlap, `Old HUD` no longer fits, `Unlocker` touches
   protected files. Profiles: `HD textures` (active), `Photo mode`.
+- With `alone` nobody is known, nothing is offered and no invitation is open.
 - Invitations: `udm1-friend`, `udm1-group`, `udm1-expired`;
   anything else is not an invitation.
 - `.udmpatch` files of any name lead to `V1.4.2`. On a folder that is not in the

@@ -94,11 +94,11 @@ Use everyday terminology:
 | --- | --- |
 | Collection | Folder / Library item |
 | Register collection | Add folder |
-| Manifest | File list / Version information |
+| Manifest | Version file |
 | BuildId | Not shown outside advanced details |
 | Delta synchronization | Update |
-| Repository | Shared folder |
-| Peer | Friend / Device |
+| Repository | Folder offered by a friend |
+| Peer | Friend |
 | Swarm | Sharing network |
 | Integrity verification | Check files |
 | Retention policy | Keep previous versions |
@@ -110,16 +110,20 @@ Provide technical controls only in advanced settings and diagnostics. Do not for
 
 ### 3.2 Navigation
 
-The window works like a browser or an editor: a home tab, one tab per open folder or patch, a status bar, and one side panel at a time. There is no sidebar with areas.
+The window shows one page at a time, with an arrow that leads back to the one before. There are no tabs, no side panels, no status bar and no sidebar with areas. Work goes on when its page is left, and Home and the folder show it.
 
-- **Home:** three actions, *Create a patch*, *Apply a patch* and *Add a folder*, and below them the folders with the name of their version.
-- **New patch / Apply a patch:** pages of their own, since they are the main work.
-- **A folder's tab:** its versions, add-ons and excluded files; creating a patch and sharing start here.
-- **Activity** (side panel, opened from the status bar): what is running and what has finished.
-- **People** (side panel): friends, groups, invitations, folders on offer and offers of a version, both sent and received. Empty and quiet until sharing is turned on.
-- **Settings** (dialog): appearance, storage, sharing, application updates and advanced options.
+- **Home:** the folders, each with the name of its version and the one obvious next step, and the actions *Create patch*, *Apply a patch* and *Add folder*. A folder that a friend offers stands among them.
+- **Create a patch / Apply a patch:** pages of their own, since they are the main work.
+- **A folder's page:** the installed version and the one that could come next, the other versions, add-ons and excluded files; creating a patch and offering a version start here.
+- **Offer to a friend:** a page that asks who gets a version, and shows what became of the offer.
+- **Activity:** a page with what is running and what has finished.
+- **Settings:** a popup over the page one is on: appearance, storage, friends, application updates and advanced options.
 
-The visual identity follows the owner's application Veil: neutral greys, the Windows accent colour, few and large elements, much space. `docs/design/MASTER.md` is binding. Prefer leaving something out over explaining it: a screen answers one question, says only what is not normal, and keeps everything else one click away.
+Friends have no area of their own. A friend is named where a version comes from them or goes to them; groups, invitations, blocking and removing are reached from there and from the settings. Nothing about friends shows while sharing is off or nobody is known, except the one entry that leads to the first friend and the one that takes an invitation.
+
+Closing the window keeps the application running in the tray unless the user chooses otherwise; quitting asks first if work would be lost.
+
+The visual identity is the application's own: a folder made of an old and a new piece, held together by a seam that is sewn while work goes on. Neutral greys, few and large elements, much space, and one accent colour that the user chooses, without a colour at the start and that of Windows on request. `docs/design/MASTER.md` is binding. Prefer leaving something out over explaining it: a screen answers one question, says only what is not normal, and keeps everything else one click away.
 
 ### 3.3 Essential workflows
 
@@ -147,22 +151,22 @@ Neither side needs to be registered, and nothing is registered, copied or change
 
 Both work without connectivity, identity or a network service.
 
-**Share my version**
+**Offer a version**
 
-1. Open a registered folder.
-2. Choose Share my version and select a trusted friend/group, or generate an invitation.
-3. Review the content scope, anything that looks private, and the version name and date. Confirm the date if it is uncertain (4.5), and which version this one follows if that is known; the application may suggest one but never fills it in unasked.
-4. Confirm publication and upload consent. The application scans and publishes version information.
+1. Open a registered folder and choose Offer.
+2. Select a trusted friend or group, or copy an invitation; the version is then offered to whoever uses it. The page says about how much each of them would get.
+3. Review anything that looks private before the first offer of a folder. The version's name, date and what it follows are edited on the version itself; an uncertain date is confirmed there (4.5), and the application may suggest a predecessor but never fills it in unasked.
+4. Offering is the consent to uploads and turns sharing on. What becomes of the offer stands on the same page, and it can be taken back.
 
-**Receive a version**
+**Get a version**
 
 1. Accept an invitation or open a version that somebody offers.
 2. Choose the existing local installation if no confirmed association exists.
 3. Compare both sides and the direction of the change (4.7). Show the planned download size, estimated time, additional disk requirement and any sensitive changes or conflicts.
 4. Choose whether to keep the previous version.
-5. Confirm with Receive this version (Update when the new version is known to be newer, Go back to when it is known to be older); download, reconstruct and verify happen automatically.
+5. Confirm with Get it (Update when the new version is known to be newer and all of it is here, Go back when it is known to be older); download, reconstruct and verify happen automatically. A step that cannot lose anything needs no question.
 
-Any member who is authorized to publish may offer a version; there is no fixed publisher. When another member has a different build, offer Share my version and Receive this version with equal weight, and list other available versions. Do not preselect the newest. Upgrades, downgrades, divergent builds, nonconsecutive builds and unknown versions all use the same workflow. Nothing is installed without approval unless the user explicitly enabled automatic updates from a named, trusted publisher (11.1).
+Any member who is authorized to publish may offer a version; there is no fixed publisher. When another member has a different build, offering one's own and getting theirs have equal weight, and other available versions are listed. The newest is never chosen without evidence for the order. Upgrades, downgrades, divergent builds, nonconsecutive builds and unknown versions all use the same workflow. Nothing is installed without approval unless the user explicitly enabled automatic updates from a named, trusted publisher (11.1).
 
 ### 3.4 Defaults and accessibility
 
@@ -196,7 +200,7 @@ Availability is shown separately: Installed, Available offline, Requires downloa
 
 - Use newer and older wording only with evidence (4.6).
 - Sorting uses explicitly named criteria, such as known order, release date, date shared, date first seen, name or size. Only a sort by known order may suggest which version is newer.
-- Common actions: receive this version or go back to it, share my version, edit version information, confirm a date, state how two versions relate, keep or stop keeping a version, and create an offline patch.
+- Common actions: get this version or go back to it, offer it to a friend, edit version information, confirm a date, state how two versions relate, keep or stop keeping a version, and create an offline patch.
 - Build identifiers and other technical identifiers appear only in advanced details.
 
 ---
@@ -558,7 +562,7 @@ Matching and sharing always use the base version: a folder with an active profil
 
 ### 9.6 User experience
 
-The Add-ons view of a folder's tab lists *Original files* first, then the user's profiles, as a single choice with the active one marked. A profile shows its add-ons in order, each with a switch. Add-ons that do not fit are off with the reason; protected ones offer only removal. Changes to the active profile are applied with one button through the normal preview.
+The Add-ons view of a folder's page lists *Original files* first, then the user's profiles, as a single choice with the active one marked. A profile shows its add-ons in order, each with a switch. Add-ons that do not fit are off with the reason; protected ones offer only removal. Changes to the active profile are applied with one button through the normal preview.
 
 ---
 
@@ -941,7 +945,7 @@ Security-sensitive implementation details must be reviewed and tested before pro
 - [ ] Local identities, trusted friend pairing and authenticated direct transport.
 - [ ] Manual sharing and collection association.
 - [ ] Automatic manifest exchange and recipient-specific planning.
-- [ ] Share my version / Receive this version in either direction, with a comparison before synchronizing.
+- [ ] Offering a version and getting one, in either direction, with a comparison before synchronizing.
 - [ ] Share version information with provenance; optional publisher following, off by default.
 - [ ] Resume after peer disconnect/restart.
 - [ ] Direct serving from existing files with no mandatory full patch cache.
