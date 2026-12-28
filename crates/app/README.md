@@ -31,7 +31,8 @@ uses the in-memory one in `src/demo/`, touches nothing, and the title bar says
   nothing.
 - `system.rs` reads the Windows accent colour and animation setting. Changes are
   taken over when Windows tells of a new accent and whenever the window becomes the
-  active one. `build.rs` draws the brand mark of `ui/brand.rs` into the icon.
+  active one. `build.rs` puts `assets/udm.ico` into the program;
+  `assets/logo.svg` is the drawing behind it.
 
 ## Start and end
 

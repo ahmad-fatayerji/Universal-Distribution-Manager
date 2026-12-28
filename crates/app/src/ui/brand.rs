@@ -1,5 +1,5 @@
 //! The brand mark: two overlapping rounded squares, the old and the new version.
-//! Their overlap is what stays. `build.rs` draws the same shape into the icon.
+//! Their overlap is what stays.
 
 use gpui_kit::*;
 
