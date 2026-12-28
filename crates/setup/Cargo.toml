@@ -1,0 +1,33 @@
+[package]
+name = "udm-setup"
+description = "Installing, updating and removing UDM for one user."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[features]
+# Every place (folders and registry keys) comes from a test folder, never from
+# this computer. A released program is built without it.
+test-places = []
+testing = ["test-places", "dep:tempfile"]
+
+[dependencies]
+udm-core.workspace = true
+udm-platform.workspace = true
+blake3.workspace = true
+directories.workspace = true
+semver.workspace = true
+tempfile = { workspace = true, optional = true }
+tracing.workspace = true
+zstd.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-registry.workspace = true
+windows = { workspace = true, features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_UI_Shell"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true
