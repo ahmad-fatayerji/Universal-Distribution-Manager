@@ -1,49 +1,87 @@
 # Releasing UDM
 
-## What is not set up yet
+## Two kinds of release
 
-- **No release key exists.** Until one is generated and configured (below), builds answer "updates are not configured" and never download anything.
-- **No Authenticode certificate.** Windows SmartScreen will warn about the installer and executables. The Ed25519 signature protects self-updates, not the first download.
-- **The setup program has not been run on a real account.** Its tests run in folders and registry keys of their own. Before the first release: install, update over an older version, repair, uninstall (both answers to the data question) on a clean account.
-- **The release workflow has never run.**
-- **Only the stable channel is published.** The app follows `releases/latest/download/`, which GitHub points at the newest release that is not a pre-release.
-- **The app does not use the updater yet.** It must call `udm_updater::confirm_started` at each start once its data is open, or every self-update is undone. The same call reports interrupted and undone updates, which the app has to handle.
+| | Early version | Finished version |
+|---|---|---|
+| Version and tag | `0.1.0-beta.1`, `v0.1.0-beta.1` | `0.1.0`, `v0.1.0` |
+| Tag on a commit of | `develop`, `release/**` or `main` | `main` |
+| What the tag does | publishes a GitHub pre-release | makes a draft that you publish |
+| Who is offered it | who follows early versions | everybody |
+
+Write `-beta.N` with the dot: `beta.10` comes after `beta.9`. The finished `0.1.0` is newer than all of its early versions, so testers move on to it by themselves. An installed early version follows early versions, a finished one does not, until the person chooses.
+
+## Before the first release
+
+- Repository **variable** `UDM_RELEASE_PUBLIC_KEY` and **secret** `UDM_RELEASE_PRIVATE_KEY` are set (see *Keys*). Keep an offline copy of the private key.
+- Leave *Immutable releases* off in the repository's settings: each early version replaces files of the release `early`.
+- Run a trial (below) and read its installation test.
+
+## A trial
+
+Push a `release/...` branch, or start *Release* by hand on a branch (possible once `release.yml` is on `main`). Everything is built as for a release, installed, updated over and removed on the runner; the secret is checked against the variable; signing is tried with a key that is made and dropped in that run. Nothing is released. The built files stay as the artifact `built` of the run for five days. They are not signed, so no installation accepts them as an update.
+
+## A release
+
+1. Set `version` under `[workspace.package]` in `Cargo.toml`, run `cargo update --workspace` for `Cargo.lock`, and commit. For an early version this can happen on `develop`; for a finished one, on `release/x.y.z`.
+2. Finished version only: merge into `main` and back into `develop` with merge commits.
+3. Push the branch, then the tag:
+
+   ```sh
+   git tag v0.1.0-beta.1
+   git push origin v0.1.0-beta.1
+   ```
+
+4. *Release* waits for CI on exactly that commit, builds, installs and removes the result, signs it and makes the release. An early version is then live, also for installations that follow early versions. A finished version is a **draft**.
+5. Finished version: check the draft, then publish it with *Set as the latest release* ticked. Publishing is what offers the update.
+
+Early versions are for the people who try them: send them the link to the pre-release's page. Its notes say what to download and what Windows will say.
+
+## What to look at before publishing a finished version
+
+- The run is green, and its installation job has no warning that surprises you.
+- The draft holds the setup program, the portable zip, the `.udmapp` file, `udm-stable.release` and `SHA256SUMS`.
+- On a real PC: setup, first start, and an update from the version before. The run cannot tell whether the window shows.
+- The notes read well. They are made from the commit subjects.
+
+Anybody can check where a downloaded file was built:
+
+```sh
+gh attestation verify udm-0.1.0-setup.exe --repo ahmad-fatayerji/Universal-Distribution-Manager
+```
+
+## When something fails half way
+
+| What failed | What to do |
+|---|---|
+| *May this be released?* | Read its last line. After fixing CI, *Re-run all jobs*. A wrong tag or version: delete the tag (`git push origin :refs/tags/vX`), correct, tag again. |
+| Build, installation or signing | Nothing was released. A passing hiccup: *Re-run failed jobs*. A real fault: delete the tag, fix, tag again. |
+| *Release* | *Re-run failed jobs*. A draft left behind is made again. |
+| *Offer the early version* | *Re-run failed jobs*. It finishes what was left and never puts an older version over a newer one. |
+
+A published release is not changed or replaced: release the next number. To withdraw an early version, delete its pre-release and publish a later one.
+
+## The release `early`
+
+GitHub never counts a pre-release as the latest release, so installations cannot find one as they find a finished version. The workflow keeps a pre-release with the tag `early` that holds `udm-beta.release` and the file of the newest early version (and of the one before). Do not edit or delete it. Who follows early versions is offered the newer of that and the latest finished version.
 
 ## Keys
 
-Release signing is separate from device identities and sharing. Generate the key once, on a trusted computer:
+Release signing is separate from device identities and sharing. To make a key, on a trusted computer:
 
 ```sh
 cargo run --release -p udm-updater --bin udm-release-sign -- keygen D:/safe/udm-release.key
 ```
 
-It writes the private key to the file and prints the public key.
+It writes the private key to the file and prints the public key. The variable takes the public key, the secret the file's content. Never commit it. The real key signs releases only, never a trial.
 
-- Repository **variable** `UDM_RELEASE_PUBLIC_KEY`: the public key. Local release builds need the same environment variable.
-- Repository **secret** `UDM_RELEASE_PRIVATE_KEY`: the file's content.
-- Keep an offline copy. Never commit it.
+To rotate, set the variable to `old,new` and release with the old key in the secret; put the new key into the secret for later releases. Installations that skipped that one release do not trust the new key and need the setup program, so leave it as the newest for a while. A lost key cannot be recovered: users would have to run a new setup program.
 
-To rotate, ship a release whose `UDM_RELEASE_PUBLIC_KEY` is `old,new`, signed with the old key; sign later releases with the new one. Installations that skipped that one release do not trust the new key and need the setup program, so leave it as the newest release for a while. A lost key cannot be recovered: users would have to run a new installer.
-
-## Steps
-
-1. On a `release/x.y.z` branch from `develop`, set `workspace.package.version` in `Cargo.toml` and update `Cargo.lock`.
-2. Merge into `main` and back into `develop` with merge commits.
-3. Tag `main` with `vx.y.z` and push the tag. The tag must equal the version.
-4. The *Release* workflow builds, signs (if the secret exists) and creates a **draft** release with the setup program, portable zip, update bundle, `udm-stable.json`, its signature and `SHA256SUMS`.
-5. Test the files, including an update from the previous version. Write the notes, then publish. Publishing is what offers the update to users.
-
-To put release notes into the app's changelog, sign again locally with `--notes notes.txt` and replace `udm-stable.json` and `udm-stable.json.sig` in the draft:
-
-```sh
-UDM_RELEASE_PRIVATE_KEY_FILE=D:/safe/udm-release.key target/release/udm-release-sign sign udm-x.y.z-windows-x64.udmapp --version x.y.z --notes notes.txt --out .
-```
-
-`--minimum a.b.c` makes older installations ask for the full installer, for example after a change the updater cannot carry out.
+A release's description (`udm-stable.release` or `udm-beta.release`) is one file: the signature and what it signs, so that the two can never be of different releases. `udm-release-sign sign ... --notes notes.txt` puts notes into the app's changelog and `--minimum a.b.c` makes older installations ask for the setup program; the workflow uses neither.
 
 ## Testing the updater
 
-`cargo test -p udm-updater` covers signatures, downloads and interrupted swaps. A complete update by the real program needs a build that trusts the test key; CI runs it too:
+`cargo test -p udm-updater` covers signatures, both kinds of release, downloads and interrupted swaps. A complete update by the real program needs a build that trusts the test key; CI runs it too:
 
 ```sh
 UDM_RELEASE_PUBLIC_KEY=8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c cargo test -p udm-updater --test real_updater -- --ignored
@@ -56,6 +94,10 @@ UDM_RELEASE_PUBLIC_KEY=8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b
 ```
 
 Results are in `installer/out`. The script links the C runtime into the programs and refuses ones that need it installed, and builds for tests; to try the setup program with test builds, see `-BinDir` and `-ForTests`. The setup program is the built `udm.exe` with `udm-cli.exe` and `udm-updater.exe` compressed behind it and a BLAKE3 over all of it (`crates/setup`). Sign the finished setup program, not the programs going into it: packing refuses a signed `udm.exe`, and the installed `udm.exe` is written without the setup's signature.
+
+Without a window, `setup.exe /S` installs and `udm.exe --uninstall /S` removes; `--delete-data` removes UDM's data as well. A silent uninstall goes on in a copy of the program, so its exit code only says that it started.
+
+`installer/test-install.ps1` is the workflow's installation test. It changes the account it runs in: use it only on a computer that is thrown away.
 
 ## How an update is applied
 
