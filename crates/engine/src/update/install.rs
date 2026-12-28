@@ -284,14 +284,18 @@ fn abandon(engine: &Inner, prepared: &Prepared, transaction: TransactionId, inte
     match prepared.target.collection() {
         Some(id) if stuck => items::observe::job_finished(engine, Some(id)),
         Some(id) => intent::step_back(engine, id, transaction, prepared.target.base.build_id(), intent),
-        None if !stuck => finish_outside(engine, transaction),
+        None if !stuck => finish_outside(engine, transaction, root),
         None => {}
     }
 }
 
 /// An update of a folder outside the library has ended.
-pub(super) fn finish_outside(engine: &Inner, transaction: TransactionId) {
+pub(super) fn finish_outside(engine: &Inner, transaction: TransactionId, root: &Path) {
     intent::remove_outside(engine, transaction);
+    // Nothing of this app stays in a folder that is not its own.
+    if let Err(error) = udm_transactions::tidy(root) {
+        tracing::warn!(%error, "the work folder of an update stays");
+    }
     // Releases what it took from the store.
     engine.jobs.background.submit(Task::FreeSpace);
 }
@@ -347,7 +351,7 @@ pub(super) fn run(
             kept
         }
         None => {
-            finish_outside(engine, transaction);
+            finish_outside(engine, transaction, &prepared.target.root);
             false
         }
     };

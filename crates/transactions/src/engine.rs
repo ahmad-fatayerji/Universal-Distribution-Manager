@@ -124,14 +124,24 @@ pub fn restore(root: &Path, ctx: &OpContext) -> Result<()> {
 
 /// Removes the work folder if nothing in it is of use any more, so that an
 /// update that failed leaves no trace in a folder that it was the first to touch.
+///
+/// Somebody may start to work on the folder at any moment: the transactions go
+/// while the lock is held, the lock only if nobody has taken it by then, and a
+/// folder only if it is empty.
 pub fn tidy(root: &Path) -> Result<()> {
     let folder = root.join(WORK_DIR);
-    if !exists(&folder)? || WorkDir::lock(root)?.pending()?.is_some() {
+    if !exists(&folder)? {
+        return Ok(());
+    }
+    let work = WorkDir::lock(root)?;
+    if work.pending()?.is_some() {
         return Ok(());
     }
     // Whatever is not empty stays; then there is something in it after all.
-    let _ = fs::remove_file(folder.join("lock"));
     let _ = fs::remove_dir(folder.join("tx"));
+    drop(work);
+    // Refused while somebody holds it, which ours shares with nobody.
+    let _ = fs::remove_file(folder.join("lock"));
     let _ = fs::remove_dir(folder);
     Ok(())
 }

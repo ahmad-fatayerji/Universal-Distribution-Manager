@@ -38,7 +38,7 @@ pub(super) fn on_open(engine: &Arc<Inner>) -> Result<()> {
         // The journal is all that is needed to go on; without one there is
         // nothing left to do.
         if record.root.is_dir() && matches!(interrupted(&record.root), Ok(None)) {
-            install::finish_outside(engine, record.id);
+            install::finish_outside(engine, record.id, &record.root);
         }
     }
     Ok(())
@@ -334,7 +334,7 @@ pub(super) fn resolve(engine: &Arc<Inner>, id: TransactionId, action: RecoveryAc
                         udm_transactions::resume(&record.root, &sources, None, &job.ctx)?;
                     }
                 }
-                install::finish_outside(engine, id);
+                install::finish_outside(engine, id, &record.root);
                 if let Some(added) = items::at(engine, &record.root)? {
                     finished(engine, added.id());
                 }
