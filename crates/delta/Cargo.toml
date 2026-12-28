@@ -8,7 +8,7 @@ publish.workspace = true
 
 [dependencies]
 udm-core.workspace = true
-parking_lot.workspace = true
+udm-platform.workspace = true
 rayon.workspace = true
 serde.workspace = true
 tracing.workspace = true
