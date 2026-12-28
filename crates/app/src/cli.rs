@@ -111,6 +111,10 @@ pub enum DemoState {
     Error,
     /// The data cannot be opened the first time.
     Unopened,
+    /// The full sample world with sharing switched off.
+    Private,
+    /// Sharing on, with no friends or groups yet.
+    Alone,
 }
 
 fn parse_size(text: &str) -> Result<(f32, f32), String> {

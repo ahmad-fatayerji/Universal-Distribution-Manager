@@ -292,3 +292,14 @@ fn a_patch_may_lead_to_a_version_that_is_here_or_be_identical() {
         assert_eq!(refused.kind(), ErrorKind::MissingData);
     }
 }
+
+#[test]
+fn there_is_a_world_without_sharing_and_one_without_friends() {
+    let private = DemoBackend::manual(DemoState::Private);
+    assert!(!private.settings().unwrap().sharing_enabled);
+    assert!(!private.library().unwrap().is_empty());
+    let alone = DemoBackend::manual(DemoState::Alone);
+    assert!(alone.settings().unwrap().sharing_enabled);
+    assert!(alone.friends().unwrap().is_empty() && alone.groups().unwrap().is_empty());
+    assert!(alone.library().unwrap().iter().all(|item| item.shared_with == 0));
+}
