@@ -1,0 +1,262 @@
+//! Multi-source download: partial holders, failures, resume, pause and limits.
+
+mod support;
+
+use std::collections::HashSet;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use support::*;
+use udm_core::{BlobSource, CancelToken, CollectionId, ErrorKind, MemoryBlobs, OpContext, Progress};
+use udm_network::{ConnectionState, Event, Settings};
+
+fn limited(download: u64) -> Settings {
+    Settings { download_limit: Some(download), ..settings() }
+}
+
+/// A context that runs `then` once, as soon as `after` bytes are done.
+fn trigger(after: u64, then: impl Fn(&CancelToken) + Send + Sync + 'static) -> OpContext {
+    let cancel = CancelToken::new();
+    let (token, fired) = (cancel.clone(), AtomicBool::new(false));
+    let sink = move |p: Progress| {
+        if p.done_bytes >= after && !fired.swap(true, Ordering::SeqCst) {
+            then(&token);
+        }
+    };
+    OpContext::new(Arc::new(sink), cancel)
+}
+
+#[test]
+fn three_partial_holders_complete_the_target_together() {
+    let receiver = Device::new(10);
+    let holders: Vec<Device> = (11..14).map(Device::new).collect();
+    let (store, refs) = blobs(10, 90);
+    let collection = CollectionId::new();
+    for (i, holder) in holders.iter().enumerate() {
+        let mut source = Partial::new(store.clone());
+        // Each has its own third and shares some with the next.
+        source.only =
+            Some(refs.iter().enumerate().filter(|(n, _)| n % 3 == i || n % 7 == i).map(|(_, b)| *b).collect());
+        holder.share(&receiver, collection, Arc::new(source));
+    }
+    let landing = Arc::new(MemoryBlobs::new());
+    let peers = holders.iter().map(Device::id).collect();
+    let remote = receiver.node.remote_blobs(collection, peers, landing.clone());
+    remote.prepare(&refs, &OpContext::detached()).unwrap();
+    assert_landed(&*landing, &refs);
+    assert!(holders.iter().all(|h| h.node.traffic().sent >= 20 * BLOB as u64));
+}
+
+#[test]
+fn others_finish_when_the_publisher_goes_offline() {
+    let receiver = Device::with(20, limited(4_000_000));
+    let publisher = Arc::new(Device::new(21));
+    let friend = Device::new(22);
+    let (store, refs) = blobs(20, 96);
+    let collection = CollectionId::new();
+    publisher.share(&receiver, collection, store.clone());
+    friend.share(&receiver, collection, store);
+    let landing = Arc::new(MemoryBlobs::new());
+    let remote = receiver.node.remote_blobs(collection, vec![publisher.id(), friend.id()], landing.clone());
+    let gone = publisher.clone();
+    let ctx = trigger(1_000_000, move |_| {
+        let gone = gone.clone();
+        std::thread::spawn(move || gone.node.stop());
+    });
+    remote.prepare(&refs, &ctx).unwrap();
+    assert_landed(&*landing, &refs);
+}
+
+#[test]
+fn a_cancelled_download_resumes_with_only_the_rest() {
+    let receiver = Device::with(30, limited(4_000_000));
+    let publisher = Device::new(31);
+    let (store, refs) = blobs(30, 64);
+    let total = (refs.len() * BLOB) as u64;
+    let collection = CollectionId::new();
+    publisher.share(&receiver, collection, store);
+    let landing = Arc::new(MemoryBlobs::new());
+
+    let remote = receiver.node.remote_blobs(collection, vec![publisher.id()], landing.clone());
+    let ctx = trigger(total / 2, CancelToken::cancel);
+    let start = Instant::now();
+    assert_eq!(remote.prepare(&refs, &ctx).unwrap_err().kind(), ErrorKind::Cancelled);
+    assert!(start.elapsed() < Duration::from_secs(5));
+    let landed = landing.len();
+    assert!(landed >= refs.len() / 2 && landed < refs.len(), "{landed}");
+
+    std::thread::sleep(Duration::from_millis(300));
+    let landed = landing.len();
+    let before = receiver.node.traffic().received;
+    receiver.node.set_limits(None, None);
+    let remote = receiver.node.remote_blobs(collection, vec![publisher.id()], landing.clone());
+    remote.prepare(&refs, &OpContext::detached()).unwrap();
+    assert_landed(&*landing, &refs);
+    let again = receiver.node.traffic().received - before;
+    let rest = ((refs.len() - landed) * BLOB) as u64;
+    assert!(again < rest + 64 * 1024, "{again} received for {rest} missing");
+}
+
+#[test]
+fn a_peer_sending_wrong_bytes_is_dropped_and_another_delivers() {
+    let receiver = Device::with(40, Settings { ban_after: 1, ..settings() });
+    let liar = Device::new(41);
+    let honest = Device::new(42);
+    let (store, refs) = blobs(40, 160);
+    let collection = CollectionId::new();
+    let mut lying = Partial::new(store.clone());
+    lying.lie = true;
+    liar.share(&receiver, collection, Arc::new(lying));
+    honest.share(&receiver, collection, store);
+    let landing = Arc::new(MemoryBlobs::new());
+    let remote = receiver.node.remote_blobs(collection, vec![liar.id(), honest.id()], landing.clone());
+    remote.prepare(&refs, &OpContext::detached()).unwrap();
+    assert_landed(&*landing, &refs);
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(receiver.host.events.read().unwrap().contains(&Event::Refused(liar.id())));
+    assert_eq!(receiver.node.ping(liar.id()).unwrap_err().kind(), ErrorKind::Unauthorized);
+}
+
+#[test]
+fn nobody_having_a_blob_is_reported_after_waiting() {
+    let receiver = Device::with(50, Settings { stall_timeout: Duration::from_secs(1), ..settings() });
+    let publisher = Device::new(51);
+    let (store, refs) = blobs(50, 8);
+    let collection = CollectionId::new();
+    let mut source = Partial::new(store);
+    source.only = Some(refs[..5].iter().copied().collect::<HashSet<_>>());
+    publisher.share(&receiver, collection, Arc::new(source));
+    let landing = Arc::new(MemoryBlobs::new());
+    let remote = receiver.node.remote_blobs(collection, vec![publisher.id()], landing.clone());
+    let start = Instant::now();
+    let error = remote.prepare(&refs, &OpContext::detached()).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::MissingData);
+    assert!(start.elapsed() >= Duration::from_secs(1));
+    assert_eq!(landing.len(), 5, "what was available is kept");
+}
+
+#[test]
+fn a_paused_download_waits_and_then_completes() {
+    let receiver = Device::with(60, Settings { stall_timeout: Duration::from_secs(1), ..settings() });
+    let publisher = Device::new(61);
+    let (store, refs) = blobs(60, 16);
+    let collection = CollectionId::new();
+    publisher.share(&receiver, collection, store);
+    let landing = Arc::new(MemoryBlobs::new());
+    let remote = receiver.node.remote_blobs(collection, vec![publisher.id()], landing.clone());
+    let pause = remote.pause_token();
+    pause.pause();
+    std::thread::scope(|scope| {
+        let download = scope.spawn(|| remote.prepare(&refs, &OpContext::detached()));
+        // Longer than the stall limit, which does not run while paused.
+        std::thread::sleep(Duration::from_millis(1500));
+        assert!(!download.is_finished() && landing.is_empty());
+        pause.resume();
+        download.join().unwrap().unwrap();
+    });
+    assert_landed(&*landing, &refs);
+}
+
+#[test]
+fn rate_limits_hold_in_both_directions() {
+    let collection = CollectionId::new();
+    let (store, refs) = blobs(70, 48); // 3 MiB
+    for (seed, upload, download) in [(70, Some(2_000_000), None), (72, None, Some(2_000_000))] {
+        let publisher = Device::with(seed, Settings { upload_limit: upload, ..settings() });
+        let receiver = Device::with(seed + 1, Settings { download_limit: download, ..settings() });
+        publisher.share(&receiver, collection, store.clone());
+        let landing = Arc::new(MemoryBlobs::new());
+        let remote = receiver.node.remote_blobs(collection, vec![publisher.id()], landing);
+        let start = Instant::now();
+        remote.prepare(&refs, &OpContext::detached()).unwrap();
+        let seconds = start.elapsed().as_secs_f64();
+        // 3 MiB at 2 MB/s is 1.57 s.
+        assert!((1.3..4.0).contains(&seconds), "upload {upload:?} download {download:?}: {seconds}");
+        assert!(remote.contains(&refs[0]));
+    }
+}
+
+#[test]
+fn a_raised_limit_applies_to_a_running_download() {
+    let receiver = Device::with(74, limited(200_000));
+    let publisher = Device::new(75);
+    let (store, refs) = blobs(74, 64); // 21 s at that rate
+    let collection = CollectionId::new();
+    publisher.share(&receiver, collection, store);
+    let remote = receiver.node.remote_blobs(collection, vec![publisher.id()], Arc::new(MemoryBlobs::new()));
+    std::thread::scope(|scope| {
+        let download = scope.spawn(|| remote.prepare(&refs, &OpContext::detached()));
+        std::thread::sleep(Duration::from_millis(500));
+        assert!(!download.is_finished());
+        receiver.node.set_limits(None, None);
+        let start = Instant::now();
+        download.join().unwrap().unwrap();
+        assert!(start.elapsed() < Duration::from_secs(4), "{:?}", start.elapsed());
+    });
+}
+
+#[test]
+fn a_very_low_limit_is_slow_but_works() {
+    // One block takes a second, longer than a request may stand still.
+    let short = Settings { request_timeout: Duration::from_millis(700), ..settings() };
+    let collection = CollectionId::new();
+    let (store, refs) = blobs(76, 3);
+    for (seed, upload, download) in [(76, Some(64_000), None), (78, None, Some(64_000))] {
+        let publisher = Device::with(seed, Settings { upload_limit: upload, ..short.clone() });
+        let receiver = Device::with(seed + 1, Settings { download_limit: download, ..short.clone() });
+        publisher.share(&receiver, collection, store.clone());
+        let landing = Arc::new(MemoryBlobs::new());
+        let remote = receiver.node.remote_blobs(collection, vec![publisher.id()], landing.clone());
+        let start = Instant::now();
+        remote.prepare(&refs, &OpContext::detached()).unwrap();
+        let seconds = start.elapsed().as_secs_f64();
+        assert!((2.2..6.0).contains(&seconds), "upload {upload:?} download {download:?}: {seconds}");
+        let once = (refs.len() * BLOB) as u64;
+        let received = receiver.node.traffic().received;
+        assert!(received < once + BLOB as u64, "{received} received for {once}");
+    }
+}
+
+#[test]
+fn devices_meet_over_ipv6() {
+    let six = || Settings { bind: Some("[::1]:0".parse().unwrap()), ..settings() };
+    let (receiver, publisher) = (Device::with(94, six()), Device::with(95, six()));
+    let (store, refs) = blobs(94, 8);
+    let collection = CollectionId::new();
+    publisher.share(&receiver, collection, store);
+    let landing = Arc::new(MemoryBlobs::new());
+    let remote = receiver.node.remote_blobs(collection, vec![publisher.id()], landing.clone());
+    remote.prepare(&refs, &OpContext::detached()).unwrap();
+    assert_landed(&*landing, &refs);
+    assert_eq!(receiver.node.connection_state(publisher.id()), ConnectionState::Direct);
+}
+
+#[test]
+fn receivers_of_the_same_version_relieve_the_publisher() {
+    // The publisher is the bottleneck, as on a home connection.
+    let publisher = Device::with(80, Settings { upload_limit: Some(16_000_000), ..settings() });
+    let receivers: Vec<Device> = (81..84).map(Device::new).collect();
+    let (store, refs) = blobs(80, 640); // 40 MiB
+    let collection = CollectionId::new();
+    let landings: Vec<_> = receivers.iter().map(|_| Arc::new(MemoryBlobs::new())).collect();
+    for (receiver, landing) in receivers.iter().zip(&landings) {
+        publisher.share(receiver, collection, store.clone());
+        for other in receivers.iter().filter(|other| other.id() != receiver.id()) {
+            receiver.share(other, collection, landing.clone());
+        }
+    }
+    std::thread::scope(|scope| {
+        for (receiver, landing) in receivers.iter().zip(&landings) {
+            let others = receivers.iter().filter(|other| other.id() != receiver.id());
+            let peers = others.chain([&publisher]).map(Device::id).collect();
+            let remote = receiver.node.remote_blobs(collection, peers, landing.clone());
+            let refs = &refs;
+            scope.spawn(move || remote.prepare(refs, &OpContext::detached()).unwrap());
+        }
+    });
+    landings.iter().for_each(|landing| assert_landed(&**landing, &refs));
+    let copies = publisher.node.traffic().sent as f64 / (refs.len() * BLOB) as f64;
+    println!("the publisher sent {copies:.2} copies to 3 receivers");
+    assert!(copies < 2.0, "{copies:.2} copies");
+}
