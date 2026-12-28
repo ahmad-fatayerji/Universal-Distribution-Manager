@@ -91,6 +91,7 @@ fn note(words: SharedString) -> impl IntoElement {
         .text_ellipsis()
         .when(cut, |note| note.tooltip(move |window, cx| Tooltip::new(whole.clone()).build(window, cx)))
         .child(words)
+        .test_support()
 }
 
 /// The name of a version in a piece.

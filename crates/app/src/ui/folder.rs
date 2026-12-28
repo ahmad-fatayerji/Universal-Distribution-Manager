@@ -108,7 +108,7 @@ pub fn own_click(control: impl IntoElement) -> Div {
 
 enum Inside {
     Whole(Option<AnyElement>),
-    Pieces([Piece; 2]),
+    Pieces(Box<[Piece; 2]>),
 }
 
 #[derive(IntoElement)]
@@ -200,7 +200,7 @@ impl FolderSurface {
 
     /// Cut in two: the old or installed version, and the new one.
     pub fn pieces(mut self, old: Piece, new: Piece) -> Self {
-        self.inside = Inside::Pieces([old, new]);
+        self.inside = Inside::Pieces(Box::new([old, new]));
         self
     }
 }
