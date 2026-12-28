@@ -29,7 +29,8 @@ pub struct UpdatePreview {
     pub source: UpdateSource,
     pub item_name: String,
     /// What is installed now and what will be installed: always show both.
-    pub from: VersionLabel,
+    /// `None` for a new or empty folder.
+    pub from: Option<VersionLabel>,
     pub to: VersionLabel,
     /// `to` compared with `from`; `Newer` means `to` is newer.
     pub relationship: Relationship,
@@ -67,8 +68,8 @@ impl UpdatePreview {
     pub fn is_same_version(&self) -> bool {
         self.relationship == Relationship::Same
     }
-    pub fn can_install(&self) -> bool {
-        self.blocked_by.is_empty() && self.unavailable_bytes == 0 && self.disk.is_sufficient()
+    pub fn can_install(&self, keep_previous: bool) -> bool {
+        self.blocked_by.is_empty() && self.unavailable_bytes == 0 && self.disk.is_sufficient(keep_previous)
     }
 }
 
@@ -79,15 +80,18 @@ pub struct DiskNeeds {
     pub peak_temporary: u64,
     /// Change in the folder's own size afterwards. May be negative.
     pub final_change: i64,
-    /// Extra space if the previous version is kept.
+    /// Extra space if the previous version is kept, whether or not that is the
+    /// default. Zero for a restore or a change of profile, where the version
+    /// stays the same.
     pub kept_history: u64,
     pub available: u64,
 }
 
 impl DiskNeeds {
-    pub fn is_sufficient(&self) -> bool {
+    pub fn is_sufficient(&self, keep_previous: bool) -> bool {
         let growth = u64::try_from(self.final_change).unwrap_or(0);
-        self.peak_temporary.max(growth).saturating_add(self.kept_history) <= self.available
+        let kept = if keep_previous { self.kept_history } else { 0 };
+        self.peak_temporary.max(growth).saturating_add(kept) <= self.available
     }
 }
 
@@ -194,8 +198,9 @@ pub struct PatchInfo {
     pub full_size: u64,
     pub label: Option<String>,
     pub notes: String,
-    /// Set only when a signature was present and valid.
-    pub publisher: Option<DeviceId>,
+    /// Set only when a signature was present and valid. The name is empty for a
+    /// device that is neither a friend nor in one of the groups.
+    pub publisher: Option<PeerRef>,
     pub from_build: BuildId,
     pub to_build: BuildId,
     pub added: u64,
@@ -204,4 +209,17 @@ pub struct PatchInfo {
     pub moved: u64,
     /// Library items this patch applies to as they are now.
     pub matches: Vec<CollectionId>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn space_for_the_previous_version_counts_only_if_it_is_kept() {
+        let disk = DiskNeeds { peak_temporary: 60, final_change: -10, kept_history: 50, available: 100 };
+        assert!(disk.is_sufficient(false));
+        assert!(!disk.is_sufficient(true));
+        assert!(!DiskNeeds { final_change: 101, ..disk }.is_sufficient(false));
+    }
 }

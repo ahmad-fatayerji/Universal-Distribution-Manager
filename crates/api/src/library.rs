@@ -70,6 +70,8 @@ pub struct FolderSuggestion {
     pub path: PathBuf,
     pub name: String,
     pub is_file: bool,
+    /// Not there yet, or a folder without anything in it.
+    pub is_empty: bool,
     pub origin: Option<String>,
     pub already_added: Option<CollectionId>,
     /// Patterns worth offering because matching files exist. Off by default.

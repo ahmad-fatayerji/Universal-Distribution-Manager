@@ -72,6 +72,10 @@ pub trait Backend: Send + Sync + 'static {
     fn follow(&self, id: CollectionId, following: Following) -> Result<()>;
     fn set_retention(&self, id: CollectionId, policy: RetentionPolicy) -> Result<()>;
     fn set_version_pinned(&self, id: CollectionId, build: BuildId, pinned: bool) -> Result<()>;
+    /// Deletes the kept files of one version, pinned or not. Its description
+    /// stays in the history. Fails with [`ErrorKind::Busy`] for the installed
+    /// version. Completes with [`JobOutcome::CleanedUp`].
+    fn remove_kept_version(&self, id: CollectionId, build: BuildId) -> Result<JobId>;
     fn storage_overview(&self) -> Result<StorageOverview>;
     /// "Free up space", for one item or for everything.
     fn preview_cleanup(&self, id: Option<CollectionId>) -> Result<CleanupPreview>;
@@ -80,6 +84,9 @@ pub trait Backend: Send + Sync + 'static {
     // --- Profiles and add-ons ---------------------------------------------
 
     fn packages(&self, id: CollectionId) -> Result<Vec<PackageInfo>>;
+    /// Works out which files an add-on would consist of, for the user to review.
+    /// Stores nothing. Completes with [`JobOutcome::ImportPreview`].
+    fn preview_import(&self, item: CollectionId, from: PackageSource) -> Result<JobId>;
     /// Stores an add-on without enabling it. Completes with
     /// [`JobOutcome::PackageImported`].
     fn import_package(&self, request: ImportPackage) -> Result<JobId>;
@@ -117,7 +124,8 @@ pub trait Backend: Send + Sync + 'static {
     fn set_blocked(&self, device: DeviceId, blocked: bool) -> Result<()>;
     /// Exactly what would become visible to whom, before anything is shared.
     fn preview_share(&self, id: CollectionId) -> Result<SharePreview>;
-    /// "Share my version".
+    /// "Share my version". Adds to those who have access already; only
+    /// [`Self::stop_sharing`] takes access away.
     fn share(&self, request: ShareRequest) -> Result<JobId>;
     fn stop_sharing(&self, id: CollectionId, audience: Audience) -> Result<()>;
     /// Items offered by friends and groups that have no local folder yet.
@@ -132,6 +140,13 @@ pub trait Backend: Send + Sync + 'static {
     fn pause_job(&self, id: JobId) -> Result<()>;
     fn resume_job(&self, id: JobId) -> Result<()>;
     fn cancel_job(&self, id: JobId) -> Result<()>;
+    /// Does the work of a failed or cancelled job again as a new job, which
+    /// replaces it in the list. An install is worked out afresh and goes on by
+    /// itself only if it would do the same as before; otherwise it fails with
+    /// [`ErrorKind::SourceChanged`].
+    fn retry_job(&self, id: JobId) -> Result<JobId>;
+    /// Removes one finished job from the list.
+    fn dismiss_job(&self, id: JobId) -> Result<()>;
     fn clear_finished_jobs(&self) -> Result<()>;
 
     // --- Settings, app updates, diagnostics -------------------------------

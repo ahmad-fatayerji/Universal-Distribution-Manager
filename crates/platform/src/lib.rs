@@ -17,8 +17,8 @@ mod sys;
 compile_error!("udm-platform is only implemented for Windows");
 
 pub use sys::{
-    FileStamp, file_stamp, free_space, is_link, keeps_order, move_new, processes_using, replace_file, same_volume,
-    seek_penalty, set_read_only, volume_size, write_out,
+    FileStamp, file_stamp, free_space, is_link, keeps_order, local_offset_seconds, move_new, processes_using,
+    replace_file, same_volume, seek_penalty, set_read_only, volume_size, write_out,
 };
 
 /// A folder that files may be read from and written to, and nothing outside it.
@@ -170,6 +170,20 @@ mod tests {
 
     fn path(text: &str) -> RelPath {
         RelPath::parse(text).unwrap()
+    }
+
+    #[test]
+    fn local_time_is_what_windows_says() {
+        // Summer and winter, now and under older rules, and before 1970.
+        let moments = [1_798_416_000i64, 1_782_604_800, 1_120_000_000, 1_136_000_000, -86_400];
+        let script = moments.map(|unix| {
+            format!("[TimeZoneInfo]::Local.GetUtcOffset([DateTimeOffset]::FromUnixTimeSeconds({unix})).TotalSeconds")
+        });
+        let output = Command::new("powershell").args(["-NoProfile", "-Command", &script.join(";")]).output().unwrap();
+        let expected: Vec<i32> =
+            String::from_utf8(output.stdout).unwrap().lines().map(|line| line.trim().parse().unwrap()).collect();
+        assert_eq!(moments.map(local_offset_seconds).to_vec(), expected);
+        assert_eq!([i64::MIN, i64::MAX].map(local_offset_seconds), [0, 0]);
     }
 
     /// Junctions need no special privilege, unlike symbolic links.
