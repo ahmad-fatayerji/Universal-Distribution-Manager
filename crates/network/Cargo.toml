@@ -9,7 +9,6 @@ publish.workspace = true
 [dependencies]
 udm-core.workspace = true
 udm-platform.workspace = true
-udm-sharing.workspace = true
 futures.workspace = true
 iroh.workspace = true
 parking_lot.workspace = true

@@ -18,7 +18,7 @@ udm-app (GPUI)      udm-cli
                  udm-core      (types, formats, limits, progress, version claims)
 ```
 
-Crates on one level do not depend on each other, except: `patch` and `transactions` use `delta`, and `network` uses `sharing`. Interfaces between them are the traits and types in `udm-core`, so any missing data can come from a patch, a peer, the history store or another folder without the consumer knowing.
+Crates on one level do not depend on each other, except that `patch` and `transactions` use `delta`. `network` asks an implementation of its own `Host` trait, provided by the engine, for every decision and all data. Interfaces between them are the traits and types in `udm-core`, so any missing data can come from a patch, a peer, the history store or another folder without the consumer knowing.
 
 `udm-api` is separate from `udm-engine` so that the UI builds, runs (`--demo`) and is tested without the engine.
 
@@ -36,7 +36,7 @@ Crates on one level do not depend on each other, except: `patch` and `transactio
 One operation covers updates, downgrades, kept versions, profiles and restores: *make this folder match that manifest*. They differ only in where the target manifest and the blobs come from.
 
 ```text
-scan folder -> base manifest --+
+scan -> managed_base ----------+
                                +-> delta::plan -> UpdatePlan -> transactions::apply -> verified folder
 known target manifest ---------+                      ^
                                                       | BlobSource: patch | peers | history | other folder
@@ -119,17 +119,30 @@ impl PatchFile {
 ### udm-transactions
 
 ```rust
-pub fn preflight(root: &Path, base: &Manifest, target: &Manifest, plan: &UpdatePlan) -> Result<Preflight>;
-pub struct Preflight { pub conflicts: Vec<Conflict>, pub blocked_by: Vec<String>, pub staging_bytes: u64, pub final_change: i64, pub available: u64 }
+/// The part of a folder scan that an update is responsible for: paths that belong to the installed version or to the
+/// target. Everything else (a user's own mods, saves, notes) is unknown to both, so it is neither removed nor changed.
+/// Every plan that will be applied MUST be made from this, never from the raw scan.
+pub fn managed_base(scan: &Manifest, installed: Option<&Manifest>, target: &Manifest) -> Result<Manifest>;
 
-pub struct Apply<'a> { pub id: TransactionId, pub root: &'a Path, pub base: &'a Manifest, pub target: &'a Manifest, pub plan: &'a UpdatePlan,
-                       pub blobs: &'a dyn BlobSource, pub history: Option<&'a dyn BlobSink>, pub conflicts: ConflictPolicy }
+/// `base` is what is on disk now (see `managed_base`), `installed` the version recorded at the last update, if any.
+/// A file is in conflict when it differs from `installed` and the update would change or remove it, or when the target
+/// adds a path where something untracked already exists.
+pub fn preflight(root: &Path, installed: Option<&Manifest>, base: &Manifest, target: &Manifest, plan: &UpdatePlan) -> Result<Preflight>;
+pub struct Preflight { pub conflicts: Vec<Conflict>, pub blocked_by: Vec<String>, pub staging_bytes: u64, pub final_change: i64, pub available: u64 }
+pub struct Conflict { pub path: RelPath, pub reason: ConflictReason }
+pub enum ConflictReason { ModifiedLocally, UntrackedInTheWay }
+pub enum ConflictPolicy { Stop, KeepCopies, Overwrite }
+
+pub struct Apply<'a> { pub id: TransactionId, pub root: &'a Path, pub installed: Option<&'a Manifest>, pub base: &'a Manifest, pub target: &'a Manifest,
+                       pub plan: &'a UpdatePlan, pub blobs: &'a dyn BlobSource, pub history: Option<&'a dyn BlobSink>, pub conflicts: ConflictPolicy }
 pub fn apply(request: Apply, ctx: &OpContext) -> Result<ApplyReport>;
 
 pub fn interrupted(root: &Path) -> Result<Option<Interrupted>>;
 pub fn resume(root: &Path, blobs: &dyn BlobSource, history: Option<&dyn BlobSink>, ctx: &OpContext) -> Result<ApplyReport>;
 pub fn restore(root: &Path, ctx: &OpContext) -> Result<()>;
 ```
+
+All changed files are rebuilt and verified in staging before the first original is touched, so local source ranges stay valid and cancelling before *Installing* changes nothing. During *Installing* each replaced or removed original is first renamed into the transaction folder; it is deleted only after the committed state is verified.
 
 Work happens in `<root>/.udm/`, on the same volume, so that commits are renames. The scanner never reports that folder and `RelPath` never accepts it.
 
@@ -146,10 +159,10 @@ Repositories on `Database` cover collections, installations, builds and manifest
 
 ### udm-sharing, udm-network, udm-integrations, udm-updater
 
-Used only by `udm-engine` (and `sharing` by `network`). Their public interface is documented in each crate's `lib.rs`.
+Used only by `udm-engine`. Their public interface is documented in each crate's `lib.rs`.
 
 - **sharing**: device identity in the OS credential store; signed release records; groups as hash-linked signed logs with roles and revocation; invitations; `may_download(device, collection)` and similar decisions.
-- **network**: iroh endpoints, one versioned protocol, authorisation on every request, multi-source download with resume.
+- **network**: iroh endpoints, one versioned protocol, a `Host` trait that authorises every request, multi-source download with resume.
 - **integrations**: Steam discovery, version detection (launcher, executable resource, version files), folder watching with a settle period.
 - **updater**: signed application releases, verified before a separate small executable swaps the files.
 
