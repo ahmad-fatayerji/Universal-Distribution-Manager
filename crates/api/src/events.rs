@@ -22,6 +22,16 @@ pub enum Event {
         version: VersionLabel,
         from: String,
     },
+    /// Offers made or received, or what became of one, changed: re-read them.
+    /// The progress of people who are getting a version arrives this way too,
+    /// at most twice a second.
+    OffersChanged,
+    /// Somebody offered a version to this PC.
+    OfferReceived {
+        offer: OfferId,
+        from: String,
+        name: String,
+    },
     StorageChanged,
     SettingsChanged,
     AppUpdateChanged,

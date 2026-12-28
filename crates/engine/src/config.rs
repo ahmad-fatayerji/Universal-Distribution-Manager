@@ -31,6 +31,9 @@ pub struct EngineConfig {
     /// The command line turns this off for commands that end by themselves;
     /// networking then starts only when a command needs it.
     pub background: bool,
+    /// Behaves like a version of the app from before offers: it neither says nor
+    /// understands anything about them. For tests.
+    pub without_offers: bool,
     /// Look for games in this Steam folder instead of the installed Steam.
     pub steam_dir: Option<PathBuf>,
     pub app_update: AppUpdateConfig,
@@ -54,6 +57,7 @@ impl EngineConfig {
             network: None,
             watch: WatchConfig::default(),
             background: true,
+            without_offers: false,
             steam_dir: None,
             app_update: AppUpdateConfig::default(),
         }

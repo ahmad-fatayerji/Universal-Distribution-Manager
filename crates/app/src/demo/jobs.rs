@@ -139,6 +139,7 @@ impl State {
                 can_cancel: kind != JobKind::AppUpdate,
                 can_retry: false,
                 update: None,
+                person: None,
             },
             again: match effect {
                 Effect::Summary(_) | Effect::Nothing | Effect::Install { .. } => None,
@@ -168,6 +169,7 @@ impl State {
                 self.offer_something(events);
             }
         }
+        self.tell_of_progress(seconds, events);
         let mut finished = Vec::new();
         for (index, job) in self.jobs.iter_mut().enumerate() {
             if !matches!(job.info.state, JobState::Running(_)) {

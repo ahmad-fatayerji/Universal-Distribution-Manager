@@ -428,6 +428,103 @@ fn closing_the_app_is_not_taken_for_a_farewell() {
     assert!(port.sync(&friend, &[]).is_err() && !port.authorize(&friend, CollectionId::new()));
 }
 
+/// What `from` would hear if it sent this, the `number`th message of a run
+/// that is later than any real one.
+fn says(to: &TestEngine, from: DeviceId, number: u64, mut social: wire::Social) -> wire::Reply {
+    social.sequence = (u64::MAX / 2, number);
+    let request = wire::encode(&wire::Request::Social(social)).unwrap();
+    wire::reply(&exchange::answer(to.inner(), from, &request).unwrap()).unwrap()
+}
+
+fn answers(offer: udm_core::OfferId, answer: wire::WireAnswer) -> wire::Social {
+    wire::Social { answers: vec![(offer, answer)], ..wire::Social::default() }
+}
+
+fn state_for(test: &TestEngine, device: DeviceId) -> udm_api::OfferState {
+    let offers = test.engine.offers().unwrap();
+    offers[0].people.iter().find(|person| person.who.id == device).unwrap().state
+}
+
+#[test]
+fn only_the_device_it_is_about_sets_a_state_and_old_messages_change_nothing() {
+    use udm_api::OfferState;
+    use wire::WireAnswer;
+
+    let (alex, sam, eve) = (person("Alex"), person("Sam"), person("Eve"));
+    let item = alex.add(&alex.folder("Game", &game(70)));
+    accept(&alex, &sam, None);
+    accept(&alex, &eve, None);
+    let (sam_id, eve_id) = (id_of(&sam), id_of(&eve));
+    // Away, so that nothing real comes in between.
+    sam.engine.close();
+    eve.engine.close();
+    let build = alex.engine.item(item).unwrap().versions[0].build;
+    let request = udm_api::OfferRequest {
+        item,
+        build,
+        audience: vec![Audience::Friend { id: sam_id, name: String::new() }],
+        text: None,
+        allow_uploads: true,
+    };
+    let offer = alex.engine.offer(request).unwrap();
+
+    says(&alex, eve_id, 1, answers(offer, WireAnswer::HasIt));
+    assert_eq!(state_for(&alex, sam_id), OfferState::NotReached);
+    says(&alex, sam_id, 5, answers(offer, WireAnswer::NotNow));
+    assert_eq!(state_for(&alex, sam_id), OfferState::NotNow);
+    // Repeated, and an earlier one arriving late.
+    says(&alex, sam_id, 5, answers(offer, WireAnswer::HasIt));
+    says(&alex, sam_id, 4, answers(offer, WireAnswer::Received));
+    assert_eq!(state_for(&alex, sam_id), OfferState::NotNow);
+    // More than it says it wants is not shown as more.
+    says(&alex, sam_id, 6, answers(offer, WireAnswer::Getting { done: 900, total: 10 }));
+    assert_eq!(state_for(&alex, sam_id), OfferState::Getting { done_bytes: 10, total_bytes: 10 });
+
+    // What one said is never passed on to another.
+    for device in [sam_id, eve_id] {
+        let told = social::snapshot(alex.inner(), device).unwrap();
+        assert!(told.answers.is_empty() && told.versions.len() <= 1, "{told:?}");
+        assert_eq!(told.offers.len(), usize::from(device == sam_id));
+    }
+    // Sharing off: nothing at all.
+    let settings = alex.engine.settings().unwrap();
+    alex.engine.save_settings(udm_api::Settings { sharing_enabled: false, ..settings }).unwrap();
+    let told = social::snapshot(alex.inner(), sam_id).unwrap();
+    assert!(told.offers.is_empty() && told.answers.is_empty() && told.versions.is_empty());
+}
+
+#[test]
+fn a_flood_of_offers_costs_next_to_nothing() {
+    let (alex, sam) = (person("Alex"), person("Sam"));
+    accept(&alex, &sam, None);
+    let sam_id = id_of(&sam);
+    sam.engine.close();
+    let offers = |count: usize| {
+        let offer = |_| wire::WireOffer {
+            id: udm_core::OfferId::new(),
+            collection: CollectionId::new(),
+            build: udm_core::BuildId([1; 32]),
+            text: "x".repeat(280),
+        };
+        wire::Social { offers: (0..count).map(offer).collect(), ..wire::Social::default() }
+    };
+    let too_many = wire::encode(&wire::Request::Social(offers(10_000))).unwrap();
+    let refused = exchange::answer(alex.inner(), sam_id, &too_many).unwrap_err();
+    assert_eq!(refused.kind(), ErrorKind::LimitExceeded);
+
+    let mut later = 0;
+    for number in 1..=300 {
+        let reply = says(&alex, sam_id, number, offers(wire::MAX_OFFERS));
+        later += usize::from(matches!(reply, wire::Reply::Later));
+    }
+    assert!(later > 200, "{later}");
+    let kept = ledger(alex.inner()).read(|ledger| ledger.received.len()).unwrap();
+    assert!(kept <= wire::MAX_OFFERS, "{kept}");
+    assert!(std::fs::metadata(alex.config.data_dir.join("offers.dat")).unwrap().len() < 64 * 1024);
+    // Nothing is known about any of those items, so none is shown.
+    assert!(alex.engine.incoming_offers().unwrap().is_empty());
+}
+
 /// A version with many files and blocks, none of which exist.
 fn large(files: usize, blocks: usize) -> Manifest {
     let chunking = udm_core::ChunkingParams::DEFAULT;
@@ -455,6 +552,10 @@ fn how_fast_blocks_are_read_for_others() {
     let block_kib = udm_api::Settings::default().block_kib;
     alex.engine.save_settings(udm_api::Settings { block_kib, ..alex.engine.settings().unwrap() }).unwrap();
     let item = alex.add(&alex.folder("Big", &Tree::new().file("big.pak", random_bytes(200, SIZE))));
+    let sam = person("Sam");
+    accept(&alex, &sam, None);
+    share_with(&alex, item, &sam, "1");
+    let device = id_of(&sam);
     let record = items::find(alex.inner(), item).unwrap();
     let content = items::applied(alex.inner(), &record).unwrap().unwrap();
     let blocks: Vec<BlobRef> = content.files[0].chunks.iter().map(|c| BlobRef { hash: c.hash, len: c.len }).collect();
@@ -468,7 +569,7 @@ fn how_fast_blocks_are_read_for_others() {
                     loop {
                         let at = next.fetch_add(16, std::sync::atomic::Ordering::Relaxed);
                         let Some(rest) = blocks.get(at..).filter(|rest| !rest.is_empty()) else { return };
-                        let source = serve::blobs(alex.inner(), item).unwrap().unwrap();
+                        let source = serve::blobs(alex.inner(), device, item).unwrap().unwrap();
                         rest.iter().take(16).for_each(|blob| _ = source.read(blob).unwrap());
                     }
                 });
@@ -504,7 +605,7 @@ fn how_long_it_takes_to_say_what_a_large_item_offers() {
     alex.inner().sharing.serving.outdated(item);
     time("after a change of its description", &offer);
     time("its file list as it is sent", &|| {
-        assert!(serve::manifest(alex.inner(), item, build).unwrap().is_some());
+        assert!(serve::manifest(alex.inner(), DeviceId([9; 32]), item, build).unwrap().is_some());
     });
     let other = large(50_100, 20);
     time("comparing it with another one", &|| assert!(udm_manifest::similarity(&content, &other) > 0.9));

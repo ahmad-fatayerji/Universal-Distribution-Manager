@@ -5,7 +5,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use udm_core::{CollectionId, DeviceId, GroupId};
+use udm_core::{BuildId, CollectionId, DeviceId, GroupId};
 use udm_sharing::{Access, Evidence, Friend, GroupState, VerifiedRelease};
 
 pub(super) struct Facts {
@@ -22,6 +22,8 @@ pub(super) struct Facts {
     /// their releases count for.
     pub friends: BTreeMap<DeviceId, Friend>,
     pub blocked: BTreeSet<DeviceId>,
+    /// The versions that open offers give each device.
+    pub by_offer: BTreeMap<(DeviceId, CollectionId), BTreeSet<BuildId>>,
     /// Sharing is switched on. Without it nothing is served.
     pub enabled: bool,
 }
@@ -39,6 +41,7 @@ impl Default for Facts {
             trusted: BTreeSet::new(),
             friends: BTreeMap::new(),
             blocked: BTreeSet::new(),
+            by_offer: BTreeMap::new(),
             enabled: false,
         }
     }
@@ -60,7 +63,18 @@ impl Facts {
     /// May `device` be sent the content and version information of
     /// `collection`?
     pub(super) fn may_download(&self, device: DeviceId, collection: CollectionId) -> bool {
-        self.enabled && self.decide(&self.uploads, |access| access.may_download(device, collection))
+        let offered = || self.is_known(device) && self.by_offer.contains_key(&(device, collection));
+        self.enabled && (self.is_shared(device, collection) || offered())
+    }
+
+    fn is_shared(&self, device: DeviceId, collection: CollectionId) -> bool {
+        self.decide(&self.uploads, |access| access.may_download(device, collection))
+    }
+
+    /// The only versions `device` may have of an item that is not shared with it
+    /// but offered. `None` where everything may be had that sharing gives.
+    pub(super) fn only(&self, device: DeviceId, collection: CollectionId) -> Option<&BTreeSet<BuildId>> {
+        self.by_offer.get(&(device, collection)).filter(|_| !self.is_shared(device, collection))
     }
 
     /// Are releases signed by `device` authoritative for `collection`?
@@ -95,7 +109,8 @@ impl Facts {
     pub(super) fn shared_with(&self, device: DeviceId) -> Vec<CollectionId> {
         let direct = self.friends.get(&device).into_iter().flat_map(|friend| friend.may_download.iter().copied());
         let grouped = self.uploads.iter().map(|(_, collection)| *collection);
-        let all: BTreeSet<CollectionId> = direct.chain(grouped).collect();
+        let offered = self.by_offer.keys().filter(|(to, _)| *to == device).map(|(_, collection)| *collection);
+        let all: BTreeSet<CollectionId> = direct.chain(grouped).chain(offered).collect();
         all.into_iter().filter(|collection| self.may_download(device, *collection)).collect()
     }
 

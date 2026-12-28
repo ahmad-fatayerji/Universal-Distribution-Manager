@@ -836,6 +836,47 @@ impl Backend for DemoBackend {
         })
     }
 
+    fn offer(&self, request: OfferRequest) -> Result<OfferId> {
+        self.change(|s, events| {
+            let id = s.offer(request)?;
+            events.push(Event::OffersChanged);
+            events.push(Event::SharingChanged);
+            Ok(id)
+        })
+    }
+
+    fn withdraw_offer(&self, id: OfferId) -> Result<()> {
+        self.change(|s, events| {
+            s.withdraw_offer(id)?;
+            events.push(Event::OffersChanged);
+            Ok(())
+        })
+    }
+
+    fn offers(&self) -> Result<Vec<Offer>> {
+        self.read(|s| Ok(s.offers()))
+    }
+
+    fn incoming_offers(&self) -> Result<Vec<IncomingOffer>> {
+        self.read(|s| Ok(s.incoming_offers()))
+    }
+
+    fn answer_offer(&self, id: OfferId, answer: OfferAnswer) -> Result<()> {
+        self.change(|s, events| {
+            s.answer_offer(id, answer)?;
+            events.push(Event::OffersChanged);
+            Ok(())
+        })
+    }
+
+    fn friend_versions(&self, item: CollectionId) -> Result<Vec<FriendVersion>> {
+        self.read(|s| Ok(s.friend_versions(item)))
+    }
+
+    fn estimate_patch(&self, base: PatchBase, new: PatchTarget) -> Result<Option<PatchEstimate>> {
+        self.read(|s| s.estimate_patch(&base, &new))
+    }
+
     fn export_diagnostics(&self, _output: &Path) -> Result<()> {
         // Sample data only: nothing is written.
         self.read(|_| Ok(()))

@@ -36,13 +36,16 @@ mod facts;
 mod friends;
 mod groups;
 mod intake;
+mod ledger;
 mod link;
 mod node;
 mod offered;
+mod offers;
 mod partings;
 mod publish;
 mod releases;
 mod serve;
+mod social;
 #[cfg(test)]
 mod tests;
 mod wire;
@@ -54,12 +57,13 @@ use std::sync::{Arc, OnceLock, Weak};
 
 use parking_lot::{Mutex, RwLock};
 use udm_api::{
-    Audience, Channel, ConnectionState, Event, Friend, GroupInfo, Invitation, InvitationInfo, LinkTarget, MyDevice,
-    PeerRef, Presence, Role, SharePreview, ShareRequest, SharedItem,
+    Audience, Channel, ConnectionState, Event, Friend, FriendVersion, GroupInfo, IncomingOffer, Invitation,
+    InvitationInfo, LinkTarget, MyDevice, Offer, OfferAnswer, OfferRequest, PeerRef, Presence, Role, SharePreview,
+    ShareRequest, SharedItem,
 };
 use udm_core::release::SignedBytes;
 use udm_core::{
-    BuildId, CollectionId, DeviceId, Error, ErrorKind, GroupId, JobId, Manifest, OpContext, RelPath, Result,
+    BuildId, CollectionId, DeviceId, Error, ErrorKind, GroupId, JobId, Manifest, OfferId, OpContext, RelPath, Result,
 };
 use udm_network::{LandingStore, RemoteBlobs};
 use udm_sharing::{Evidence, Identity, VerifiedRelease};
@@ -67,6 +71,7 @@ use udm_storage::{Device, SharedWith};
 
 use book::Book;
 use facts::{Facts, NOBODY};
+use ledger::{Ledger, To};
 pub(crate) use serve::ServingPaused;
 
 use crate::Inner;
@@ -80,6 +85,8 @@ pub(crate) struct State {
     /// For the calls that have only a borrowed engine and need the node.
     me: OnceLock<Weak<Inner>>,
     book: OnceLock<Book>,
+    ledger: OnceLock<Book<Ledger>>,
+    social: social::State,
     identity: Mutex<Option<Arc<Identity>>>,
     /// `None` until first asked for.
     facts: RwLock<Option<Arc<Facts>>>,
@@ -103,6 +110,10 @@ impl State {
 
 fn book(engine: &Inner) -> &Book {
     engine.sharing.book.get_or_init(|| Book::new(engine.config.data_dir.join("sharing.dat")))
+}
+
+fn ledger(engine: &Inner) -> &Book<Ledger> {
+    engine.sharing.ledger.get_or_init(|| Book::new(engine.config.data_dir.join("offers.dat")))
 }
 
 /// This device's key, created now if there is none yet.
@@ -178,6 +189,12 @@ fn build_facts(engine: &Inner) -> Result<Facts> {
         facts.uploads.extend(shared.into_iter().map(|collection| (group.id(), collection)));
     }
     facts.trusted = facts.uploads.union(&trusted_groups).copied().collect();
+    let sent = ledger(engine).read(|ledger| ledger.sent.clone())?;
+    for offer in &sent {
+        for device in offer.people(&facts) {
+            facts.by_offer.entry((device, offer.collection)).or_default().insert(offer.build);
+        }
+    }
     Ok(facts)
 }
 
@@ -204,6 +221,8 @@ fn refresh(engine: &Inner) -> Result<()> {
         rebuild(engine)?;
     }
     engine.sharing.serving.all_outdated();
+    engine.sharing.social.outdated();
+    offers::forget_strangers(engine, &*facts(engine)?)?;
     offered::forget_strangers(engine)
 }
 
@@ -220,8 +239,15 @@ fn leave_behind(engine: &Inner, current: &Facts) -> Result<bool> {
         state.is_some_and(|state| state.role(current.me).is_none())
     };
     let stale: Vec<_> = current.trusted.iter().filter(|(group, _)| left(group)).collect();
+    let offered_to_left = ledger(engine).read(|ledger| {
+        let audiences = ledger.sent.iter().flat_map(|sent| &sent.audience);
+        audiences.into_iter().any(|to| matches!(to, To::Group(group) if left(group)))
+    })?;
+    if offered_to_left {
+        offers::retain(engine, |_, to| !matches!(to, To::Group(group) if left(&group)))?;
+    }
     if stale.is_empty() {
-        return Ok(false);
+        return Ok(offered_to_left);
     }
     engine.db.batch(|| {
         for (group, collection) in &stale {
@@ -279,6 +305,7 @@ pub(crate) fn shutdown(engine: &Inner) {
 /// changed. Apply what can be applied without a restart.
 pub(crate) fn settings_changed(engine: &Arc<Inner>) -> Result<()> {
     let settings = engine.settings()?;
+    engine.sharing.social.outdated();
     if !settings.sharing_enabled {
         node::stop(engine);
     }
@@ -299,6 +326,7 @@ pub(crate) fn settings_changed(engine: &Arc<Inner>) -> Result<()> {
 pub(crate) fn item_changed(engine: &Inner, id: CollectionId) {
     engine.sharing.serving.outdated(id);
     engine.sharing.queue.changed(id);
+    engine.sharing.social.outdated();
 }
 
 /// What is stored changed, and with it what is complete enough to be offered.
@@ -311,6 +339,9 @@ pub(crate) fn storage_changed(engine: &Inner) {
 pub(crate) fn item_removed(engine: &Inner, id: CollectionId) {
     engine.sharing.serving.forget(id);
     engine.sharing.releases.forget(id);
+    if let Err(error) = offers::retain(engine, |collection, _| collection != id) {
+        tracing::warn!(%error, "the offers of a removed item could not be cleared");
+    }
     let forgotten = book(engine).change(|records| {
         let offering = records.offered.iter().filter(|(_, items)| items.contains(&id));
         let offering: Vec<DeviceId> = offering.map(|(device, _)| *device).collect();
@@ -525,4 +556,30 @@ pub(crate) fn shared_items(engine: &Inner) -> Result<Vec<SharedItem>> {
 /// `items::scan::adopt_rules` with the release's rules and block size.
 pub(crate) fn link_shared_item(engine: &Arc<Inner>, collection: CollectionId, target: LinkTarget) -> Result<()> {
     link::link(engine, collection, target)
+}
+
+pub(crate) fn offer(engine: &Arc<Inner>, request: OfferRequest) -> Result<OfferId> {
+    offers::offer(engine, request)
+}
+
+pub(crate) fn withdraw_offer(engine: &Inner, id: OfferId) -> Result<()> {
+    offers::withdraw(engine, id)
+}
+
+pub(crate) fn offers(engine: &Inner) -> Result<Vec<Offer>> {
+    offers::offers(engine)
+}
+
+pub(crate) fn incoming_offers(engine: &Inner) -> Result<Vec<IncomingOffer>> {
+    // Somebody who does not stay online asks around first.
+    download::online_if_possible(engine);
+    offers::incoming(engine)
+}
+
+pub(crate) fn answer_offer(engine: &Inner, id: OfferId, answer: OfferAnswer) -> Result<()> {
+    offers::answer(engine, id, answer)
+}
+
+pub(crate) fn friend_versions(engine: &Inner, id: CollectionId) -> Result<Vec<FriendVersion>> {
+    offers::friend_versions(engine, id)
 }

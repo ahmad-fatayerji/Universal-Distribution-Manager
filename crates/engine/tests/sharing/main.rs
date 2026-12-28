@@ -6,4 +6,5 @@ mod groups;
 mod invitations;
 mod items;
 mod linking;
+mod offers;
 mod support;

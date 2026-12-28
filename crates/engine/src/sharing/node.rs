@@ -235,11 +235,7 @@ impl Host for Port {
 
     fn authorize(&self, device: &DeviceId, collection: CollectionId) -> bool {
         let Ok(engine) = self.engine() else { return false };
-        let allowed = facts(&engine).is_ok_and(|facts| facts.may_download(*device, collection));
-        if allowed {
-            engine.sharing.serving.asked(collection, *device);
-        }
-        allowed
+        facts(&engine).is_ok_and(|facts| facts.may_download(*device, collection))
     }
 
     fn offers(&self, device: &DeviceId) -> Vec<CollectionOffer> {
@@ -250,14 +246,14 @@ impl Host for Port {
         })
     }
 
-    fn manifest(&self, collection: CollectionId, build: BuildId) -> Result<Option<Vec<u8>>> {
+    fn manifest_for(&self, device: &DeviceId, collection: CollectionId, build: BuildId) -> Result<Option<Vec<u8>>> {
         let engine = self.engine()?;
-        serve::manifest(&engine, collection, build)
+        serve::manifest(&engine, *device, collection, build)
     }
 
-    fn blobs(&self, collection: CollectionId) -> Option<Arc<dyn BlobSource>> {
+    fn blobs_for(&self, device: &DeviceId, collection: CollectionId) -> Option<Arc<dyn BlobSource>> {
         let engine = self.engine().ok()?;
-        serve::blobs(&engine, collection).unwrap_or_else(|error| {
+        serve::blobs(&engine, *device, collection).unwrap_or_else(|error| {
             tracing::warn!(%error, "could not serve an item");
             None
         })

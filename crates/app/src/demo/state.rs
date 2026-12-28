@@ -14,6 +14,11 @@ pub struct State {
     pub(super) shared: Vec<SharedItem>,
     pub(super) friends: Vec<Friend>,
     pub(super) groups: Vec<GroupInfo>,
+    /// Offers made from here and to here.
+    pub(super) sent: Vec<Offer>,
+    pub(super) incoming: Vec<IncomingOffer>,
+    /// Seconds of progress that nobody has been told of yet.
+    pub(super) offers_told: f32,
     pub(super) me: MyDevice,
     pub(super) interrupted: Vec<InterruptedUpdate>,
     pub(super) jobs: Vec<Job>,
@@ -55,6 +60,9 @@ impl State {
             shared: if empty { Vec::new() } else { seed::shared_items(&groups) },
             friends: if empty { Vec::new() } else { seed::friends() },
             groups: if empty { Vec::new() } else { groups },
+            sent: Vec::new(),
+            incoming: Vec::new(),
+            offers_told: 0.0,
             me: MyDevice { id: seed::device(9), display_name: "Jordan".into(), connection },
             interrupted: Vec::new(),
             jobs: Vec::new(),
@@ -72,6 +80,9 @@ impl State {
             share_breaks: true,
             mode,
         };
+        if !empty {
+            state.seed_offers();
+        }
         match mode {
             DemoState::Empty => {}
             DemoState::Calm => state.seed_finished(),
@@ -154,12 +165,13 @@ impl State {
         let upload = self.start(
             JobKind::Upload,
             meridian,
-            "Project Meridian to Alex".into(),
+            "Project Meridian".into(),
             240.0,
             3 * GB,
             Effect::Nothing,
             &mut silent,
         );
+        self.jobs[0].info.person = Some(seed::peer(1));
         self.advance(95.0, &mut silent);
         if let Some(job) = self.jobs.iter_mut().find(|j| j.info.id == upload) {
             job.info.state = JobState::Paused(job.progress());
@@ -343,6 +355,7 @@ impl State {
     pub(super) fn offer_something(&mut self, events: &mut Vec<Event>) {
         let Some(item) = self.items.iter_mut().find(|item| item.info.name == "Brand Design Kit") else { return };
         let offer = seed::spring_refresh();
+        let (id, offered) = (item.info.id, offer.clone());
         events.push(Event::VersionOffered {
             collection: item.info.id,
             name: item.info.name.clone(),
@@ -351,6 +364,7 @@ impl State {
         });
         events.push(Event::ItemChanged(item.info.id));
         item.versions.insert(0, offer);
+        self.receive_offer(id, offered, events);
     }
 
     pub(super) fn profile_mut(&mut self, id: ProfileId) -> Result<(&mut Item, usize)> {

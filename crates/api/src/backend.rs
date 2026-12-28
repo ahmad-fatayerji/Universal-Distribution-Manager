@@ -158,6 +158,29 @@ pub trait Backend: Send + Sync + 'static {
     /// Remembers which local folder a shared item corresponds to.
     fn link_shared_item(&self, collection: CollectionId, target: LinkTarget) -> Result<()>;
 
+    // --- Offers ------------------------------------------------------------
+
+    /// Offers one version to friends and groups. Whoever it is for may download
+    /// that version and is told when reachable. It replaces an earlier offer of
+    /// the same folder to the same people and stays until it is taken back or
+    /// everyone has answered.
+    fn offer(&self, request: OfferRequest) -> Result<OfferId>;
+    /// Takes an offer back, and with it the access that only it gave. Also
+    /// removes an answered one from the list.
+    fn withdraw_offer(&self, id: OfferId) -> Result<()>;
+    /// What was offered from here, newest first.
+    fn offers(&self) -> Result<Vec<Offer>>;
+    /// What others offer to this PC, newest first.
+    fn incoming_offers(&self) -> Result<Vec<IncomingOffer>>;
+    fn answer_offer(&self, id: OfferId, answer: OfferAnswer) -> Result<()>;
+    /// What friends and group members have installed of a folder shared with
+    /// them, as far as their devices said.
+    fn friend_versions(&self, id: CollectionId) -> Result<Vec<FriendVersion>>;
+    /// The size of a patch before it is made. `None` if a file list is not at
+    /// hand, as for a folder that was never scanned. Quick enough to follow a
+    /// choice in a list.
+    fn estimate_patch(&self, base: PatchBase, new: PatchTarget) -> Result<Option<PatchEstimate>>;
+
     // --- Jobs ("Transfers") ------------------------------------------------
 
     /// Active jobs first, then finished ones, newest first.

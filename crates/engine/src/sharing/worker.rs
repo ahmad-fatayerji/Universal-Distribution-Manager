@@ -13,7 +13,7 @@ use udm_api::Event;
 use udm_core::{CollectionId, DeviceId, Error, Result};
 
 use super::node::{self, Running};
-use super::{book, exchange, facts, friends, partings, releases, serve};
+use super::{book, exchange, facts, friends, partings, releases, serve, social};
 use crate::{Inner, items, now_unix};
 
 const WORKERS: usize = 8;
@@ -35,6 +35,8 @@ pub(super) enum Task {
     Call(DeviceId),
     /// Tell a device that there is something to fetch.
     News(DeviceId),
+    /// Tell a connected device about offers and installed versions.
+    Social(DeviceId),
     Connected(DeviceId),
     Disconnected(DeviceId),
 }
@@ -42,7 +44,7 @@ pub(super) enum Task {
 impl Task {
     fn device(self) -> DeviceId {
         match self {
-            Task::Refresh(device) | Task::Call(device) | Task::News(device) => device,
+            Task::Refresh(device) | Task::Call(device) | Task::News(device) | Task::Social(device) => device,
             Task::Connected(device) | Task::Disconnected(device) => device,
         }
     }
@@ -235,7 +237,7 @@ fn work(engine: &Arc<Inner>, running: &Running, node: u64) {
             Work::Contact => contact(engine, running),
         }));
         if let Work::Task(task) = work {
-            if !matches!(result, Ok(Ok(()))) && matches!(task, Task::Refresh(_) | Task::Call(_)) {
+            if !matches!(result, Ok(Ok(()))) && matches!(task, Task::Refresh(_) | Task::Call(_) | Task::Social(_)) {
                 // There may be news that did not arrive, so it is tried again,
                 // also if the connection holds and nothing else happens.
                 queue.lost(task.device());
@@ -259,6 +261,8 @@ fn perform(engine: &Arc<Inner>, running: &Running, task: Task) -> Result<()> {
             if facts(engine)?.is_known(device) {
                 exchange::refresh(engine, running, device)?;
                 queue.reached(device);
+                // After the items, so that the offers can be shown.
+                social::send(engine, running, device)?;
             }
         }
         Task::News(_) if facts(engine)?.is_known(device) => {
@@ -268,6 +272,11 @@ fn perform(engine: &Arc<Inner>, running: &Running, task: Task) -> Result<()> {
             }
         }
         Task::News(_) => {}
+        Task::Social(_) => {
+            if node::is_connected(running, device) {
+                social::send(engine, running, device)?;
+            }
+        }
         Task::Connected(_) => {
             // Strangers can connect to present an invitation; they leave no
             // trace here.
@@ -282,6 +291,7 @@ fn perform(engine: &Arc<Inner>, running: &Running, task: Task) -> Result<()> {
         }
         Task::Disconnected(_) => {
             queue.lost(device);
+            engine.sharing.social.gone(device);
             if facts(engine)?.is_known(device) {
                 seen(engine, device)?;
             }
@@ -333,6 +343,7 @@ fn settle(engine: &Arc<Inner>) -> Result<()> {
 /// Tries those who are away or could not be talked to, ever less often.
 fn contact(engine: &Inner, running: &Running) -> Result<()> {
     running.watch_reach(engine);
+    social::tick(engine, running)?;
     let queue = &engine.sharing.queue;
     let mut wanted = facts(engine)?.contacts();
     wanted.extend(partings::waiting(engine)?);

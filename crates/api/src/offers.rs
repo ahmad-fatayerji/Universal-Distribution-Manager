@@ -1,0 +1,145 @@
+//! Offers of a version to friends and groups, what friends have, and how large a
+//! patch would be.
+//!
+//! An offer adds to sharing: it gives the people it is made to access to that
+//! one version, and tells the sender what became of it. Getting an offered
+//! version goes the usual ways, [`Backend::link_shared_item`] and
+//! [`UpdateSource::Version`], and the state follows from what happens there.
+
+use std::path::PathBuf;
+
+use crate::*;
+
+/// Longest text of an offer, in characters.
+pub const MAX_OFFER_TEXT: usize = 280;
+
+/// "Offer this version". The version has to be complete on this PC.
+#[derive(Debug, Clone)]
+pub struct OfferRequest {
+    pub item: CollectionId,
+    pub build: BuildId,
+    pub audience: Vec<Audience>,
+    /// A few words for them. Cut to [`MAX_OFFER_TEXT`] characters.
+    pub text: Option<String>,
+    /// As in [`ShareRequest::allow_uploads`]: without it nothing is offered, and
+    /// it turns sharing on.
+    pub allow_uploads: bool,
+}
+
+/// An offer made from this PC.
+#[derive(Debug, Clone)]
+pub struct Offer {
+    pub id: OfferId,
+    pub item: CollectionId,
+    pub name: String,
+    pub version: VersionLabel,
+    pub audience: Vec<Audience>,
+    pub text: Option<String>,
+    pub made: UnixTime,
+    /// Everyone it is for: the friends, and whoever is in the groups now.
+    pub people: Vec<OfferedTo>,
+}
+
+impl Offer {
+    /// Everyone has the version or said not now. Such an offer is kept for two
+    /// more weeks and then goes by itself.
+    pub fn is_answered(&self) -> bool {
+        !self.people.is_empty()
+            && self.people.iter().all(|person| matches!(person.state, OfferState::HasIt | OfferState::NotNow))
+    }
+}
+
+/// What one person did with an offer. Only that person's device says so; it is
+/// for showing and nothing else.
+#[derive(Debug, Clone)]
+pub struct OfferedTo {
+    pub who: PeerRef,
+    pub state: OfferState,
+    /// When their device last said something about it.
+    pub heard: Option<UnixTime>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OfferState {
+    /// Their device has not been reached since the offer was made.
+    NotReached,
+    /// It has arrived.
+    Offered,
+    Getting {
+        done_bytes: u64,
+        total_bytes: u64,
+    },
+    HasIt,
+    NotNow,
+    /// Their app is too old to answer. They can still get the version.
+    AppTooOld,
+}
+
+/// An offer somebody made to this PC.
+#[derive(Debug, Clone)]
+pub struct IncomingOffer {
+    /// Names this offer on this PC, for [`Backend::answer_offer`].
+    pub id: OfferId,
+    pub from: PeerRef,
+    pub item: CollectionId,
+    pub name: String,
+    pub folder: OfferedFolder,
+    /// What is said about the version. `download_bytes` is what getting it
+    /// would download, where that is known.
+    pub version: VersionInfo,
+    pub text: Option<String>,
+    /// When it arrived here.
+    pub received: UnixTime,
+    pub state: IncomingState,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OfferedFolder {
+    /// The library has this folder. Get it with [`UpdateSource::Version`].
+    Here,
+    /// A folder of the library looks like it. Only a suggestion for
+    /// [`Backend::link_shared_item`].
+    LooksLike(PathBuf),
+    NotHere,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IncomingState {
+    Open,
+    Getting,
+    HasIt,
+    NotNow,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OfferAnswer {
+    /// The sender learns this and nothing else: there is no reason to give.
+    NotNow,
+}
+
+/// The version a friend or group member has of a folder that the two share.
+#[derive(Debug, Clone)]
+pub struct FriendVersion {
+    pub who: PeerRef,
+    pub version: VersionLabel,
+    /// When their device last said so.
+    pub heard: UnixTime,
+    /// What they would download to get the version installed here. `None`
+    /// unless both file lists are on this PC.
+    pub download_bytes: Option<u64>,
+}
+
+/// How large a patch between two versions would be, worked out from their file
+/// lists without reading a file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PatchEstimate {
+    /// An estimate of the data written into the patch: the content of the new
+    /// version that the old one does not have, before compression. The patch
+    /// also holds the new file list.
+    pub estimated_bytes: u64,
+    pub changed_files: u64,
+    pub added_files: u64,
+    pub removed_files: u64,
+    /// Size of the complete new version.
+    pub full_size: u64,
+}

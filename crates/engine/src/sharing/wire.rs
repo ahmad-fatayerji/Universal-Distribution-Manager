@@ -7,8 +7,12 @@
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use udm_api::MAX_OFFER_TEXT;
 use udm_core::release::SignedBytes;
-use udm_core::{ChunkingParams, CollectionId, ContentHash, DeviceId, Error, ErrorKind, GroupId, Result, TrackedScope};
+use udm_core::{
+    BuildId, ChunkingParams, CollectionId, ContentHash, DeviceId, Error, ErrorKind, GroupId, OfferId, Result,
+    TrackedScope,
+};
 use udm_network::MAX_SYNC_BYTES;
 
 const VERSION: u8 = 1;
@@ -28,6 +32,10 @@ pub(super) const MAX_MEMBERS: usize = 256;
 pub(super) const MAX_RELEASES: usize = 64;
 /// Releases passed on about one item, of all publishers together.
 pub(super) const MAX_CARD_RELEASES: usize = 256;
+/// Offers between two devices that are told at once.
+pub(super) const MAX_OFFERS: usize = 64;
+/// Installed versions told at once.
+pub(super) const MAX_VERSIONS: usize = 512;
 /// Room for what a message carries besides its framing.
 pub(super) const ROOM: usize = MAX_SYNC_BYTES - 64 * 1024;
 /// The part of the room that group histories may take.
@@ -50,12 +58,54 @@ pub(super) enum Request {
     Departed { group: GroupId, entries: Vec<SignedBytes> },
     /// "Something changed, ask again."
     News,
+    /// Offers, answers and installed versions. Added after the first release:
+    /// a device that does not know it answers that it could not.
+    Social(Social),
 }
 
 #[derive(Debug, Serialize, Deserialize)]
 pub(super) enum Reply {
     Exchange(Answer),
     Done,
+    /// What the answering device has to say in return.
+    Social(Social),
+    /// Too much at once; ask again later.
+    Later,
+}
+
+/// Everything one device has to tell another about offers between the two and
+/// about what it has installed. Each message replaces the one before, so that a
+/// lost or repeated one does no harm.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub(super) struct Social {
+    /// Later than that of every message before it from the same device.
+    pub sequence: (u64, u64),
+    /// The offers that are open to the receiver.
+    pub offers: Vec<WireOffer>,
+    /// What the sender did with the receiver's offers.
+    pub answers: Vec<(OfferId, WireAnswer)>,
+    /// The version installed of each item the two share.
+    pub versions: Vec<(CollectionId, BuildId)>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub(super) struct WireOffer {
+    pub id: OfferId,
+    pub collection: CollectionId,
+    pub build: BuildId,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) enum WireAnswer {
+    /// The offer arrived.
+    Received,
+    Getting {
+        done: u64,
+        total: u64,
+    },
+    HasIt,
+    NotNow,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -159,6 +209,15 @@ fn bounded(within: bool) -> Result<()> {
     if within { Ok(()) } else { Err(too_much()) }
 }
 
+fn social_within(social: &Social) -> Result<()> {
+    bounded(
+        social.offers.len() <= MAX_OFFERS
+            && social.offers.iter().all(|offer| offer.text.len() <= 4 * MAX_OFFER_TEXT)
+            && social.answers.len() <= MAX_OFFERS
+            && social.versions.len() <= MAX_VERSIONS,
+    )
+}
+
 pub(super) fn request(bytes: &[u8]) -> Result<Request> {
     let request: Request = decode(bytes)?;
     match &request {
@@ -170,6 +229,7 @@ pub(super) fn request(bytes: &[u8]) -> Result<Request> {
         )?,
         Request::Departed { entries, .. } => bounded(entries.len() <= MAX_ENTRIES)?,
         Request::News => {}
+        Request::Social(social) => social_within(social)?,
     }
     Ok(request)
 }
@@ -192,6 +252,9 @@ pub(super) fn reply(bytes: &[u8]) -> Result<Reply> {
                 && answer.cards.iter().all(|card| card.releases.len() <= MAX_CARD_RELEASES),
         )?;
     }
+    if let Reply::Social(social) = &reply {
+        social_within(social)?;
+    }
     Ok(reply)
 }
 
@@ -212,16 +275,26 @@ pub(super) fn size_of_signed(signed: &SignedBytes) -> usize {
     signed.payload.len() + signed.signature.len() + 40
 }
 
-/// A name from somewhere else, fit to be shown: printable, bounded, without the
-/// characters that would let it pose as other text around it.
+/// Characters that would let a text pose as other text around it.
+fn hidden(c: char) -> bool {
+    c.is_control()
+        || matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{feff}')
+}
+
+/// A name from somewhere else, fit to be shown: printable, bounded, without
+/// characters that are [`hidden`].
 pub(super) fn clean_name(name: &str) -> Option<String> {
-    let hidden = |c: char| {
-        c.is_control()
-            || matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{feff}')
-    };
     let cleaned: String = name.chars().filter(|c| !hidden(*c)).take(MAX_DEVICE_NAME).collect();
     let cleaned = cleaned.trim();
     (!cleaned.is_empty()).then(|| cleaned.to_owned())
+}
+
+/// The words of an offer, on one line and fit to be shown. Empty if there are
+/// none.
+pub(super) fn clean_text(text: &str) -> String {
+    let words = text.split(char::is_whitespace).map(|word| word.chars().filter(|c| !hidden(*c)).collect::<String>());
+    let line = words.filter(|word| !word.is_empty()).collect::<Vec<_>>().join(" ");
+    line.chars().take(MAX_OFFER_TEXT).collect::<String>().trim_end().to_owned()
 }
 
 #[cfg(test)]

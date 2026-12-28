@@ -26,7 +26,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use parking_lot::{Condvar, Mutex};
-use udm_api::{Event, JobInfo, JobKind, JobOutcome, JobState, JobUpdate, explain};
+use udm_api::{Event, JobInfo, JobKind, JobOutcome, JobState, JobUpdate, PeerRef, explain};
 use udm_core::{CancelToken, CollectionId, Error, ErrorKind, JobId, OpContext, Progress, Result};
 
 pub(crate) use background::{Background, Task};
@@ -52,6 +52,7 @@ pub(crate) struct JobSpec {
     kind: JobKind,
     subject: String,
     collection: Option<CollectionId>,
+    person: Option<PeerRef>,
     folders: Vec<PathBuf>,
     transient: bool,
     retry: Option<Recipe>,
@@ -62,7 +63,22 @@ impl JobSpec {
     /// `subject` is a name such as the item's, not a sentence.
     pub(crate) fn new(kind: JobKind, subject: impl Into<String>) -> Self {
         let subject = subject.into();
-        Self { kind, subject, collection: None, folders: Vec::new(), transient: false, retry: None, update: None }
+        Self {
+            kind,
+            subject,
+            collection: None,
+            person: None,
+            folders: Vec::new(),
+            transient: false,
+            retry: None,
+            update: None,
+        }
+    }
+
+    /// Whom an upload sends to.
+    pub(crate) fn to(mut self, person: PeerRef) -> Self {
+        self.person = Some(person);
+        self
     }
 
     /// The item it belongs to. Together with [`JobSpec::folder`] the item shows
@@ -350,6 +366,7 @@ pub(crate) fn start(
             kind: spec.kind,
             subject: spec.subject,
             collection: spec.collection,
+            person: spec.person,
             state: JobState::Queued,
             started: now_unix(),
             finished: None,

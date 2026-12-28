@@ -12,7 +12,7 @@ use super::intake::Intake;
 use super::node::{self, Running};
 use super::wire::{self, Answer, Ask, Card, Member, Reply, Request};
 use super::worker::Task;
-use super::{book, display_name, facts, friends, groups, refresh as refresh_facts, releases, serve};
+use super::{book, display_name, facts, friends, groups, refresh as refresh_facts, releases, serve, social};
 use crate::{Inner, items, versions};
 
 /// Messages taken for one device's shared items, at most.
@@ -41,6 +41,13 @@ fn cards(engine: &Arc<Inner>, device: DeviceId, after: Option<CollectionId>, roo
     for &collection in &shared[from..] {
         let offering = serve::offering(engine, collection)?;
         let Some(card) = &offering.card else { continue };
+        // Who was offered one version hears nothing about the others.
+        let bare = facts(engine)?.only(device, collection).map(|_| Card {
+            metadata: None,
+            releases: Vec::new(),
+            ..card.clone()
+        });
+        let card = bare.as_ref().unwrap_or(card);
         // One that is too large by itself goes without what can be missed.
         let shortened = (card_size(card) > room).then(|| Card { metadata: None, releases: Vec::new(), ..card.clone() });
         let card = shortened.as_ref().unwrap_or(card);
@@ -69,6 +76,11 @@ pub(super) fn answer(engine: &Arc<Inner>, device: DeviceId, request: &[u8]) -> R
             engine.sharing.queue.push(Task::Refresh(device));
             Reply::Done
         }
+        // As an app from before offers, which cannot read the message.
+        Request::Social(_) if engine.config.without_offers => {
+            return Err(Error::malformed("a message from another device could not be read"));
+        }
+        Request::Social(message) => social::answer(engine, device, message)?,
     };
     wire::encode(&reply)
 }
@@ -183,6 +195,7 @@ pub(super) fn refresh(engine: &Arc<Inner>, running: &Running, device: DeviceId) 
     };
     // Also after half a conversation: what was stored counts.
     intake.finish(engine)?;
+    social::announce_arrivals(engine)?;
     result
 }
 

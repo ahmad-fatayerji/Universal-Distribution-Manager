@@ -10,8 +10,9 @@ use udm_core::{DeviceId, Error, ErrorKind, GroupId, JobId, Result};
 use udm_sharing::{Acceptance, Action, InviteScope, Pairing};
 use udm_storage::{Device, SharedWith};
 
+use super::ledger::To;
 use super::worker::Task;
-use super::{book, devices, enable, exchange, facts, groups, identity, node, partings, refresh, wire};
+use super::{book, devices, enable, exchange, facts, groups, identity, node, offers, partings, refresh, wire};
 use crate::jobs::{self, JobContext, JobSpec};
 use crate::{Inner, now_unix};
 
@@ -204,6 +205,7 @@ pub(super) fn remove_friend(engine: &Inner, id: DeviceId) -> Result<()> {
         }
         Ok(())
     })?;
+    offers::retain(engine, |_, to| to != To::Friend(id))?;
     refresh(engine)?;
     // Someone who is still in a group with us stays connected.
     let gone = !facts(engine)?.is_known(id);

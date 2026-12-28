@@ -140,6 +140,7 @@ mod tests {
             can_cancel: false,
             can_retry: false,
             update: None,
+            person: None,
         }
     }
 

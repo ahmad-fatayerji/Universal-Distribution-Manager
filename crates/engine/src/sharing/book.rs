@@ -12,6 +12,7 @@ use std::io::Read;
 use std::path::PathBuf;
 
 use parking_lot::Mutex;
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use udm_core::codec::{decode_framed, encode_framed};
 use udm_core::{
@@ -21,13 +22,24 @@ use udm_sharing::IssuedInvite;
 
 use crate::files;
 
-const MAGIC: [u8; 8] = *b"UDMSHARE";
 const VERSION: u16 = 1;
 const MAX_BYTES: u64 = 32 * 1024 * 1024;
 /// Rules larger than this are not remembered for an item without a folder here,
 /// and all of them together may take this much.
 const MAX_TERMS: usize = 128 * 1024;
 const MAX_ALL_TERMS: usize = 8 * 1024 * 1024;
+
+/// What a small file of this module holds.
+pub(super) trait Stored: Clone + Default + Serialize + DeserializeOwned {
+    const MAGIC: [u8; 8];
+    /// For messages about a damaged file.
+    const WHAT: &'static str;
+}
+
+impl Stored for Records {
+    const MAGIC: [u8; 8] = *b"UDMSHARE";
+    const WHAT: &'static str = "the sharing records";
+}
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub(super) struct Records {
@@ -114,36 +126,35 @@ impl Terms {
     }
 }
 
-#[derive(Default)]
-pub(super) struct Book {
+pub(super) struct Book<T = Records> {
     file: PathBuf,
-    records: Mutex<Option<Records>>,
+    records: Mutex<Option<T>>,
 }
 
-impl Book {
+impl<T: Stored> Book<T> {
     pub(super) fn new(file: PathBuf) -> Self {
         Self { file, records: Mutex::new(None) }
     }
 
-    fn load(&self) -> Result<Records> {
+    fn load(&self) -> Result<T> {
         let mut bytes = Vec::new();
         match File::open(&self.file) {
             Ok(file) => {
                 let read = file.take(MAX_BYTES + 1).read_to_end(&mut bytes);
                 read.map_err(Error::io("could not read", &self.file))?;
             }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Records::default()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(T::default()),
             Err(error) => return Err(Error::io("could not open", &self.file)(error)),
         }
-        let damaged = |e: Error| Error::new(ErrorKind::Database, format!("the sharing records are damaged: {e}"));
+        let damaged = |e: Error| Error::new(ErrorKind::Database, format!("{} are damaged: {e}", T::WHAT));
         if bytes.len() as u64 > MAX_BYTES {
             return Err(damaged(Error::malformed("they are too large")));
         }
-        decode_framed(MAGIC, VERSION, &bytes, "the sharing records").map_err(damaged)
+        decode_framed(T::MAGIC, VERSION, &bytes, T::WHAT).map_err(damaged)
     }
 
-    fn save(&self, records: &Records) -> Result<()> {
-        let bytes = encode_framed(MAGIC, VERSION, records)?;
+    fn save(&self, records: &T) -> Result<()> {
+        let bytes = encode_framed(T::MAGIC, VERSION, records)?;
         // It could not be read again.
         if bytes.len() as u64 > MAX_BYTES {
             return Err(Error::new(ErrorKind::LimitExceeded, "there is too much to remember about sharing"));
@@ -152,7 +163,7 @@ impl Book {
     }
 
     /// A damaged file is left as it is and reported every time.
-    pub(super) fn read<T>(&self, work: impl FnOnce(&Records) -> T) -> Result<T> {
+    pub(super) fn read<R>(&self, work: impl FnOnce(&T) -> R) -> Result<R> {
         let mut records = self.records.lock();
         if records.is_none() {
             *records = Some(self.load()?);
@@ -161,7 +172,7 @@ impl Book {
     }
 
     /// Changes and saves. `work` must not call back into the engine.
-    pub(super) fn change<T>(&self, work: impl FnOnce(&mut Records) -> T) -> Result<T> {
+    pub(super) fn change<R>(&self, work: impl FnOnce(&mut T) -> R) -> Result<R> {
         let mut records = self.records.lock();
         if records.is_none() {
             *records = Some(self.load()?);
@@ -171,6 +182,24 @@ impl Book {
         // Nothing relies on a change that is not on disk.
         self.save(&changed)?;
         *records = Some(changed);
+        Ok(value)
+    }
+
+    /// The same, but nothing is written if nothing is different afterwards.
+    pub(super) fn change_if_different<R>(&self, work: impl FnOnce(&mut T) -> R) -> Result<R>
+    where
+        T: PartialEq,
+    {
+        let mut records = self.records.lock();
+        if records.is_none() {
+            *records = Some(self.load()?);
+        }
+        let mut changed = records.clone().unwrap_or_default();
+        let value = work(&mut changed);
+        if records.as_ref() != Some(&changed) {
+            self.save(&changed)?;
+            *records = Some(changed);
+        }
         Ok(value)
     }
 }
@@ -186,11 +215,11 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let file = temp.path().join("sharing.dat");
         let id = CollectionId::new();
-        Book::new(file.clone()).change(|records| _ = records.own.insert(id)).unwrap();
-        assert!(Book::new(file.clone()).read(|records| records.own.contains(&id)).unwrap());
+        Book::<Records>::new(file.clone()).change(|records| _ = records.own.insert(id)).unwrap();
+        assert!(Book::<Records>::new(file.clone()).read(|records| records.own.contains(&id)).unwrap());
 
         fs::write(&file, b"damaged").unwrap();
-        let book = Book::new(file.clone());
+        let book = Book::<Records>::new(file.clone());
         assert_eq!(book.change(|_| ()).unwrap_err().kind(), ErrorKind::Database);
         assert_eq!(fs::read(&file).unwrap(), b"damaged");
     }

@@ -50,6 +50,10 @@ uuid_id!(
     PackageId
 );
 uuid_id!(
+    /// One offer of a version, to friends and groups.
+    OfferId
+);
+uuid_id!(
     /// A private sharing group.
     GroupId
 );
