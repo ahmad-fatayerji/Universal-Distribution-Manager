@@ -1,5 +1,4 @@
-//! The colours, type and measures of `docs/design/MASTER.md`, which follow Veil
-//! (`veil-theme`). This is the only file with literal colours. The tokens are
+//! The colours, type and measures of `docs/design/MASTER.md`. This is the only file with literal colours. The tokens are
 //! written onto gpui-component's theme so that its controls follow them, and are
 //! read through [`tokens`].
 
@@ -11,7 +10,7 @@ use gpui_kit::{
     Anchor, App, BoxShadow, FontFeatures, Global, Hsla, Rems, Rgba, Window, WindowAppearance, point, px, rems, rgb,
     rgba,
 };
-use udm_api::{Settings, TextScale, ThemeChoice};
+use udm_api::{AccentChoice, Settings, TextScale, ThemeChoice};
 
 use crate::system::{AccentPalette, System};
 
@@ -21,10 +20,7 @@ const BASE_FONT: f32 = 16.0;
 
 /// Content is at most this wide, and centred from there on.
 pub const CONTENT_WIDTH: f32 = 760.0;
-/// The side panel.
-pub const PANEL_WIDTH: f32 = 300.0;
-pub const TITLE_BAR: f32 = 40.0;
-pub const STATUS_BAR: f32 = 36.0;
+pub const TITLE_BAR: f32 = 44.0;
 
 pub const FONT_UI: &str = "Segoe UI Variable Text";
 pub const FONT_DISPLAY: &str = "Segoe UI Variable Display";
@@ -37,8 +33,12 @@ pub struct Tokens {
     pub surface: Hsla,
     pub surface_raised: Hsla,
     pub surface_sunken: Hsla,
+    /// Neutral buttons, inputs and the chosen segment.
+    pub button: Hsla,
     pub fg: Hsla,
     pub fg_muted: Hsla,
+    /// Entries that are off, hollow marks.
+    pub fg_faint: Hsla,
     pub border: Hsla,
     pub border_strong: Hsla,
     pub hover: Hsla,
@@ -46,7 +46,8 @@ pub struct Tokens {
     pub accent: Hsla,
     pub accent_hover: Hsla,
     pub on_accent: Hsla,
-    pub accent_soft: Hsla,
+    /// Text in the accent colour.
+    pub accent_text: Hsla,
     pub danger: Hsla,
     pub danger_hover: Hsla,
     pub on_danger: Hsla,
@@ -55,12 +56,42 @@ pub struct Tokens {
     pub success: Hsla,
     pub warning: Hsla,
     pub scrim: Hsla,
+    /// The old piece of the folder.
+    pub piece_old: Hsla,
+    /// Rows on Home; lets the faint logo through.
+    pub panel: Hsla,
+    /// Icon tiles, a row of Home under the pointer.
+    pub tile: Hsla,
+    /// The new piece of the folder under the pointer.
+    pub piece_hover: Hsla,
+    /// The old piece under the pointer.
+    pub piece_old_hover: Hsla,
+    /// A stitch that is not sewn.
+    pub hole: Hsla,
+    /// A seam that is done.
+    pub calm: Hsla,
+    /// The small chain of versions.
+    pub thread: Hsla,
+    /// The faint logo on the window.
+    pub ghost: Hsla,
+    /// The faint logo inside a folder.
+    pub ghost_surface: Hsla,
 }
 
 impl Global for Tokens {}
 
 pub fn tokens(cx: &App) -> Tokens {
     *cx.global::<Tokens>()
+}
+
+type Color = [u8; 3];
+
+fn channel(value: u8) -> f32 {
+    f32::from(value) / 255.0
+}
+
+fn color([r, g, b]: Color) -> Hsla {
+    Rgba { r: channel(r), g: channel(g), b: channel(b), a: 1.0 }.into()
 }
 
 fn hex(value: u32) -> Hsla {
@@ -71,114 +102,124 @@ fn alpha(value: u32) -> Hsla {
     rgba(value).into()
 }
 
-fn light() -> Tokens {
-    Tokens {
-        dark: false,
-        bg: hex(0xF3F3F3),
-        surface: hex(0xFFFFFF),
-        surface_raised: hex(0xFFFFFF),
-        surface_sunken: hex(0xEBEBEB),
-        fg: hex(0x1A1A1A),
-        fg_muted: hex(0x5C5C5C),
-        border: hex(0xE5E5E5),
-        border_strong: hex(0xD1D1D1),
-        hover: alpha(0x0000000A),
-        pressed: alpha(0x00000012),
-        accent: hex(0x0F62D6),
-        accent_hover: hex(0x0D55BB),
-        on_accent: hex(0xFFFFFF),
-        accent_soft: hex(0xE8F0FC),
-        danger: hex(0xC42B1C),
-        danger_hover: hex(0xA92416),
-        on_danger: hex(0xFFFFFF),
-        caption_close: hex(0xC42B1C),
-        on_caption_close: hex(0xFFFFFF),
-        success: hex(0x0F7B0F),
-        warning: hex(0x9D5D00),
-        scrim: alpha(0x00000066),
-    }
+const fn bytes_of(value: u32) -> Color {
+    let [_, r, g, b] = value.to_be_bytes();
+    [r, g, b]
 }
 
-fn dark() -> Tokens {
-    Tokens {
-        dark: true,
-        bg: hex(0x1C1C1C),
-        surface: hex(0x242424),
-        surface_raised: hex(0x2C2C2C),
-        surface_sunken: hex(0x171717),
-        fg: hex(0xF0F0F0),
-        fg_muted: hex(0xA8A8A8),
-        border: hex(0x333333),
-        border_strong: hex(0x454545),
-        hover: alpha(0xFFFFFF0F),
-        pressed: alpha(0xFFFFFF17),
-        accent: hex(0x6EA8FF),
-        accent_hover: hex(0x8CBAFF),
-        on_accent: hex(0x0B1A33),
-        accent_soft: hex(0x1F2F47),
-        danger: hex(0xFF99A4),
-        danger_hover: hex(0xFFB3BB),
-        on_danger: hex(0x2B0A0E),
-        caption_close: hex(0xC42B1C),
-        on_caption_close: hex(0xFFFFFF),
-        success: hex(0x6CCB5F),
-        warning: hex(0xFCE100),
-        scrim: alpha(0x00000099),
-    }
-}
-
-/// The tokens of one theme with the Windows accent, if there is one.
-pub fn palette(dark_theme: bool, accent: Option<&AccentPalette>) -> Tokens {
-    let mut t = if dark_theme { dark() } else { light() };
-    if let Some(accent) = accent {
-        let shades = accent_shades(accent, dark_theme);
-        let color = |[r, g, b]: Color| Hsla::from(Rgba { r: channel(r), g: channel(g), b: channel(b), a: 1.0 });
-        t.accent = color(shades.accent);
-        t.accent_hover = color(shades.accent_hover);
-        t.on_accent = color(shades.on_accent);
-        t.accent_soft = color(shades.accent_soft);
-    }
-    t
-}
-
-type Color = [u8; 3];
-
-fn channel(value: u8) -> f32 {
-    f32::from(value) / 255.0
-}
-
-struct Shades {
+/// The accent, the ink on it and the colour of text in it.
+#[derive(Clone, Copy)]
+struct Accent {
     accent: Color,
-    accent_hover: Color,
-    on_accent: Color,
-    accent_soft: Color,
+    on: Color,
+    text: Color,
 }
 
-/// Veil's `accent_shades` for the Windows accent: Windows uses Dark1 as the
-/// accent in light mode and Light2 in dark mode, and both are moved until text
-/// in them has 4.5:1. Unlike Veil it is measured against the darkest light and
-/// the lightest dark surface text sits on, not only the window.
-fn accent_shades(ramp: &AccentPalette, dark_theme: bool) -> Shades {
-    const WHITE: Color = [0xFF; 3];
-    const BLACK: Color = [0x00; 3];
-    if dark_theme {
-        let ink: Color = [0x11; 3];
-        let readable_on_surface = readable(ramp[1], WHITE, [0x2C; 3]);
-        let accent = readable(readable_on_surface, WHITE, ink);
-        Shades {
-            accent,
-            accent_hover: mix(accent, WHITE, 0.16),
-            on_accent: ink,
-            accent_soft: mix([0x1C; 3], accent, 0.22),
+const fn accent(accent: u32, on: u32, text: u32) -> Accent {
+    Accent { accent: bytes_of(accent), on: bytes_of(on), text: bytes_of(text) }
+}
+
+/// The named accents, dark theme first. "Windows colour" is worked out from the
+/// ramp; without one it is Graphite.
+fn named(choice: AccentChoice, dark_theme: bool) -> Accent {
+    let [dark, light] = match choice {
+        AccentChoice::Graphite | AccentChoice::Windows => {
+            [accent(0xF0F0F0, 0x1A1A1A, 0xF0F0F0), accent(0x1B1B1B, 0xFFFFFF, 0x1B1B1B)]
         }
+        AccentChoice::Teal => [accent(0x4FD1C0, 0x00201C, 0x6ADCCC), accent(0x00756A, 0xFFFFFF, 0x00695F)],
+        AccentChoice::SlateBlue => [accent(0x6CB8FF, 0x00223D, 0x8CC8FF), accent(0x0063B1, 0xFFFFFF, 0x005A9E)],
+        AccentChoice::Moss => [accent(0x9BD67A, 0x10240A, 0xAEE092), accent(0x3A7A1C, 0xFFFFFF, 0x336B19)],
+        AccentChoice::Amber => [accent(0xF5B461, 0x2B1A00, 0xF8C27E), accent(0x9A5200, 0xFFFFFF, 0x8A4A00)],
+    };
+    if dark_theme { dark } else { light }
+}
+
+/// The accent of Windows: it takes Dark1 in light mode and Light2 in dark mode,
+/// and each is moved until the text on it, and it as text, have 4.5:1.
+fn windows(ramp: &AccentPalette, dark_theme: bool) -> Accent {
+    // The lightest dark surface and the darkest light one that text sits on.
+    let (from, toward, ground, ink): (Color, Color, Color, Color) = if dark_theme {
+        (ramp[1], [0xFF; 3], [0x2C; 3], [0x11; 3])
     } else {
-        let accent = readable(ramp[4], BLACK, [0xF3; 3]);
-        Shades {
-            accent,
-            accent_hover: mix(accent, BLACK, 0.14),
-            on_accent: WHITE,
-            accent_soft: mix(WHITE, accent, 0.12),
-        }
+        (ramp[4], [0x00; 3], [0xF3; 3], [0xFF; 3])
+    };
+    let bg: Color = if dark_theme { [0x1C; 3] } else { [0xF3; 3] };
+    let accent = (0..=25)
+        .map(|step| mix(from, toward, f64::from(step) * 0.04))
+        .find(|&c| contrast(c, ground) >= 4.5 && contrast(ink, c) >= 4.5 && contrast(ink, mix(c, bg, 0.08)) >= 4.5)
+        .unwrap_or(toward);
+    Accent { accent, on: ink, text: accent }
+}
+
+struct Neutral {
+    bg: Color,
+    surface: Color,
+    raised: Color,
+    sunken: Color,
+    button: Color,
+    fg: Color,
+    muted: Color,
+    faint: Color,
+    border: Color,
+    border_strong: Color,
+}
+
+fn neutral(dark_theme: bool) -> Neutral {
+    let values: [u32; 10] = if dark_theme {
+        [0x1C1C1C, 0x242424, 0x2C2C2C, 0x171717, 0x2F2F2F, 0xF0F0F0, 0xA8A8A8, 0x9A9A9A, 0x333333, 0x454545]
+    } else {
+        [0xF3F3F3, 0xFFFFFF, 0xFFFFFF, 0xEBEBEB, 0xFFFFFF, 0x1A1A1A, 0x5C5C5C, 0x696969, 0xE5E5E5, 0xD1D1D1]
+    };
+    let [bg, surface, raised, sunken, button, fg, muted, faint, border, border_strong] = values.map(bytes_of);
+    Neutral { bg, surface, raised, sunken, button, fg, muted, faint, border, border_strong }
+}
+
+/// The tokens of one theme with one accent. `ramp` is the Windows accent, if
+/// Windows has one.
+pub fn palette(dark_theme: bool, choice: AccentChoice, ramp: Option<&AccentPalette>) -> Tokens {
+    let n = neutral(dark_theme);
+    let a = match (choice, ramp) {
+        (AccentChoice::Windows, Some(ramp)) => windows(ramp, dark_theme),
+        _ => named(choice, dark_theme),
+    };
+    // Derived tones are mixed from the neutrals, so that they follow both themes.
+    let tone = |of: Color, into: Color, amount: f64| color(mix(into, of, amount));
+    Tokens {
+        dark: dark_theme,
+        bg: color(n.bg),
+        surface: color(n.surface),
+        surface_raised: color(n.raised),
+        surface_sunken: color(n.sunken),
+        button: color(n.button),
+        fg: color(n.fg),
+        fg_muted: color(n.muted),
+        fg_faint: color(n.faint),
+        border: color(n.border),
+        border_strong: color(n.border_strong),
+        hover: alpha(if dark_theme { 0xFFFFFF0F } else { 0x0000000A }),
+        pressed: alpha(if dark_theme { 0xFFFFFF17 } else { 0x00000012 }),
+        accent: color(a.accent),
+        accent_hover: color(mix(a.accent, n.bg, 0.08)),
+        on_accent: color(a.on),
+        accent_text: color(a.text),
+        danger: hex(if dark_theme { 0xFF99A4 } else { 0xC42B1C }),
+        danger_hover: hex(if dark_theme { 0xFFB3BB } else { 0xA92416 }),
+        on_danger: hex(if dark_theme { 0x2B0A0E } else { 0xFFFFFF }),
+        caption_close: hex(0xC42B1C),
+        on_caption_close: hex(0xFFFFFF),
+        success: hex(if dark_theme { 0x6CCB5F } else { 0x0F7B0F }),
+        warning: hex(if dark_theme { 0xFCE100 } else { 0x9D5D00 }),
+        scrim: alpha(if dark_theme { 0x00000099 } else { 0x00000066 }),
+        piece_old: tone(n.surface, n.bg, 0.45),
+        panel: color(n.surface).opacity(0.62),
+        tile: tone(n.fg, n.surface, 0.05),
+        piece_hover: tone(n.fg, n.surface, 0.04),
+        piece_old_hover: if dark_theme { color(n.surface) } else { tone(n.surface, n.bg, 0.8) },
+        hole: if dark_theme { color(n.sunken) } else { tone(n.fg, n.bg, 0.10) },
+        calm: tone(n.fg, n.surface, 0.13),
+        thread: tone(n.fg, n.surface, 0.50),
+        ghost: tone(n.fg, n.bg, 0.04),
+        ghost_surface: tone(n.fg, n.surface, 0.03),
     }
 }
 
@@ -204,21 +245,13 @@ fn contrast(a: Color, b: Color) -> f64 {
     (x.max(y) + 0.05) / (x.min(y) + 0.05)
 }
 
-/// Moves `color` toward `target` until it reaches 4.5:1 against `against`.
-fn readable(color: Color, target: Color, against: Color) -> Color {
-    (0..=25)
-        .map(|step| mix(color, target, f64::from(step) * 0.04))
-        .find(|candidate| contrast(*candidate, against) >= 4.5)
-        .unwrap_or(target)
-}
-
 impl Tokens {
     /// Behind a row or a flat button under the pointer.
     pub fn row_hover(&self) -> Hsla {
         self.surface.blend(self.hover)
     }
 
-    /// The surface of a group of rows inside a dialog: Veil's settings card.
+    /// The surface of a group of rows inside a dialog.
     pub fn raised_card(&self) -> Hsla {
         self.surface_raised.blend(self.fg.opacity(0.02))
     }
@@ -229,48 +262,20 @@ impl Tokens {
         hover.opacity(amount)
     }
 
-    /// The brand mark behind Home. Fainter than Veil's V, because it is two filled
-    /// shapes rather than strokes.
-    pub fn watermark(&self) -> Hsla {
-        self.accent.opacity(if self.dark { 0.055 } else { 0.05 })
-    }
-
-    /// Neutral button fills (normal, hover, pressed). In the dark theme buttons
-    /// sit on raised cards, so they start a step above them.
+    /// Neutral button fills (normal, hover, pressed).
     pub fn button_fills(&self) -> (Hsla, Hsla, Hsla) {
-        let base = if self.dark { self.surface_raised.blend(self.fg.opacity(0.05)) } else { self.surface };
-        (base, base.blend(self.fg.opacity(0.05)), base.blend(self.fg.opacity(0.08)))
+        (self.button, self.button.blend(self.hover), self.button.blend(self.pressed))
     }
 
-    /// Under menus, dialogs and a card under the pointer; nothing else has one.
-    pub fn shadow(&self, depth: f32) -> Vec<BoxShadow> {
-        let ink: Hsla = alpha(if self.dark { 0x00000066 } else { 0x00000024 });
-        vec![BoxShadow {
-            color: ink,
-            offset: point(px(0.), px(depth)),
-            blur_radius: px(depth * 3.),
-            spread_radius: px(0.),
-            inset: false,
-        }]
-    }
-
-    /// The ring of the keyboard focus around something we draw ourselves.
-    pub fn focus_ring(&self) -> Vec<BoxShadow> {
-        self.ring(false)
-    }
-
-    /// The same inside the edge, for rows that touch each other.
+    /// The ring of the keyboard focus, inside the edge of something we draw
+    /// ourselves.
     pub fn focus_ring_inside(&self) -> Vec<BoxShadow> {
-        self.ring(true)
-    }
-
-    fn ring(&self, inset: bool) -> Vec<BoxShadow> {
         vec![BoxShadow {
-            color: self.accent,
+            color: self.fg,
             offset: point(px(0.), px(0.)),
             blur_radius: px(0.),
             spread_radius: px(2.),
-            inset,
+            inset: true,
         }]
     }
 }
@@ -283,7 +288,7 @@ fn apply_colors(c: &mut ThemeColor, t: &Tokens) {
     c.foreground = t.fg;
     c.border = t.border;
     c.input = t.border_strong;
-    c.ring = t.accent;
+    c.ring = t.fg;
     c.caret = t.fg;
     c.selection = t.accent.opacity(0.3);
     c.muted = t.surface_sunken;
@@ -324,9 +329,9 @@ fn apply_colors(c: &mut ThemeColor, t: &Tokens) {
     c.button_secondary_active = button_active;
     c.button_secondary_foreground = t.fg;
 
-    c.link = t.accent;
-    c.link_hover = t.accent_hover;
-    c.link_active = t.accent_hover;
+    c.link = t.accent_text;
+    c.link_hover = t.accent_text;
+    c.link_active = t.accent_text;
 
     c.danger = t.danger;
     c.danger_hover = t.danger_hover;
@@ -354,7 +359,7 @@ fn apply_colors(c: &mut ThemeColor, t: &Tokens) {
 
     c.list = t.surface;
     c.list_hover = t.hover;
-    c.list_active = t.accent_soft;
+    c.list_active = t.hover;
     c.list_active_border = t.accent;
 
     c.tab = clear;
@@ -363,7 +368,7 @@ fn apply_colors(c: &mut ThemeColor, t: &Tokens) {
     c.tab_active = t.bg;
     c.tab_active_foreground = t.fg;
 
-    c.switch = t.border_strong;
+    c.switch = t.surface_sunken;
     c.switch_thumb = t.surface;
     c.progress_bar = t.accent;
     c.slider_bar = t.accent;
@@ -388,14 +393,42 @@ struct Applied {
     mode: ThemeMode,
     scale: TextScale,
     reduce_motion: bool,
-    accent: Option<AccentPalette>,
+    accent: AccentChoice,
+    ramp: Option<AccentPalette>,
 }
 
 impl Global for Applied {}
 
 pub fn init(cx: &mut App) {
     cx.set_global(System::default());
-    apply_parts(Applied { mode: ThemeMode::Light, scale: TextScale::Normal, reduce_motion: false, accent: None }, cx);
+    let plain = Applied {
+        mode: ThemeMode::Light,
+        scale: TextScale::Normal,
+        reduce_motion: false,
+        accent: AccentChoice::Graphite,
+        ramp: None,
+    };
+    apply_parts(plain, cx);
+}
+
+/// The accents that can be chosen now, each with its name and its colour.
+/// "Windows colour" only where Windows says its colour.
+pub fn accents(cx: &App) -> Vec<(AccentChoice, &'static str, Hsla)> {
+    use AccentChoice::{Amber, Graphite, Moss, SlateBlue, Teal, Windows};
+    let ramp = cx.global::<System>().accent;
+    let dark = tokens(cx).dark;
+    [
+        (Graphite, "Graphite"),
+        (Teal, "Teal"),
+        (SlateBlue, "Slate blue"),
+        (Moss, "Moss"),
+        (Amber, "Amber"),
+        (Windows, "Windows colour"),
+    ]
+    .into_iter()
+    .filter(|(choice, _)| *choice != Windows || ramp.is_some())
+    .map(|(choice, name)| (choice, name, palette(dark, choice, ramp.as_ref()).accent))
+    .collect()
 }
 
 /// What Windows says about colour and motion, and whether that is news. It takes
@@ -421,7 +454,8 @@ pub fn apply(settings: &Settings, window: Option<&Window>, cx: &mut App) {
         mode,
         scale: settings.text_scale,
         reduce_motion: settings.reduce_motion || system.reduce_motion,
-        accent: system.accent,
+        accent: settings.accent,
+        ramp: system.accent,
     };
     if cx.try_global::<Applied>() != Some(&wanted) {
         apply_parts(wanted, cx);
@@ -430,7 +464,7 @@ pub fn apply(settings: &Settings, window: Option<&Window>, cx: &mut App) {
 
 fn apply_parts(wanted: Applied, cx: &mut App) {
     cx.set_global(wanted);
-    let t = palette(wanted.mode.is_dark(), wanted.accent.as_ref());
+    let t = palette(wanted.mode.is_dark(), wanted.accent, wanted.ramp.as_ref());
     cx.set_global(t);
     cx.set_reduce_motion(wanted.reduce_motion);
     Theme::change(wanted.mode, None, cx);
@@ -438,20 +472,17 @@ fn apply_parts(wanted: Applied, cx: &mut App) {
         apply_colors(&mut theme.colors, &t);
         theme.font_family = FONT_UI.into();
         theme.mono_font_family = FONT_MONO.into();
-        theme.radius = px(6.0);
-        theme.radius_lg = px(8.0);
+        theme.radius = px(10.0);
+        theme.radius_lg = px(14.0);
         theme.font_size = px(BASE_FONT * scale_factor(wanted.scale));
         theme.shadow = false;
         theme.focus_ring = true;
         let scale = scale_factor(wanted.scale);
-        theme.notification.placement = Anchor::BottomRight;
-        theme.notification.width = px(360.0 * scale);
-        // Above the status bar, which goes on saying what is running.
-        theme.notification.margins = Edges {
-            top: px((TITLE_BAR + 12.0) * scale),
-            bottom: px((STATUS_BAR + 12.0) * scale),
-            ..Edges::all(px(12.0 * scale))
-        };
+        // Centred at the lower edge, one at a time.
+        theme.notification.placement = Anchor::BottomCenter;
+        theme.notification.width = px(480.0 * scale);
+        theme.notification.max_items = 1;
+        theme.notification.margins = Edges { top: px((TITLE_BAR + 12.0) * scale), ..Edges::all(px(24.0 * scale)) };
     });
 }
 
@@ -468,46 +499,46 @@ pub fn window_size(window: &Window) -> (f32, f32) {
     (size.width / px(1.0) / scale, size.height / px(1.0) / scale)
 }
 
-/// Room around a page's content, in design pixels.
+/// Room around the content of a page that is not rebuilt yet, in design pixels.
 pub fn page_padding(window: &Window) -> f32 {
     if window_size(window).0 >= 1200.0 { 32.0 } else { 24.0 }
 }
 
 /// The type roles of the design system.
 pub trait TextRole: gpui_kit::Styled + Sized {
-    fn text_home_title(self) -> Self {
+    fn text_display(self, size: f32, line: f32) -> Self {
         self.font_family(FONT_DISPLAY)
-            .text_size(dp(28.0))
-            .line_height(dp(36.0))
+            .text_size(dp(size))
+            .line_height(dp(line))
             .font_weight(gpui_kit::FontWeight::SEMIBOLD)
     }
-    /// Page and dialog titles.
+    /// Names of pages, folders and dialogs.
     fn text_page_title(self) -> Self {
-        self.font_family(FONT_DISPLAY)
-            .text_size(dp(20.0))
-            .line_height(dp(28.0))
-            .font_weight(gpui_kit::FontWeight::SEMIBOLD)
+        self.text_display(22.0, 30.0)
+    }
+    /// The headline of the foot.
+    fn text_headline(self) -> Self {
+        self.text_display(26.0, 34.0)
     }
     fn text_card_title(self) -> Self {
-        self.text_size(dp(16.0)).line_height(dp(22.0)).font_weight(gpui_kit::FontWeight::SEMIBOLD)
+        self.text_size(dp(15.0)).line_height(dp(22.0)).font_weight(gpui_kit::FontWeight::SEMIBOLD)
     }
     fn text_section_title(self) -> Self {
-        self.text_size(dp(14.0)).line_height(dp(20.0)).font_weight(gpui_kit::FontWeight::SEMIBOLD)
+        self.text_size(dp(15.0)).line_height(dp(22.0)).font_weight(gpui_kit::FontWeight::SEMIBOLD)
     }
     /// The name of a row.
     fn text_item_name(self) -> Self {
-        self.text_size(dp(14.0)).line_height(dp(20.0)).font_weight(gpui_kit::FontWeight::MEDIUM)
+        self.text_size(dp(15.0)).line_height(dp(22.0)).font_weight(gpui_kit::FontWeight::SEMIBOLD)
     }
     fn text_body(self) -> Self {
-        self.text_size(dp(14.0)).line_height(dp(20.0))
+        self.text_size(dp(15.0)).line_height(dp(22.0))
     }
-    /// Muted lines and segmented controls.
+    /// Muted lines, paths, dates, keys. Nothing is smaller.
     fn text_support(self) -> Self {
-        self.text_size(dp(13.0)).line_height(dp(20.0))
+        self.text_size(dp(13.0)).line_height(dp(18.0))
     }
-    /// Tabs, the status bar and values at the right.
     fn text_small(self) -> Self {
-        self.text_size(dp(12.0)).line_height(dp(16.0))
+        self.text_support()
     }
     /// Digits of equal width, for numbers that change or stand in a column.
     fn tabular(self) -> Self {
@@ -541,27 +572,44 @@ mod tests {
         0x647c64, 0x525e54, 0x847545, 0x7e735f,
     ];
 
-    fn check(t: Tokens, accent: u32) {
+    fn check(t: Tokens, what: &str) {
         for ground in [t.bg, t.surface, t.surface_raised] {
-            for ink in [t.fg, t.fg_muted, t.accent, t.danger] {
-                assert!(ratio(ink, ground) >= 4.5, "text of {accent:06x}, dark {}", t.dark);
+            for ink in [t.fg, t.fg_muted, t.fg_faint, t.accent_text, t.danger] {
+                assert!(ratio(ink, ground) >= 4.5, "text on a ground, {what}, dark {}", t.dark);
             }
         }
-        assert!(ratio(t.on_accent, t.accent) >= 4.5, "{accent:06x}");
+        assert!(ratio(t.thread, t.surface) >= 3.0);
+        assert!(ratio(t.on_accent, t.accent) >= 4.5, "{what}, dark {}", t.dark);
+        assert!(ratio(t.on_accent, t.accent_hover) >= 4.5, "hovered, {what}, dark {}", t.dark);
         assert!(ratio(t.on_danger, t.danger) >= 4.5);
-        assert!(ratio(t.accent, t.accent_soft) >= 3.0, "the glyph on its tile, {accent:06x}");
         assert!(ratio(t.on_caption_close, t.caption_close) >= 4.5);
     }
 
     #[test]
-    fn text_stays_readable_with_every_windows_accent() {
+    fn text_stays_readable_with_every_accent() {
+        use AccentChoice::{Amber, Graphite, Moss, SlateBlue, Teal, Windows};
         for dark_theme in [false, true] {
-            check(palette(dark_theme, None), 0);
+            for choice in [Graphite, Teal, SlateBlue, Moss, Amber, Windows] {
+                check(palette(dark_theme, choice, None), &format!("{choice:?}"));
+            }
             for accent in WINDOWS_COLORS {
-                let [_, r, g, b] = accent.to_be_bytes();
-                check(palette(dark_theme, Some(&[[r, g, b]; 7])), accent);
+                let ramp = [bytes_of(accent); 7];
+                check(palette(dark_theme, Windows, Some(&ramp)), &format!("{accent:06x}"));
             }
         }
+    }
+
+    #[test]
+    fn the_derived_tones_are_those_of_the_design() {
+        let dark = palette(true, AccentChoice::Graphite, None);
+        let light = palette(false, AccentChoice::Graphite, None);
+        let hex = |color: Hsla| {
+            let [r, g, b] = bytes(color);
+            u32::from_be_bytes([0, r, g, b])
+        };
+        assert_eq!([hex(dark.piece_old), hex(dark.tile), hex(dark.calm)], [0x202020, 0x2e2e2e, 0x3f3f3f]);
+        assert_eq!([hex(dark.thread), hex(dark.ghost), hex(dark.hole)], [0x8a8a8a, 0x242424, 0x171717]);
+        assert_eq!([hex(light.hole), hex(light.calm), hex(light.ghost)], [0xdddddd, 0xe1e1e1, 0xeaeaea]);
     }
 
     #[test]
@@ -576,8 +624,10 @@ mod tests {
             [0x6f, 0x03, 0x06],
         ];
         // Already readable, so the light accent is Dark1 as it is.
-        assert_eq!(bytes(palette(false, Some(&ramp)).accent), [0xd2, 0x0e, 0x1e]);
-        let dark = bytes(palette(true, Some(&ramp)).accent);
+        assert_eq!(bytes(palette(false, AccentChoice::Windows, Some(&ramp)).accent), [0xd2, 0x0e, 0x1e]);
+        let dark = bytes(palette(true, AccentChoice::Windows, Some(&ramp)).accent);
         assert!(dark[0] >= 0xf4 && dark[1] >= 0x67, "Light2, lifted where needed: {dark:?}");
+        // Without the choice, Windows' colour is left alone.
+        assert_eq!(bytes(palette(false, AccentChoice::Graphite, Some(&ramp)).accent), [0x1b; 3]);
     }
 }

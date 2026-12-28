@@ -1,6 +1,6 @@
-//! Toasts, as Veil's: a glyph, one or two lines, at most one button and an X. They
-//! are for what failed or arrived while the user was elsewhere; finished work is
-//! a line in the status bar.
+//! Toasts: a glyph, one or two lines, at most one button and an X. They confirm
+//! what a page does not show itself, and tell of work that ended while one was
+//! looking elsewhere.
 
 use std::rc::Rc;
 
@@ -10,7 +10,7 @@ use gpui_kit::component::button::Button;
 use gpui_kit::component::notification::Notification;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use udm_api::Failure;
+use udm_api::{Failure, JobInfo, JobOutcome, JobState};
 
 use crate::nav::{self, Arrival, Place};
 use crate::theme::{TextRole as _, dp, tokens};
@@ -45,7 +45,8 @@ impl Toast {
             .py(dp(8.))
             .pl(dp(12.))
             .pr(dp(6.))
-            .rounded(px(8.))
+            .rounded(px(14.))
+            .min_h(dp(56.))
             .bg(t.surface_raised)
             .border_color(t.border.blend(ink.opacity(0.3)))
             .content(move |_, _, cx| {
@@ -93,8 +94,8 @@ pub fn toast_info(window: &mut Window, cx: &mut App, text: impl Into<SharedStrin
 /// News with a place to look at. It goes away by itself as well: that place, and
 /// Home, go on saying it.
 pub fn toast_news(window: &mut Window, cx: &mut App, text: impl Into<SharedString>, place: Place) {
-    let view: Act = Rc::new(move |window, cx| nav::go(place.clone(), window, cx));
-    Toast { tone: Tone::Info, title: None, text: text.into(), action: Some(("View", view)), passes: true }
+    let view: Act = Rc::new(move |window: &mut Window, cx: &mut App| nav::go(place.clone(), window, cx));
+    Toast { tone: Tone::Info, title: None, text: text.into(), action: Some(("Open", view)), passes: true }
         .show(window, cx);
 }
 
@@ -107,6 +108,32 @@ pub fn toast_open(window: &mut Window, cx: &mut App, text: impl Into<SharedStrin
     });
     Toast { tone: Tone::Info, title: None, text: text.into(), action: Some(("Open", open)), passes: false }
         .show(window, cx);
+}
+
+/// Work that ended where nobody was looking, with one way on.
+pub fn toast_done(window: &mut Window, cx: &mut App, text: impl Into<SharedString>, job: &JobInfo) {
+    let patch = match &job.state {
+        JobState::Completed(JobOutcome::PatchCreated(patch)) => Some(patch.path.clone()),
+        _ => None,
+    };
+    let action: Option<(&'static str, Act)> = match (patch, job.collection) {
+        (Some(path), _) => {
+            Some(("Show in folder", Rc::new(move |_: &mut Window, cx: &mut App| cx.reveal_path(&path)) as Act))
+        }
+        (None, Some(id)) => {
+            Some(("Open", Rc::new(move |window: &mut Window, cx: &mut App| nav::open_folder(id, window, cx)) as Act))
+        }
+        (None, None) => None,
+    };
+    Toast { tone: Tone::Info, title: None, text: text.into(), action, passes: true }.show(window, cx);
+}
+
+/// Work that failed elsewhere: its title, and the page that says more.
+pub fn toast_failed(window: &mut Window, cx: &mut App, failure: &Failure, place: Place) {
+    let title = Some(failure.title.clone().into());
+    let look: Act = Rc::new(move |window: &mut Window, cx: &mut App| nav::go(place.clone(), window, cx));
+    let text = super::advice(failure);
+    Toast { tone: Tone::Danger, title, text, action: Some(("Look", look)), passes: false }.show(window, cx);
 }
 
 /// Something that finished, but not well.

@@ -1,52 +1,57 @@
-//! The brand mark: two overlapping rounded squares, the old and the new version.
-//! Their overlap is what stays.
+//! The logo: a folder of the old and the new version, stitched together. The
+//! old half is drawn at 45% of the new one, so one tint does for both themes.
+
+use std::borrow::Cow;
 
 use gpui_kit::*;
 
-use crate::motion;
-use crate::theme::tokens;
+use crate::theme::{dp, tokens};
 
-/// The side of one square and how far the second is moved, as parts of the
-/// whole mark.
-const SIDE: f32 = 0.66;
-const SHIFT: f32 = 1.0 - SIDE;
-const CORNER: f32 = 0.16;
+const LOGO: &str = "udm/logo.svg";
+/// Three bold stitches instead of four fine ones, for 32 pixels and less.
+const LOGO_SMALL: &str = "udm/logo-small.svg";
 
-fn rounded_square(origin: Point<Pixels>, side: f32, radius: f32) -> Option<Path> {
-    let at = |x: f32, y: f32| point(origin.x + px(x), origin.y + px(y));
-    let mut path = PathBuilder::fill();
-    path.move_to(at(radius, 0.));
-    path.line_to(at(side - radius, 0.));
-    path.curve_to(at(side, radius), at(side, 0.));
-    path.line_to(at(side, side - radius));
-    path.curve_to(at(side - radius, side), at(side, side));
-    path.line_to(at(radius, side));
-    path.curve_to(at(0., side - radius), at(0., side));
-    path.line_to(at(0., radius));
-    path.curve_to(at(radius, 0.), at(0., 0.));
-    path.close();
-    path.build().ok()
+/// The app's own drawings beside the library's icons.
+pub struct Assets;
+
+impl AssetSource for Assets {
+    fn load(&self, path: &str) -> gpui_kit::Result<Option<Cow<'static, [u8]>>> {
+        match path {
+            LOGO => Ok(Some(Cow::Borrowed(include_bytes!("../../assets/logo.svg")))),
+            LOGO_SMALL => Ok(Some(Cow::Borrowed(include_bytes!("../../assets/logo-small.svg")))),
+            _ => gpui_kit::assets::AllAssets.load(path),
+        }
+    }
+
+    fn list(&self, path: &str) -> gpui_kit::Result<Vec<SharedString>> {
+        gpui_kit::assets::AllAssets.list(path)
+    }
 }
 
-/// Large and faint behind a page, inset from the bottom right, as Veil's mark.
-/// Two washes of the same tint, so the overlap is the darker part.
-pub fn watermark() -> impl IntoElement {
-    let mark = canvas(
-        |_, _, cx| tokens(cx).watermark().opacity(0.75),
-        |bounds: Bounds<Pixels>, tint, window, _| {
-            let (width, height) = (bounds.size.width.as_f32(), bounds.size.height.as_f32());
-            let size = (height * 0.86).min(width * 0.7);
-            let left = width - size - (width * 0.04);
-            let top = (height - size) / 2.;
-            let origin = bounds.origin + point(px(left), px(top));
-            for moved in [0., SHIFT * size] {
-                let corner = origin + point(px(moved), px(moved));
-                if let Some(square) = rounded_square(corner, SIDE * size, CORNER * size) {
-                    window.paint_path(square, tint);
-                }
-            }
-        },
-    )
-    .size_full();
-    motion::fade_in("watermark", div().absolute().inset_0().child(mark))
+fn drawing(size: f32, color: Hsla) -> Svg {
+    let path = if size <= 32.0 { LOGO_SMALL } else { LOGO };
+    svg().path(path).flex_none().size(dp(size)).text_color(color)
+}
+
+/// The mark of the app, `size` design pixels square.
+pub fn logo(size: f32, color: Hsla) -> Svg {
+    drawing(size, color)
+}
+
+/// Huge and faint behind Home: 920 square, its left 756 from the right edge of
+/// the window and its top at 8.
+pub fn ghost_logo(cx: &App) -> Div {
+    let t = tokens(cx);
+    div()
+        .absolute()
+        .inset_0()
+        .overflow_hidden()
+        .child(drawing(920.0, t.ghost).absolute().top(dp(8.0)).right(dp(756.0 - 920.0)))
+}
+
+/// Faint inside a whole folder that has nothing to say: cut off at the lower
+/// right of its parent, which must hide what overflows.
+#[allow(dead_code)] // For the pages that are built on the folder next.
+pub fn ghost_in_folder(cx: &App) -> Svg {
+    drawing(760.0, tokens(cx).ghost_surface).absolute().right(dp(-190.0)).bottom(dp(-300.0))
 }

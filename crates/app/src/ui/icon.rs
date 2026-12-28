@@ -24,10 +24,7 @@ pub struct IconButton {
     /// Read by assistive technology and shown as the tooltip.
     name: SharedString,
     tooltip: Option<SharedString>,
-    pressed: bool,
     small: bool,
-    dot: bool,
-    tab_stop: bool,
     /// How far the glyph turns under the pointer, in radians.
     turn: f32,
     on_click: Option<ClickHandler>,
@@ -40,10 +37,7 @@ impl IconButton {
             glyph,
             name: name.into(),
             tooltip: None,
-            pressed: false,
             small: false,
-            dot: false,
-            tab_stop: true,
             // Close buttons twist a quarter turn as the pointer arrives.
             turn: if glyph == IconName::X { std::f32::consts::FRAC_PI_2 } else { 0. },
             on_click: None,
@@ -56,30 +50,8 @@ impl IconButton {
         self
     }
 
-    /// Tinted while what it toggles is shown.
-    pub fn pressed(mut self, pressed: bool) -> Self {
-        self.pressed = pressed;
-        self
-    }
-
     pub fn small(mut self) -> Self {
         self.small = true;
-        self
-    }
-
-    /// A small accent dot at the corner: something arrived.
-    pub fn dot(mut self, dot: bool) -> Self {
-        self.dot = dot;
-        self
-    }
-
-    pub fn tab_stop(mut self, tab_stop: bool) -> Self {
-        self.tab_stop = tab_stop;
-        self
-    }
-
-    pub fn turn_on_hover(mut self, radians: f32) -> Self {
-        self.turn = radians;
         self
     }
 
@@ -95,21 +67,18 @@ impl RenderOnce for IconButton {
         let hover = Hover::of(self.id.clone(), window, cx);
         let spring = motion::toward(hover.hovered(cx));
         let (size, glyph_size) = if self.small { (28., 14.) } else { (32., 16.) };
-        let rest = if self.pressed { t.accent } else { t.fg_muted };
-        let lifted = if self.pressed { rest } else { t.fg };
-        let fill = if self.pressed { t.accent_soft } else { t.accent_soft.opacity(0.) };
+        let (rest, lifted) = (t.fg_muted, t.fg);
+        let fill = t.tile.opacity(0.);
         let press = fill.blend(t.hover_fill(1.)).blend(t.fg.opacity(0.06));
         let ring = t.focus_ring_inside();
         let tooltip = self.tooltip.unwrap_or_else(|| self.name.clone());
         let (glyph, turn) = (self.glyph, self.turn);
-        let dot = self.dot.then(|| div().absolute().top(dp(5.)).right(dp(5.)).size(dp(7.)).rounded_full().bg(t.accent));
         div()
             .id(self.id.clone())
             .role(Role::Button)
-            .aria_label(if self.dot { format!("{}, something new", self.name).into() } else { self.name })
+            .aria_label(self.name)
             .focusable()
-            .tab_stop(self.tab_stop)
-            .relative()
+            .tab_stop(true)
             .flex_none()
             .size(dp(size))
             .flex()
@@ -127,7 +96,6 @@ impl RenderOnce for IconButton {
                     handler(event, window, cx)
                 })
             })
-            .children(dot)
             .test_support()
             .with_spring(self.id, spring, move |button, at: f32| {
                 let glyph = icon(glyph, glyph_size, rest.blend(lifted.opacity(at)));

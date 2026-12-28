@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::*;
-use udm_api::{CollectionId, Failure, JobState};
+use udm_api::{Audience, CollectionId, Failure, JobState};
 
 use super::{DialogView, close_button};
 use crate::flows::file_list::FileList;
@@ -42,6 +42,8 @@ enum Stage {
 
 pub struct ShareDialog {
     item: CollectionId,
+    /// Ticked from the start.
+    with: Vec<Audience>,
     stage: Stage,
     /// Kept while sharing, so that a failure can go back to it as it was.
     form: Option<Form>,
@@ -56,7 +58,7 @@ pub struct ShareDialog {
 }
 
 impl ShareDialog {
-    pub fn new(item: CollectionId, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(item: CollectionId, with: Vec<Audience>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let store = crate::app::store(cx);
         let _store = cx.subscribe(&store, |_, _, event: &StoreEvent, cx| {
             if matches!(event, StoreEvent::Settings) {
@@ -65,6 +67,7 @@ impl ShareDialog {
         });
         let mut dialog = Self {
             item,
+            with,
             stage: Stage::Loading,
             form: None,
             starting: false,
@@ -89,6 +92,7 @@ impl ShareDialog {
                     if let Some(draft) = cx.default_global::<Drafts>().0.remove(&item) {
                         form.restore(draft, window, cx);
                     }
+                    form.choose(&dialog.with);
                     // So that Enter does not share what nobody has looked at.
                     if !form.preview.sensitive.is_empty() && dialog.primary.is_focused(window) {
                         dialog.review.focus(window, cx);

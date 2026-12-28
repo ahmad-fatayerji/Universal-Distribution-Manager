@@ -2,32 +2,45 @@
 
 mod brand;
 mod buttons;
-mod card;
+pub mod chain;
 mod confirm;
 mod controls;
 mod data_bar;
 mod dialog;
 mod disclosure;
 mod drop_zone;
+// For the folder, create, send and apply pages, which are built on it next.
+#[allow(dead_code)]
+pub mod folder;
 mod form;
 mod icon;
 mod job;
 mod layout;
 mod list;
 mod long_page;
+pub mod menu;
+pub mod page;
 mod reveal;
+pub mod room;
+pub mod seam;
 mod segmented;
 mod states;
 mod status;
 #[cfg(test)]
 mod tests;
+mod tile;
 mod time;
 mod toast;
 mod version;
 
-pub use brand::watermark;
-pub use buttons::{dialog_footer, explained_footer, menu_item};
-pub use card::ActionCard;
+pub use brand::{Assets, ghost_logo, logo};
+// For the folder, create, send and apply pages, which are built on it next.
+#[allow(unused_imports)]
+pub use brand::ghost_in_folder;
+pub use buttons::{dialog_footer, explained_footer, main_button, menu_item, neutral_button, quiet_button};
+// For the folder, create, send and apply pages, which are built on it next.
+#[allow(unused_imports)]
+pub use buttons::{big, line_button};
 pub use confirm::{ConfirmSpec, confirm};
 pub use controls::{ButtonExt, dot, key_hint, link, section_label};
 pub use data_bar::{DataBar, Segment};
@@ -40,15 +53,22 @@ pub use job::{
     JobProgressBar, cancelled_words, finished_news, job_title, moves_kept_versions, percent, phase_amounts,
     phase_label, step_label,
 };
+// For the folder, create, send and apply pages, which are built on it next.
+#[allow(unused_imports)]
+pub use job::progress_line;
 pub use layout::{KeyValueList, card, page_body};
-pub use list::{OpenSelected, Row, SelectNext, SelectPrevious, surface};
+pub use list::{OpenSelected, SelectNext, SelectPrevious, surface};
+// For the folder, create, send and apply pages, which are built on it next.
+#[allow(unused_imports)]
+pub use list::Row;
 pub use long_page::{assume_heights, long_page, reveal_line};
 pub use reveal::{fade_when_more, reveal_by};
 pub use segmented::Segmented;
 pub use states::{EmptyState, ErrorNotice, FailureDetails, Notice, SkeletonRows, advice};
 pub use status::Tone;
+pub use tile::Tile;
 pub use time::{date_words, day_label, local_day, local_offset_seconds, time_at};
-pub use toast::{toast_failure, toast_info, toast_news, toast_open, toast_warning};
+pub use toast::{toast_done, toast_failed, toast_failure, toast_info, toast_news, toast_open, toast_warning};
 pub use version::{CHANNELS, VersionTitle, channel_name};
 
 use gpui_kit::App;

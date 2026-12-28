@@ -116,7 +116,9 @@ impl ItemPage {
                     .accessibility_label("Share this folder")
                     .sized()
                     .off(!idle, &t)
-                    .on_click(move |_, window, cx| nav::open_dialog(Dialog::Share { item: id }, window, cx))
+                    .on_click(move |_, window, cx| {
+                        nav::open_dialog(Dialog::Share { item: id, with: Vec::new() }, window, cx)
+                    })
             }))
             .child(self.more_button(item, cx))
     }
@@ -253,7 +255,7 @@ fn overflow_menu(
         }))
         .when(!sharing_is_on(cx), |menu| {
             menu.item(menu_item("Share…").disabled(!idle).on_click(move |_, window, cx| {
-                nav::open_dialog(Dialog::Share { item: id }, window, cx);
+                nav::open_dialog(Dialog::Share { item: id, with: Vec::new() }, window, cx);
             }))
         })
         .item(menu_item("Export version information…").disabled(!idle).on_click({
@@ -293,7 +295,7 @@ fn overflow_menu(
                 move |b| b.remove_item(id),
                 |(), window, cx| {
                     crate::nav::report("Removed from your library. Your files were not touched.", window, cx);
-                    nav::close_tab(window, cx);
+                    nav::back(window, cx);
                 },
             );
         });

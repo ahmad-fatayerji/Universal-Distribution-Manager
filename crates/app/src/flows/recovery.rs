@@ -127,11 +127,6 @@ pub fn way_in(update: &InterruptedUpdate) -> &'static str {
     if can_be_decided(update) { "Resume or restore…" } else { "See details" }
 }
 
-/// The one to say where there is room for one: what can be decided goes first.
-pub fn first_to_mention(updates: &[InterruptedUpdate]) -> Option<&InterruptedUpdate> {
-    updates.iter().find(|update| can_be_decided(update)).or(updates.first())
-}
-
 /// The headline once it has worked.
 fn done_title(update: &InterruptedUpdate, action: RecoveryAction) -> String {
     match action {

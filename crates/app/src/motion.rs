@@ -46,11 +46,6 @@ fn enter(duration: Duration, delay: Duration) -> Animation {
     Animation::new(total).with_easing(move |t| if t <= start { 0. } else { ease_out((t - start) / (1. - start)) })
 }
 
-/// Fades `element` in once it is first drawn.
-pub fn fade_in<E: IntoElement + Styled + 'static>(id: impl Into<ElementId>, element: E) -> AnimationElement<E> {
-    element.with_animation(id, enter(BASE, Duration::ZERO), |e, t| e.opacity(t))
-}
-
 /// Fades `element` in while it rises `distance` pixels into place, after
 /// `delay`, for things that come one after another.
 pub fn rise_in<E: IntoElement + Styled + 'static>(
@@ -60,18 +55,6 @@ pub fn rise_in<E: IntoElement + Styled + 'static>(
     delay: Duration,
 ) -> AnimationElement<E> {
     element.with_animation(id, enter(BASE, delay), move |e, t| e.relative().top(px(distance * (1. - t))).opacity(t))
-}
-
-/// Slides `element` `distance` pixels to the left into place while it fades in,
-/// for what comes in from the right edge.
-pub fn slide_in<E: IntoElement + Styled + 'static>(
-    id: impl Into<ElementId>,
-    element: E,
-    distance: f32,
-) -> AnimationElement<E> {
-    element.with_animation(id, enter(BASE, Duration::ZERO), move |e, t| {
-        e.relative().left(px(distance * (1. - t))).opacity(t)
-    })
 }
 
 /// Whether an element is hovered, kept across frames under its key.

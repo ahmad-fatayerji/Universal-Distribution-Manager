@@ -1,55 +1,76 @@
-//! Home: "What do you want to do?" Three cards, then the folders.
+//! Home: "Which folder?" A row for each, with its versions as a chain and at
+//! most one button.
 
 mod model;
+mod rows;
 
+use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::Button;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use udm_api::{CollectionId, InterruptedUpdate, JobState, LibraryItem, format};
+use udm_api::{CollectionId, InterruptedUpdate, JobKind, JobState, LibraryItem, VersionInfo, format};
 
-use crate::flows::recovery::{first_to_mention, way_in};
-use crate::nav::{self, Dialog, PatchSides};
-use crate::pages::actions::is_single_file;
-use crate::store::{Loadable, StoreEvent};
-use crate::theme::{CONTENT_WIDTH, STATUS_BAR, TITLE_BAR, TextRole as _, dp, page_padding, tokens, window_size};
+use crate::nav::{self, Dialog, PatchSides, SettingsSection};
+use crate::store::{Loadable, Loaded, StoreEvent};
+use crate::theme::{TextRole as _, dp, tokens};
+use crate::ui::room::{LIMIT, Room};
 use crate::ui::{
-    ActionCard, ButtonExt as _, ErrorNotice, IconButton, Notice, OpenSelected, Row, SelectNext, SelectPrevious,
-    SkeletonRows, assume_heights, section_label, text_input, watermark,
+    self, ErrorNotice, IconButton, OpenSelected, SelectNext, SelectPrevious, ghost_logo, main_button, neutral_button,
+    quiet_button, text_input,
 };
+
+/// From this many folders on a magnifier is there; `Ctrl+F` works always.
+const SEARCHABLE: usize = 9;
+/// Placeholders only appear if reading takes longer than this.
+const PATIENCE: Duration = Duration::from_millis(200);
+/// How long Home says how much was freed.
+const FREED_STAYS: Duration = Duration::from_secs(60);
+
+/// The versions of a folder, and what redraws the page when they arrive.
+type Versions = (Entity<Loaded<Vec<VersionInfo>>>, Subscription);
+
+/// A line of the list.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Line {
+    /// A position in `items`.
+    Folder(usize),
+    /// An interrupted update of a folder that is not in UDM, in `interrupted`.
+    Interrupted(usize),
+}
 
 pub struct HomePage {
     search: Entity<InputState>,
     searching: bool,
     items: Arc<Vec<LibraryItem>>,
     interrupted: Arc<Vec<InterruptedUpdate>>,
-    /// Positions in `items`, in the order shown.
-    shown: Vec<usize>,
+    shown: Vec<Line>,
     /// The folder the keyboard is on.
     selected: Option<CollectionId>,
-    lines: ListState,
-    rem: Pixels,
-    /// Of the page, which the side panel makes narrower. Known once it is drawn.
-    width: Option<Pixels>,
+    scroll: UniformListScrollHandle,
+    /// The versions of the folders that have been drawn, for their chains.
+    versions: HashMap<CollectionId, Versions>,
+    /// Reading has taken long enough to show placeholders.
+    slow: bool,
+    freed: Option<String>,
+    forget_freed: Option<Task<()>>,
     /// The focus of the chosen row: one tab stop for the whole list.
     list_focus: FocusHandle,
     focus: FocusHandle,
+    _waiting: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
-
-/// What stands above the folders.
-const ABOVE: usize = 1;
 
 impl HomePage {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search folders").clean_on_escape());
         let store = crate::app::store(cx);
-        let list_focus = cx.focus_handle().tab_stop(true);
         let _subscriptions = vec![
             cx.subscribe_in(&search, window, |home, _, event: &InputEvent, window, cx| match event {
                 InputEvent::Change => {
@@ -59,18 +80,27 @@ impl HomePage {
                 InputEvent::PressEnter { .. } => home.open_selected(window, cx),
                 _ => {}
             }),
-            cx.subscribe(&store, |home, store, event: &StoreEvent, cx| match event {
-                StoreEvent::Library => home.rebuild(cx),
-                // Only the percentage of a busy folder changes.
-                StoreEvent::Job(id) => {
-                    let ours = store.read(cx).job(*id).and_then(|job| job.collection);
-                    if ours.is_some() {
-                        cx.notify();
+            cx.subscribe_in(&store, window, |home, store, event: &StoreEvent, window, cx| match event {
+                StoreEvent::Library | StoreEvent::Jobs => home.rebuild(cx),
+                StoreEvent::Job(_) | StoreEvent::Settings | StoreEvent::Sharing => cx.notify(),
+                StoreEvent::JobFinished(job) => {
+                    if let (JobKind::CleanUp, JobState::Completed(udm_api::JobOutcome::CleanedUp { freed_bytes })) =
+                        (job.kind, &job.state)
+                    {
+                        home.say_freed(format!("Freed {}", format::bytes(*freed_bytes)), window, cx);
                     }
+                    let _ = store;
                 }
                 _ => {}
             }),
         ];
+        let _waiting = cx.spawn(async move |home, cx| {
+            cx.background_executor().timer(PATIENCE).await;
+            let _ = home.update(cx, |home, cx| {
+                home.slow = true;
+                cx.notify();
+            });
+        });
         let mut home = Self {
             search,
             searching: false,
@@ -78,11 +108,14 @@ impl HomePage {
             interrupted: Arc::default(),
             shown: Vec::new(),
             selected: None,
-            lines: ListState::new(ABOVE, ListAlignment::Top, px(400.)),
-            rem: window.rem_size(),
-            width: None,
-            list_focus,
+            scroll: UniformListScrollHandle::new(),
+            versions: HashMap::new(),
+            slow: false,
+            freed: None,
+            forget_freed: None,
+            list_focus: cx.focus_handle().tab_stop(true),
             focus: cx.focus_handle(),
+            _waiting,
             _subscriptions,
         };
         home.rebuild(cx);
@@ -96,8 +129,7 @@ impl HomePage {
     /// Ctrl+F, or the magnifier.
     pub fn search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.searching = true;
-        self.lines.remeasure();
-        self.lines.scroll_to_reveal_item(0);
+        self.scroll.scroll_to_item(0, ScrollStrategy::Top);
         self.search.focus_handle(cx).focus(window, cx);
         cx.notify();
     }
@@ -110,28 +142,46 @@ impl HomePage {
         self.focus(window, cx);
     }
 
+    fn say_freed(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.freed = Some(text);
+        self.forget_freed = Some(cx.spawn_in(window, async move |home, cx| {
+            cx.background_executor().timer(FREED_STAYS).await;
+            let _ = home.update(cx, |home, cx| {
+                home.freed = None;
+                cx.notify();
+            });
+        }));
+        cx.notify();
+    }
+
     pub(crate) fn rebuild(&mut self, cx: &mut Context<Self>) {
         let store = crate::app::store(cx);
         let store = store.read(cx);
         self.items = store.library().ready().cloned().unwrap_or_default();
         self.interrupted = store.interrupted();
         let query = self.search.read(cx).value();
-        self.shown = model::order(&self.items, store.recent(), &query);
+        let orphan = |update: &InterruptedUpdate| {
+            update.item.is_none_or(|id| !self.items.iter().any(|item| item.id == id))
+                && update.item_name.to_lowercase().contains(query.trim().to_lowercase().as_str())
+        };
+        let orphans = self.interrupted.iter().enumerate().filter(|(_, update)| orphan(update));
+        let folders = model::order(&self.items, store.recent(), &query).into_iter().map(Line::Folder);
+        self.shown = orphans.map(|(at, _)| Line::Interrupted(at)).chain(folders).collect();
         if !self.selected.is_some_and(|id| self.position(id).is_some()) {
             self.selected = None;
         }
-        let count = ABOVE + self.shown.len();
-        if self.lines.item_count() != count {
-            self.lines.splice(0..self.lines.item_count(), count);
-        } else {
-            self.lines.remeasure();
-        }
-        assume_heights(&self.lines);
         cx.notify();
     }
 
+    fn id_of(&self, line: Line) -> Option<CollectionId> {
+        match line {
+            Line::Folder(at) => Some(self.items[at].id),
+            Line::Interrupted(_) => None,
+        }
+    }
+
     fn position(&self, id: CollectionId) -> Option<usize> {
-        self.shown.iter().position(|&at| self.items[at].id == id)
+        self.shown.iter().position(|&line| self.id_of(line) == Some(id))
     }
 
     /// Where the keyboard is: the chosen folder, or the first one.
@@ -147,228 +197,204 @@ impl HomePage {
             // The first press only shows where the list is.
             self.cursor()
         };
-        self.selected = Some(self.items[self.shown[at]].id);
-        self.lines.scroll_to_reveal_item(ABOVE + at);
+        self.selected = self.id_of(self.shown[at]);
+        self.scroll.scroll_to_item(at, ScrollStrategy::Center);
         self.list_focus.focus(window, cx);
         cx.notify();
     }
 
     fn open_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(&at) = self.shown.get(self.cursor()) {
-            nav::open_folder(self.items[at].id, window, cx);
+        match self.shown.get(self.cursor()) {
+            Some(&Line::Folder(at)) => nav::open_folder(self.items[at].id, window, cx),
+            Some(&Line::Interrupted(at)) => {
+                nav::open_dialog(Dialog::Recovery(self.interrupted[at].id), window, cx);
+            }
+            None => {}
         }
     }
 
     /// Names of the folders listed, in order.
     #[cfg(test)]
     pub fn listed_names(&self) -> Vec<&str> {
-        self.shown.iter().map(|&at| self.items[at].name.as_str()).collect()
+        let name = |&line: &Line| match line {
+            Line::Folder(at) => self.items[at].name.as_str(),
+            Line::Interrupted(at) => self.interrupted[at].item_name.as_str(),
+        };
+        self.shown.iter().map(name).collect()
     }
 
     #[cfg(test)]
     pub fn selected_name(&self) -> Option<&str> {
-        let at = self.position(self.selected?)?;
-        Some(self.items[self.shown[at]].name.as_str())
+        self.listed_names().get(self.position(self.selected?)?).copied()
     }
 
-    fn column(&self, padding: f32, content: impl IntoElement) -> Div {
-        div().w_full().px(dp(padding)).child(div().w_full().max_w(dp(CONTENT_WIDTH)).mx_auto().child(content))
-    }
-
-    /// The title, the cards, the notice and the head of the list.
-    fn above(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+    /// The title, how much there is, and the two things one comes for.
+    fn header(&mut self, room: &Room, cx: &mut Context<Self>) -> Div {
         let t = tokens(cx);
-        let (window_width, height) = window_size(window);
-        let width = self.width.map_or(window_width, |width| width / dp(1.).to_pixels(window.rem_size()));
-        let padding = page_padding(window);
-        let store = crate::app::store(cx);
-        let store = store.read(cx);
-        let failure = store.library().failure().cloned();
-        let loading = matches!(store.library(), Loadable::Loading);
-        let stacked = width < 640.;
-        // In the middle like Veil's start page while there is room for it. All
-        // folders count, not only those a search leaves, so that nothing moves
-        // under somebody who types.
-        let list = if self.items.is_empty() { 0. } else { 82. + self.items.len() as f32 * 44. };
-        let cards = if stacked { 302. } else { 248. };
-        let notice = if self.interrupted.is_empty() { 0. } else { 78. };
-        let room = height - TITLE_BAR - STATUS_BAR;
-        let top = if loading { padding } else { ((room - cards - list - notice) / 2.).max(padding) };
-        let cards = [
-            ActionCard::new(
-                "create-patch",
-                IconName::FilePlusCorner,
-                "Create a patch",
-                "From two versions on this PC",
-                "Ctrl+N",
-                |_, window, cx| nav::new_patch(PatchSides::default(), window, cx),
-            ),
-            ActionCard::new(
-                "apply-patch",
-                IconName::PackageOpen,
-                "Apply a patch",
-                "Update a folder with a file",
-                "Ctrl+O",
-                |_, window, cx| nav::apply_patch(None, window, cx),
-            ),
-            ActionCard::new(
-                "add-folder",
-                IconName::FolderPlus,
-                "Add a folder",
-                "Keep its versions and go back",
-                "Ctrl+D",
-                |_, window, cx| nav::open_dialog(Dialog::AddFolder { path: None }, window, cx),
-            ),
-        ];
-        let notice = first_to_mention(&self.interrupted).map(|update| {
-            let id = update.id;
-            Notice::warning("interrupted", format!("Updating {} was interrupted", update.item_name)).action(
-                Button::new("recover")
-                    .label(way_in(update))
-                    .slim()
-                    .on_click(move |_, window, cx| nav::open_dialog(Dialog::Recovery(id), window, cx)),
-            )
-        });
-        let head = (!self.items.is_empty()).then(|| {
+        let total: u64 = self.items.iter().map(|item| item.size).sum();
+        let count = format!("{} on this PC, {}", self.items.len(), format::bytes(total));
+        let searching = self.searching;
+        let search = match searching {
+            true => div()
+                .flex()
+                .items_center()
+                .gap(dp(4.0))
+                .child(div().w(dp(280.0)).child(text_input(&self.search, "Search folders", cx)))
+                .child(
+                    IconButton::new("close-search", IconName::X, "Close search")
+                        .on_click(cx.listener(|home, _, window, cx| home.close_search(window, cx))),
+                )
+                .into_any_element(),
+            false if self.items.len() >= SEARCHABLE => IconButton::new("search", IconName::Search, "Search folders")
+                .tooltip("Search folders (Ctrl+F)")
+                .on_click(cx.listener(|home, _, window, cx| home.search(window, cx)))
+                .into_any_element(),
+            false => Empty.into_any_element(),
+        };
+        let buttons = (!self.items.is_empty()).then(|| {
             div()
                 .flex()
                 .items_center()
-                .justify_between()
-                .gap(dp(12.))
-                .h(dp(32.))
-                .mt(dp(32.))
-                .mb(dp(8.))
-                .child(section_label("Folders"))
-                .map(|head| match self.searching {
-                    true => head.child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(dp(4.))
-                            .child(div().w(dp(240.)).child(text_input(&self.search, "Search folders", cx)))
-                            .child(
-                                IconButton::new("close-search", IconName::X, "Close search")
-                                    .small()
-                                    .on_click(cx.listener(|home, _, window, cx| home.close_search(window, cx))),
-                            ),
-                    ),
-                    false => head.child(
-                        IconButton::new("search", IconName::Search, "Search folders")
-                            .tooltip("Search folders (Ctrl+F)")
-                            .on_click(cx.listener(|home, _, window, cx| home.search(window, cx))),
-                    ),
-                })
+                .gap(dp(12.0))
+                .child(search)
+                .child(
+                    neutral_button("apply-patch", "Apply a patch")
+                        .on_click(|_, window, cx| nav::apply_patch(None, window, cx)),
+                )
+                .child(
+                    main_button("create-patch", "Create patch")
+                        .on_click(|_, window, cx| nav::new_patch(PatchSides::default(), window, cx)),
+                )
         });
-        let nothing = (self.shown.is_empty() && !self.items.is_empty())
-            .then(|| div().py(dp(16.)).text_support().text_color(t.fg_muted).child("No folder matches"));
-
-        let content = div()
+        div()
             .flex()
-            .flex_col()
-            .pt(dp(top))
+            .flex_none()
+            .items_center()
+            .justify_between()
+            .gap(dp(room.gap))
+            .h(dp(48.0))
             .child(
                 div()
-                    .id("home-title")
-                    .role(Role::Heading)
-                    .aria_level(1)
-                    .aria_label("UDM")
-                    .text_home_title()
-                    .child("UDM"),
+                    .min_w_0()
+                    .child(
+                        div()
+                            .id("home-title")
+                            .role(Role::Heading)
+                            .aria_level(1)
+                            .aria_label("Folders")
+                            .text_page_title()
+                            .child("Folders")
+                            .test_support(),
+                    )
+                    .when(!self.items.is_empty(), |head| {
+                        head.child(div().text_support().text_color(t.fg_muted).child(count))
+                    }),
             )
-            .child(div().mt(dp(4.)).mb(dp(24.)).text_color(t.fg_muted).child("Small patches for big folders."))
-            .child(
-                div()
-                    .flex()
-                    .map(|row| if stacked { row.flex_col().gap(dp(8.)) } else { row.gap(dp(16.)) })
-                    .children(cards.into_iter().enumerate().map(|(place, card)| card.rise(place).flat(stacked))),
-            )
-            .children(notice.map(|notice| div().mt(dp(24.)).child(notice)))
-            .children(failure.map(|failure| {
-                div().mt(dp(24.)).child(ErrorNotice::new("library-error", failure).on_retry(|_, cx| {
-                    crate::app::store(cx).update(cx, |store, cx| store.reload(cx));
-                }))
-            }))
-            // Where the rows will be, below the head of the list.
-            .children(loading.then(|| div().mt(dp(72.)).child(SkeletonRows::new(3))))
-            .children(head)
-            .children(nothing);
-        self.column(padding, content)
+            .children(buttons)
     }
 
-    /// A folder's row, as its part of the one surface under all of them.
-    fn folder(&mut self, place: usize, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let Some(&at) = self.shown.get(place) else { return div() };
-        let item = &self.items[at];
+    /// *Add folder* at the left; *Friends*, work without a folder and *Settings*.
+    fn lower_edge(&self, cx: &mut Context<Self>) -> Div {
         let t = tokens(cx);
-        let id = item.id;
-        let percent = item.active_job.and_then(|job| match &crate::app::store(cx).read(cx).job(job)?.state {
-            JobState::Running(live) | JobState::Paused(live) => live.overall.map(|done| (done * 100.0) as u8),
-            _ => None,
+        let store = crate::app::store(cx);
+        let store = store.read(cx);
+        let sharing = store.settings().ready().is_some_and(|settings| settings.sharing_enabled);
+        let news = store.friends_news();
+        let jobs = store.jobs().ready().map_or(&[][..], Vec::as_slice);
+        let free =
+            jobs.iter().find(|job| job.collection.is_none() && job.state.is_active() && job.kind != JobKind::Preview);
+        let failed = jobs.iter().filter(|job| matches!(job.state, JobState::Failed(_))).count();
+        let running = free.map(|job| match &job.state {
+            JobState::Running(live) | JobState::Paused(live) => match live.overall {
+                Some(done) => format!("{}, {}", ui::job_title(job), ui::percent(done)),
+                None => ui::job_title(job),
+            },
+            _ => ui::job_title(job),
         });
-        let (value, attention) = model::value(item, percent);
-        let cursor = place == self.cursor();
-        let selected = cursor && self.list_focus.is_focused(window) && window.last_input_was_keyboard();
-        let glyph = if is_single_file(item) { IconName::File } else { IconName::Folder };
-        let row = Row::new(("folder", at), item.name.clone())
-            .glyph(glyph)
-            .value(value)
-            .attention(attention)
-            .tooltip(format!("{} · {}", item.path.display(), format::bytes(item.size)))
-            .selected(selected)
-            .on_open(move |window, cx| nav::open_folder(id, window, cx));
-        let (first, last) = (place == 0, place + 1 == self.shown.len());
-        let part = div()
-            .px(dp(4.))
-            .bg(t.surface)
-            .border_color(t.border)
-            .border_l_1()
-            .border_r_1()
-            .when(first, |part| part.pt(dp(4.)).border_t_1().rounded_t(px(8.)))
-            .when(last, |part| part.pb(dp(4.)).border_b_1().rounded_b(px(8.)))
+        let told = running.or_else(|| self.freed.clone());
+        let work = told
+            .clone()
+            .or_else(|| (failed > 0).then(|| format!("{} failed", format::plural(failed as u64, "task", "tasks"))));
+        let dot = told.is_none() && failed > 0;
+        let friends = sharing.then(|| {
+            let name = if news { "Friends, something new" } else { "Friends" };
+            quiet_button("friends", Some(IconName::Users), "Friends", cx)
+                .accessibility_label(name)
+                .on_click(|_, window, cx| nav::toggle_panel(nav::Panel::People, window, cx))
+        });
+        let work = work.map(|text| {
+            Button::new("work")
+                .ghost()
+                .h(dp(36.0))
+                .px(dp(12.0))
+                .rounded(px(10.0))
+                .accessibility_label(text.clone())
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(dp(8.0))
+                        .text_support()
+                        .text_color(t.fg_muted)
+                        .children(dot.then(|| ui::dot(t.danger)))
+                        .child(text),
+                )
+                .on_click(|_, window, cx| nav::go(nav::Place::Activity, window, cx))
+        });
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .h(dp(36.0))
+            // The glyphs of the quiet buttons stand on the edge of the rows.
+            .mx(dp(-12.0))
             .child(
-                div()
-                    .id(("folder-focus", at))
-                    .rounded(px(6.))
-                    .when(cursor, |div| div.track_focus(&self.list_focus))
-                    .child(row),
-            );
-        let padding = page_padding(window);
-        self.column(padding, part).when(last, |line| line.pb(dp(padding)))
+                quiet_button("add-folder", Some(IconName::Plus), "Add folder", cx)
+                    .on_click(|_, window, cx| nav::open_dialog(Dialog::AddFolder { path: None }, window, cx)),
+            )
+            .children(friends.map(|friends| {
+                div().relative().child(friends).when(news, |holder| {
+                    holder.child(div().absolute().top(dp(7.0)).right(dp(6.0)).size(dp(7.0)).rounded_full().bg(t.accent))
+                })
+            }))
+            .child(div().flex_1())
+            .children(work)
+            .child(
+                quiet_button("settings", Some(IconName::Settings), "Settings", cx)
+                    .on_click(|_, window, cx| nav::open_settings(SettingsSection::default(), window, cx)),
+            )
     }
 }
 
 impl Render for HomePage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if window.rem_size() != self.rem {
-            self.rem = window.rem_size();
-            self.lines.remeasure();
-        }
-        // The head depends on the window and the store, so it is measured again.
-        self.lines.remeasure_items(0..ABOVE);
-        let lines = list(
-            self.lines.clone(),
-            cx.processor(|home, at: usize, window, cx| match at {
-                0 => home.above(window, cx).into_any_element(),
-                _ => home.folder(at - ABOVE, window, cx).into_any_element(),
-            }),
-        )
-        .size_full();
-        let (home, known) = (cx.weak_entity(), self.width);
+        let t = tokens(cx);
+        let room = Room::of(window);
+        let store = crate::app::store(cx);
+        let store = store.read(cx);
+        let failure = store.library().failure().cloned();
+        let loading = matches!(store.library(), Loadable::Loading);
+        let empty = !loading && failure.is_none() && self.items.is_empty() && self.shown.is_empty();
+        let top = room.top() + 10.0;
+        let header = self.header(&room, cx);
+        let body = if let Some(failure) = failure {
+            ErrorNotice::new("library-error", failure)
+                .on_retry(|_, cx| crate::app::store(cx).update(cx, |store, cx| store.reload(cx)))
+                .into_any_element()
+        } else if loading {
+            let rows =
+                (0..3).map(|_| div().h(dp(room.row)).rounded(px(14.0)).bg(t.panel).border_1().border_color(t.border));
+            div().flex().flex_col().gap(dp(12.0)).when(self.slow, |list| list.children(rows)).into_any_element()
+        } else if empty {
+            rows::nothing_yet(cx).into_any_element()
+        } else if self.shown.is_empty() {
+            let query = self.search.read(cx).value();
+            let text = format!("No folder is called \u{201c}{query}\u{201d}.");
+            div().pl(dp(room.text - 8.0)).text_color(t.fg_muted).child(text).into_any_element()
+        } else {
+            self.list(&room, cx).into_any_element()
+        };
         div()
-            .on_children_prepainted(move |children, _, cx| {
-                let now = children.first().map(|page| page.size.width);
-                if now != known {
-                    let home = home.clone();
-                    // Nothing can be redrawn while it is being drawn.
-                    cx.defer(move |cx| {
-                        let _ = home.update(cx, |home, cx| {
-                            home.width = now;
-                            assume_heights(&home.lines);
-                            cx.notify();
-                        });
-                    });
-                }
-            })
             .id("home")
             // On the whole page, so that an arrow key goes from the search to the list.
             .key_context("List")
@@ -379,15 +405,70 @@ impl Render for HomePage {
                 if home.list_focus.is_focused(window) {
                     home.open_selected(window, cx);
                 } else {
-                    // Enter on a card or button belongs to it.
+                    // Enter on a button belongs to it.
                     cx.propagate();
+                }
+            }))
+            .on_key_down(cx.listener(|home, event: &KeyDownEvent, window, cx| {
+                if event.keystroke.key == "escape" && home.searching {
+                    cx.stop_propagation();
+                    home.close_search(window, cx);
                 }
             }))
             .relative()
             .size_full()
-            .child(watermark())
-            .child(lines)
-            .child(Scrollbar::vertical(&self.lines))
+            .child(ghost_logo(cx))
+            .child(
+                div().relative().size_full().flex().justify_center().child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .size_full()
+                        .max_w(dp(LIMIT + 2.0 * room.edge))
+                        .px(dp(room.edge))
+                        .pt(dp(top))
+                        .pb(dp(room.edge))
+                        .child(header)
+                        .child(div().flex_1().min_h_0().mt(dp(room.gap)).child(body))
+                        .child(div().mt(dp(rows::below(&room))).child(self.lower_edge(cx))),
+                ),
+            )
             .test_support()
+    }
+}
+
+impl HomePage {
+    /// Only the rows in view are drawn.
+    fn list(&mut self, room: &Room, cx: &mut Context<Self>) -> impl IntoElement {
+        let height = rows::height(room, self.shown.len());
+        let list = uniform_list(
+            "folders",
+            self.shown.len(),
+            cx.processor(move |home, range: std::ops::Range<usize>, window, cx| {
+                range.map(|place| home.row(place, height, window, cx)).collect::<Vec<_>>()
+            }),
+        )
+        .track_scroll(&self.scroll)
+        .size_full();
+        let scroll = self.scroll.0.borrow().base_handle.clone();
+        let more = scroll.clone();
+        let background = tokens(cx).bg;
+        // While there is more below, the lower edge of the list fades.
+        let fade = canvas(
+            |_, _, _| {},
+            move |bounds, (), window, _| {
+                if more.max_offset().y + more.offset().y > px(1.0) {
+                    let edge = dp(32.0).to_pixels(window.rem_size());
+                    let edge = Bounds::new(point(bounds.left(), bounds.bottom() - edge), size(bounds.size.width, edge));
+                    let gradient = linear_gradient(
+                        180.0,
+                        linear_color_stop(background.opacity(0.0), 0.0),
+                        linear_color_stop(background, 1.0),
+                    );
+                    window.paint_quad(fill(edge, gradient));
+                }
+            },
+        );
+        div().relative().size_full().child(list).child(fade.absolute().inset_0()).child(Scrollbar::vertical(&scroll))
     }
 }

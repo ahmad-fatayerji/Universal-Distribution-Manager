@@ -63,7 +63,7 @@ fn befriend(ada: (&Real, &mut TestAppContext), ben: (&Real, &mut TestAppContext)
 
 /// Shares the folder with Ben for the first time, or once more.
 fn share(app: &Real, cx: &mut TestAppContext, item: CollectionId, name: &str, first: bool) {
-    app.dialog(cx, Dialog::Share { item });
+    app.dialog(cx, Dialog::Share { item, with: Vec::new() });
     wait_for_button(app, cx, "Version name");
     if first {
         app.click(cx, "Ben");

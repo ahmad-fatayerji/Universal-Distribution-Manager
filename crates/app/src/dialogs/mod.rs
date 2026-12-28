@@ -55,14 +55,14 @@ pub trait DialogView: Render + Sized {
     }
 }
 
-/// A button that leaves a form: it closes the open dialog, or the tab that holds
-/// the form.
+/// A button that leaves a form: it closes the open dialog, or leaves the page
+/// that holds the form.
 pub fn close_button(label: &'static str) -> Button {
     Button::new("close-dialog").label(label).on_click(|_, window, cx| {
         if window.has_active_dialog(cx) {
             window.close_dialog(cx);
         } else {
-            crate::nav::close_tab(window, cx);
+            crate::nav::back(window, cx);
         }
     })
 }
@@ -110,7 +110,6 @@ pub fn open(dialog: Dialog, window: &mut Window, cx: &mut App) {
         Dialog::Preview(source) => show!(flows::change::ChangeDialog, source),
         Dialog::Progress(job) => show!(flows::progress::ProgressDialog, job),
         Dialog::Recovery(transaction) => show!(flows::recovery::RecoveryDialog, transaction),
-        Dialog::Settings(section) => show!(settings::SettingsDialog, section),
         Dialog::ImportAddon { file, item } => {
             let view = cx.new(|cx| flows::import_addon::ImportAddonDialog::opened(file, item, window, cx));
             show(view, window, cx)
@@ -118,7 +117,7 @@ pub fn open(dialog: Dialog, window: &mut Window, cx: &mut App) {
         Dialog::NewAddon { item, profile } => show!(flows::import_addon::ImportAddonDialog, item, profile),
         Dialog::VersionInfo { item, build } => show!(version_info::VersionInfoDialog, item, build),
         Dialog::Relate { item, build } => show!(relate::RelateDialog, item, build),
-        Dialog::Share { item } => show!(share::ShareDialog, item),
+        Dialog::Share { item, with } => show!(share::ShareDialog, item, with),
         Dialog::Invite { group } => show!(invite::InviteDialog, group),
         Dialog::AcceptInvitation { text } => show!(accept_invitation::AcceptInvitationDialog, text),
         Dialog::Group { id } => show!(group::GroupDialog, id),

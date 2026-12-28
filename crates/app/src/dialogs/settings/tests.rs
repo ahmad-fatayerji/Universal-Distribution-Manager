@@ -4,11 +4,11 @@
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AppContext as _, TestAppContext};
-use udm_api::{AppUpdateState, Backend, JobKind, RetentionPolicy, TextScale, ThemeChoice};
+use udm_api::{AccentChoice, AppUpdateState, Backend, JobKind, RetentionPolicy, TextScale, ThemeChoice};
 
 use super::storage::StorageSettings;
 use crate::cli::{DemoState, PageArg};
-use crate::nav::{Dialog, Place, SettingsSection};
+use crate::nav::{Place, SettingsSection};
 use crate::shell::Start;
 use crate::testing::App;
 
@@ -40,7 +40,7 @@ async fn shortcuts_never_throw_away_an_open_dialog(cx: &mut TestAppContext) {
     for key in ["f1", "ctrl-n", "ctrl-o", "ctrl-f", "ctrl-w"] {
         app.press(cx, key);
         assert!(app.has_dialog(cx), "{key}");
-        assert_eq!(app.place(cx), Place::Home, "{key}");
+        assert_eq!(app.place(cx), Place::Settings(SettingsSection::General), "{key}");
     }
 }
 
@@ -53,6 +53,21 @@ async fn a_change_is_saved_at_once(cx: &mut TestAppContext) {
     assert_eq!(app.backend.settings().expect("settings").text_scale, TextScale::Large);
     app.click(cx, "Theme: Light");
     assert_eq!(app.backend.settings().expect("settings").theme, ThemeChoice::Light);
+}
+
+#[gpui_kit::test]
+async fn the_accent_is_chosen_stored_and_applied_at_once(cx: &mut TestAppContext) {
+    let app = settings(cx, "general").await;
+    let accent = |cx: &mut TestAppContext| cx.read(|cx| crate::theme::tokens(cx).accent);
+    let stored = |app: &App| app.backend.settings().expect("settings").accent;
+    assert_eq!(stored(&app), AccentChoice::Graphite);
+    let graphite = accent(cx);
+    app.click(cx, "Accent colour: Teal");
+    assert_eq!(stored(&app), AccentChoice::Teal);
+    assert_ne!(accent(cx), graphite);
+    app.click(cx, "Accent colour: Graphite");
+    assert_eq!(accent(cx), graphite);
+    assert!(!app.shows(cx, "Accent colour: Windows colour"), "Windows has none here");
 }
 
 #[gpui_kit::test]
@@ -111,14 +126,14 @@ async fn a_search_that_runs_already_is_not_called_a_download(cx: &mut TestAppCon
     let app = App::start(cx, DemoState::Calm, Start::default(), 1120.0, 1080.0).await;
     app.backend.check_for_app_update().expect("started");
     app.advance(cx, 0.5);
-    app.dialog(cx, Dialog::Settings(SettingsSection::About));
+    app.go(cx, Place::Settings(SettingsSection::About));
     assert!(app.is_disabled(cx, "Check now"), "it is being done");
     assert!(!app.shows(cx, "Progress"));
     app.advance(cx, 2.0);
-    app.act(cx, |window, cx| window.close_all_dialogs(cx));
+    app.press(cx, "alt-left");
     app.backend.install_app_update().expect("started");
     app.advance(cx, 0.5);
-    app.dialog(cx, Dialog::Settings(SettingsSection::About));
+    app.go(cx, Place::Settings(SettingsSection::About));
     assert!(app.shows(cx, "Progress"));
 }
 
@@ -215,26 +230,22 @@ async fn kept_versions_are_never_stored_inside_a_library_folder(cx: &mut TestApp
 #[gpui_kit::test]
 async fn freeing_space_lists_what_goes_and_never_happens_on_enter(cx: &mut TestAppContext) {
     let app = settings(cx, "storage").await;
-    assert_eq!(cx.read(|cx| app.shell.read(cx).dialog().cloned()), Some(Dialog::Settings(SettingsSection::Storage)));
+    let storage = Place::Settings(SettingsSection::Storage);
+    assert_eq!(app.place(cx), storage);
     let cleaning = |app: &App| app.backend.jobs().expect("jobs").iter().any(|job| job.kind == JobKind::CleanUp);
     app.click(cx, "Free up space…");
     assert!(app.has_dialog(cx));
     assert!(app.shows(cx, "Versions that will be removed: 1"));
-    // Cancel has the focus. The question took the place of the settings, which
-    // are there again.
+    // Cancel has the focus.
     app.press(cx, "enter");
-    let shown = |app: &App, cx: &TestAppContext| cx.read(|cx| app.shell.read(cx).dialog().cloned());
-    assert!(app.has_dialog(cx));
-    assert_eq!(shown(&app, cx), Some(Dialog::Settings(SettingsSection::Storage)));
-    assert!(!cleaning(&app));
+    assert!(!app.has_dialog(cx) && !cleaning(&app));
+    assert_eq!(app.place(cx), storage);
 
     app.click(cx, "Free up space…");
     let freed = app.backend.preview_cleanup(None).expect("preview").freed_bytes;
     app.click(cx, &format!("Free up {}", udm_api::format::bytes(freed)));
-    assert_eq!(shown(&app, cx), Some(Dialog::Settings(SettingsSection::Storage)));
-    assert!(cleaning(&app));
-    app.press(cx, "escape");
-    assert!(!app.has_dialog(cx), "the settings themselves close for good");
+    assert!(!app.has_dialog(cx) && cleaning(&app));
+    assert_eq!(app.place(cx), storage);
     app.advance(cx, 5.0);
     assert_eq!(app.backend.preview_cleanup(None).expect("preview").freed_bytes, 0);
 }

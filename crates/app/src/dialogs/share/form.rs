@@ -107,6 +107,13 @@ impl Form {
         }
     }
 
+    /// Ticks those named, as chosen on the page that opened the dialog.
+    pub fn choose(&mut self, with: &[Audience]) {
+        for (audience, chosen) in self.preview.audiences.iter().zip(&mut self.chosen) {
+            *chosen |= with.contains(audience);
+        }
+    }
+
     pub fn has_access(&self, audience: &Audience) -> bool {
         self.preview.shared_with.contains(audience)
     }

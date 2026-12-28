@@ -240,7 +240,7 @@ impl Render for NewPatchPage {
             .child(page_title("New patch", help, self.began_empty, cx))
             .child(
                 div()
-                    // Measured, as the side panel takes from the window.
+                    // Measured: the room may be less than the window.
                     .on_children_prepainted({
                         let page = page.clone();
                         move |bounds, _, cx| {

@@ -69,7 +69,7 @@ async fn freeing_space_warns_about_the_version_that_is_wanted(cx: &mut TestAppCo
 async fn kept_versions_move_to_the_folder_that_is_chosen(cx: &mut TestAppContext) {
     let (t, id, folder) = with_two_kept();
     let app = open(cx, &t).await;
-    app.dialog(cx, Dialog::Settings(SettingsSection::Storage));
+    app.go(cx, Place::Settings(SettingsSection::Storage));
     wait_for_button(&app, cx, "Choose where to store kept versions");
     // The system's dialog aside, as choosing a folder there does it.
     let choose = |cx: &mut TestAppContext, place: &Path| {

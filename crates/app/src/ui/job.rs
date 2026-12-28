@@ -53,6 +53,42 @@ pub fn phase_label(phase: Phase) -> &'static str {
     }
 }
 
+/// What a job is doing, in the words that stand beside a seam: "0.6 of 1.9 GB,
+/// 4 minutes left", "Reading files, 12 of 48 GB", or only the step.
+#[allow(dead_code)] // For the pages that are built on the folder next.
+pub fn progress_line(job: &JobInfo) -> String {
+    let (live, paused) = match &job.state {
+        JobState::Running(live) => (live, false),
+        JobState::Paused(live) => (live, true),
+        JobState::Queued => return "Waiting".into(),
+        _ => return String::new(),
+    };
+    let phase = live.progress.phase;
+    let amounts = phase_amounts(&live.progress).map(|_| {
+        let done = format::bytes(live.progress.done_bytes);
+        let total = format::bytes(live.progress.total_bytes.unwrap_or_default());
+        // "0.6 of 1.9 GB": the unit once, if both share it.
+        match (done.rsplit_once(' '), total.rsplit_once(' ')) {
+            (Some((number, unit)), Some((_, other))) if unit == other => format!("{number} of {total}"),
+            _ => format!("{done} of {total}"),
+        }
+    });
+    let mut line = match (amounts, phase) {
+        (Some(amounts), Phase::Scanning) => format!("{}, {amounts}", phase_label(phase)),
+        (Some(amounts), _) => amounts,
+        (None, _) => step_label(job.kind, phase).to_string(),
+    };
+    if let Some(seconds) = live.seconds_left.filter(|_| !paused) {
+        let left = match seconds.div_ceil(60) {
+            0 | 1 => "less than a minute".to_string(),
+            minutes if minutes < 60 => format!("{minutes} minutes"),
+            _ => format::duration(seconds),
+        };
+        line.push_str(&format!(", {left} left"));
+    }
+    line
+}
+
 /// A thin progress bar; without a fraction it shows an empty track.
 #[derive(IntoElement)]
 pub struct JobProgressBar {
@@ -170,4 +206,46 @@ pub fn finished_news(job: &JobInfo) -> Option<(String, bool)> {
         (JobKind::Export, _) => format!("Saved {what}"),
     };
     Some((text, true))
+}
+
+#[cfg(test)]
+mod tests {
+    // Not `super::*`: GPUI's `test` macro would shadow Rust's.
+    use udm_api::{JobId, JobInfo, JobKind, JobState, LiveProgress, Phase, Progress};
+
+    use super::progress_line;
+
+    #[test]
+    fn the_line_says_the_amount_where_it_means_something() {
+        let mut job = JobInfo {
+            id: JobId::new(),
+            kind: JobKind::Download,
+            subject: "Hollow Reach".into(),
+            collection: None,
+            state: JobState::Queued,
+            started: 0,
+            finished: None,
+            can_pause: true,
+            can_cancel: true,
+            can_retry: false,
+            update: None,
+        };
+        let running = |phase, seconds_left| {
+            let progress = Progress { done_bytes: 600 << 20, total_bytes: Some(1900 << 20), ..Progress::new(phase) };
+            JobState::Running(LiveProgress {
+                progress,
+                overall: Some(0.3),
+                bytes_per_second: None,
+                seconds_left,
+                peers: 0,
+            })
+        };
+        assert_eq!(progress_line(&job), "Waiting");
+        job.state = running(Phase::Downloading, Some(230));
+        assert_eq!(progress_line(&job), "600 MB of 1.9 GB, 4 minutes left");
+        job.state = running(Phase::Installing, None);
+        assert_eq!(progress_line(&job), "Putting files in place");
+        job.state = running(Phase::Scanning, None);
+        assert!(progress_line(&job).starts_with("Reading files, "));
+    }
 }

@@ -155,7 +155,7 @@ impl Render for ApplyPatchPage {
             .child(page_title("Apply a patch", help, self.began_empty, cx))
             .child(
                 div()
-                    // Measured, as the side panel takes from the window.
+                    // Measured: the room may be less than the window.
                     .on_children_prepainted(move |bounds, _, cx| {
                         let Some(width) = bounds.first().map(|bounds| bounds.size.width) else { return };
                         let page = page.clone();

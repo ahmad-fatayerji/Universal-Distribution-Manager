@@ -20,16 +20,11 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use udm_api::Settings;
 
-use crate::dialogs::DialogView;
 use crate::motion;
 use crate::nav::SettingsSection;
 use crate::theme::{TextRole as _, dp, tokens, window_size};
 use crate::ui::icon;
 
-const HEIGHT: f32 = 600.0;
-/// The title row above the sections, and the least room around the dialog.
-const TITLE: f32 = 66.0;
-const AROUND: f32 = 64.0;
 /// The list of the sections, and an entry of it with the gap to the next.
 const SECTIONS: f32 = 204.0;
 const ENTRY: f32 = 36.0;
@@ -72,7 +67,7 @@ impl SettingsDialog {
         dialog
     }
 
-    fn show(&mut self, section: SettingsSection, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn show(&mut self, section: SettingsSection, window: &mut Window, cx: &mut Context<Self>) {
         self.section = section;
         self.views[section as usize].get_or_insert_with(|| match section {
             SettingsSection::General => cx.new(|cx| general::GeneralSettings::new(window, cx)).into(),
@@ -164,30 +159,10 @@ impl SettingsDialog {
     }
 }
 
-impl DialogView for SettingsDialog {
-    fn title(&self, _cx: &App) -> SharedString {
-        "Settings".into()
-    }
-
-    /// Changes are saved as they are made: nothing to answer.
-    const HAS_FOOTER: bool = false;
-    const FILLS: bool = true;
-
-    fn initial_focus(&self, _cx: &App) -> Option<FocusHandle> {
-        Some(self.chosen.clone())
-    }
-
-    fn width(&self) -> f32 {
-        760.0
-    }
-}
-
 impl Render for SettingsDialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (width, height) = window_size(window);
+        let (width, _) = window_size(window);
         let narrow = width < NARROW;
-        // The sections scroll, not the dialog, so the height is set here.
-        let height = (height - AROUND).min(HEIGHT) - TITLE;
         let title = self.section.label();
         // Right below the names of the sections it would only say the same again.
         let heading = (!narrow).then(|| {
@@ -215,7 +190,7 @@ impl Render for SettingsDialog {
         div()
             .flex()
             .when(narrow, |body| body.flex_col())
-            .h(dp(height.max(200.0)))
+            .size_full()
             .border_t_1()
             .border_color(tokens(cx).border)
             .child(self.sections(narrow, window, cx))

@@ -12,7 +12,7 @@ use udm_api::{Error, ErrorKind, Failure, explain};
 use crate::backend::{Opened, Opener};
 use crate::shell::window_controls::window_controls;
 use crate::theme::{TITLE_BAR, TextRole as _, dp, tokens};
-use crate::ui::{ButtonExt as _, FailureDetails, watermark};
+use crate::ui::{ButtonExt as _, FailureDetails, ghost_logo};
 
 /// Goes on with the app once it has opened.
 pub type Ready = Rc<dyn Fn(Opened, &mut Window, &mut App)>;
@@ -232,7 +232,7 @@ impl Render for StartupScreen {
                     .child(window_controls(window, cx)),
             )
             .child(
-                div().relative().flex_1().min_h_0().child(watermark()).child(
+                div().relative().flex_1().min_h_0().child(ghost_logo(cx)).child(
                     div()
                         .id("startup-body")
                         .size_full()

@@ -1,4 +1,4 @@
-//! The views of the side panel.
+//! What the Friends and Activity pages show, until they are rebuilt.
 
 mod activity;
 pub mod people;

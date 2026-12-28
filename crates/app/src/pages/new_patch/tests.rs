@@ -93,17 +93,17 @@ async fn leaving_the_list_of_versions_changes_nothing(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-async fn the_work_goes_on_behind_another_tab(cx: &mut TestAppContext) {
+async fn the_work_goes_on_behind_another_page(cx: &mut TestAppContext) {
     let app = App::open(cx, 900.0).await;
     app.go(cx, both_versions(&app));
     app.press(cx, "enter");
     assert_eq!(patches(&app), 1);
     assert!(app.shows(cx, "Cancel this task"));
     // The button that had the focus is gone; the shortcuts still work.
-    app.press(cx, "ctrl-tab");
+    app.press(cx, "ctrl-w");
     assert_eq!(app.place(cx), Place::Home);
     app.advance(cx, 2.0);
-    app.press(cx, "ctrl-tab");
+    app.go(cx, both_versions(&app));
     assert!(app.shows(cx, "Cancel this task"));
     app.advance(cx, 10.0);
     assert!(app.shows(cx, "1.4 GB instead of 48 GB"));
@@ -222,7 +222,7 @@ async fn a_folder_with_a_problem_keeps_the_button_off(cx: &mut TestAppContext) {
     app.drop_on(cx, NEW, &["D:/Games/New folder"]);
     assert!(app.shows(cx, "New folder, There is nothing in it."));
     assert!(app.is_disabled(cx, "Create patch"));
-    app.press(cx, "ctrl-tab");
+    app.press(cx, "ctrl-w");
     assert_eq!(app.place(cx), Place::Home, "a button that is off does not swallow the keys");
 }
 

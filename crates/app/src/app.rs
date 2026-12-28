@@ -24,7 +24,7 @@ use crate::shell::{Ready, Shell, Start, StartupScreen};
 use crate::store::AppStore;
 use crate::system;
 
-const DEFAULT_SIZE: (f32, f32) = (1120.0, 760.0);
+const DEFAULT_SIZE: (f32, f32) = (1120.0, 740.0);
 const MINIMUM_SIZE: (f32, f32) = (760.0, 560.0);
 /// Requests of other starts that may wait; more are dropped.
 const WAITING_REQUESTS: usize = 8;
@@ -181,7 +181,7 @@ pub fn run(mut cli: Cli) {
     let open = opener(cli.clone(), claim, sender);
     let main = Main::default();
     let ended = main.clone();
-    gpui_kit::application().with_assets(gpui_kit::assets::AllAssets).run(move |cx| {
+    gpui_kit::application().with_assets(crate::ui::Assets).run(move |cx| {
         let closing = main.clone();
         cx.on_window_closed(move |cx, _| {
             if cx.windows().is_empty() {

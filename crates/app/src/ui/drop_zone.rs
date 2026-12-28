@@ -60,7 +60,7 @@ impl RenderOnce for DropZone {
             .border_1()
             .border_dashed()
             .border_color(t.border_strong)
-            .drag_over::<ExternalPaths>(move |style, _, _, _| style.border_color(t.accent).bg(t.accent_soft))
+            .drag_over::<ExternalPaths>(move |style, _, _, _| style.border_color(t.accent).bg(t.tile))
             .on_drop(move |paths: &ExternalPaths, window, cx| {
                 // Not also a drop on the window.
                 cx.stop_propagation();

@@ -125,7 +125,9 @@ impl PeoplePanel {
                     .accessibility_label(format!("Share my version: {}", folder.name))
                     .sized()
                     .off(empty, &t)
-                    .on_click(move |_, window, cx| nav::open_dialog(Dialog::Share { item: id }, window, cx)),
+                    .on_click(move |_, window, cx| {
+                        nav::open_dialog(Dialog::Share { item: id, with: Vec::new() }, window, cx)
+                    }),
             )
             .children((!folder.publishers.is_empty()).then(|| menus::follow_button(folder)));
         let head = div()
