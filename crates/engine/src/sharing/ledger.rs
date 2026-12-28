@@ -13,11 +13,6 @@ use super::wire::WireAnswer;
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub(super) struct Ledger {
-    /// Numbers the runs of the app, so that a message of an earlier one cannot
-    /// pass for a newer one.
-    pub epoch: u64,
-    /// The newest message taken from each device.
-    pub heard: BTreeMap<DeviceId, (u64, u64)>,
     /// Offers made from here, oldest first.
     pub sent: Vec<Sent>,
     /// Offers made to this device, oldest first.
@@ -29,6 +24,8 @@ pub(super) struct Ledger {
 impl Stored for Ledger {
     const MAGIC: [u8; 8] = *b"UDMOFFER";
     const WHAT: &'static str = "the records of offers";
+    // Offers are only notes about versions; sharing itself must go on without.
+    const DISPENSABLE: bool = true;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -37,39 +34,32 @@ pub(super) enum To {
     Group(GroupId),
 }
 
+impl To {
+    /// Who that is now: a friend who is not blocked, or the others in a group
+    /// this device belongs to.
+    pub(super) fn people(self, facts: &Facts) -> BTreeSet<DeviceId> {
+        let mut people: BTreeSet<DeviceId> = match self {
+            To::Friend(device) => facts.friends.contains_key(&device).then_some(device).into_iter().collect(),
+            To::Group(id) => facts.my_group(id).into_iter().flat_map(|group| group.members().keys().copied()).collect(),
+        };
+        people.retain(|device| *device != facts.me && !facts.blocked.contains(device));
+        people
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(super) struct Sent {
     pub id: OfferId,
     pub collection: CollectionId,
     pub build: BuildId,
-    pub audience: Vec<To>,
+    pub audience: BTreeSet<To>,
     pub text: String,
     pub made: i64,
-    /// Groups to whose history the item was added for this offer.
-    pub added: BTreeSet<GroupId>,
-    /// What each device said about it, and when.
+    /// What each device said about it, and when. How far a download has come is
+    /// not kept here: it changes all the time.
     pub answers: BTreeMap<DeviceId, (WireAnswer, i64)>,
     /// Since when everyone has answered.
     pub answered: Option<i64>,
-}
-
-impl Sent {
-    /// Who it is for now: friends who are not blocked, and the others in the
-    /// groups this device belongs to.
-    pub(super) fn people(&self, facts: &Facts) -> BTreeSet<DeviceId> {
-        let mut people = BTreeSet::new();
-        for to in &self.audience {
-            match to {
-                To::Friend(device) => people.extend(facts.friends.contains_key(device).then_some(*device)),
-                To::Group(id) => {
-                    let mine = facts.groups.iter().find(|group| group.id() == *id && group.role(facts.me).is_some());
-                    people.extend(mine.into_iter().flat_map(|group| group.members().keys().copied()));
-                }
-            }
-        }
-        people.retain(|device| *device != facts.me && !facts.blocked.contains(device));
-        people
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -83,10 +73,10 @@ pub(super) struct Received {
     pub build: BuildId,
     pub text: String,
     pub received: i64,
-    /// The version was installed already when the offer arrived.
-    pub had_before: bool,
-    /// The version has been installed since.
+    /// The version has been installed at some time since.
     pub had: bool,
+    /// The user had it fetched after the offer came.
+    pub fetched: bool,
     pub not_now: bool,
     /// The user has been told that it arrived.
     pub announced: bool,

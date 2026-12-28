@@ -196,7 +196,7 @@ it there without replacing anything.
 * Offers: `offers` makes, ends and shows them, `social` says and hears, `ledger`
   is what `offers.dat` holds. `facts.by_offer` is derived from the open offers,
   so whatever ends one calls `offers::retain` or `refresh`. What became of an
-  offer is read from the jobs and the folder (`social::observe`), never set by
+  offer is read from the jobs and the folder (`social::Here`), never set by
   the code that installs. After a change that others should hear of, call
   `social::changed`; the tick of the worker compares what each connected device
   would be told with what it was told.

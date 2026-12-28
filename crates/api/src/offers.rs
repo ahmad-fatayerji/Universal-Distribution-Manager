@@ -33,10 +33,15 @@ pub struct Offer {
     pub item: CollectionId,
     pub name: String,
     pub version: VersionLabel,
+    /// Others can get it from this PC now. Not so once the version was removed
+    /// to free up space, or when its folder is gone.
+    pub available: bool,
     pub audience: Vec<Audience>,
     pub text: Option<String>,
     pub made: UnixTime,
-    /// Everyone it is for: the friends, and whoever is in the groups now.
+    /// Everyone it is for: the friends, and whoever is in the groups now. Of
+    /// two offers of one folder only the newer counts for somebody whom both
+    /// are for, and lists them.
     pub people: Vec<OfferedTo>,
 }
 
@@ -95,7 +100,8 @@ pub struct IncomingOffer {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OfferedFolder {
-    /// The library has this folder. Get it with [`UpdateSource::Version`].
+    /// The library has this folder. Get the version with
+    /// [`UpdateSource::Version`].
     Here,
     /// A folder of the library looks like it. Only a suggestion for
     /// [`Backend::link_shared_item`].
@@ -103,17 +109,21 @@ pub enum OfferedFolder {
     NotHere,
 }
 
+/// Follows from what happens on this PC, and is not always what the sender is
+/// told: see [`Settings::tell_installed_version`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IncomingState {
     Open,
     Getting,
+    /// The version is installed, or was since the offer came.
     HasIt,
     NotNow,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OfferAnswer {
-    /// The sender learns this and nothing else: there is no reason to give.
+    /// The sender learns this and nothing else: there is no reason to give. It
+    /// ends by getting the version after all.
     NotNow,
 }
 
@@ -133,9 +143,9 @@ pub struct FriendVersion {
 /// lists without reading a file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PatchEstimate {
-    /// An estimate of the data written into the patch: the content of the new
-    /// version that the old one does not have, before compression. The patch
-    /// also holds the new file list.
+    /// About how large the patch will be: the content of the new version that
+    /// the old one does not have, and the new file list. Content that can be
+    /// compressed, or that differs only a little, makes it smaller.
     pub estimated_bytes: u64,
     pub changed_files: u64,
     pub added_files: u64,

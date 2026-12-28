@@ -8,7 +8,7 @@
 //!
 //! All locks here are leaves; none is held while a file or the store is read.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -47,31 +47,31 @@ pub(super) struct Offering {
     pub card: Option<Card>,
     /// Changes when anything a peer is told changes.
     digest: ContentHash,
-    /// Worked out for devices that may have only some of the versions.
-    some: Mutex<HashMap<Vec<BuildId>, Arc<HashSet<ContentHash>>>>,
+    /// The blocks of single versions, worked out for devices that may have only
+    /// one.
+    single: Mutex<HashMap<BuildId, Arc<HashSet<ContentHash>>>>,
 }
 
 impl Offering {
-    fn blocks_of(
-        &self,
-        engine: &Inner,
-        id: CollectionId,
-        builds: &BTreeSet<BuildId>,
-    ) -> Result<Arc<HashSet<ContentHash>>> {
-        let wanted: Vec<BuildId> = builds.iter().copied().collect();
-        if let Some(found) = self.some.lock().get(&wanted) {
+    /// Whether others can get this version from here.
+    pub(super) fn has(&self, build: BuildId) -> bool {
+        self.builds.iter().any(|offered| offered.build == build)
+    }
+
+    /// Empty if the version is not among those offered.
+    fn blocks_of(&self, engine: &Inner, id: CollectionId, build: BuildId) -> Result<Arc<HashSet<ContentHash>>> {
+        if !self.has(build) {
+            return Ok(Arc::default());
+        }
+        if let Some(found) = self.single.lock().get(&build) {
             return Ok(found.clone());
         }
-        let mut blocks = HashSet::new();
-        if let Some(item) = items::lookup(engine, id)? {
-            let offered = |build: &&BuildId| self.builds.iter().any(|offer| offer.build == **build);
-            for &build in wanted.iter().filter(offered) {
-                let Some(manifest) = items::manifest(engine, &item, build)? else { continue };
-                blocks.extend(manifest.files.iter().flat_map(|file| &file.chunks).map(|chunk| chunk.hash));
-            }
-        }
+        let Some(item) = items::lookup(engine, id)? else { return Ok(Arc::default()) };
+        let Some(manifest) = items::manifest(engine, &item, build)? else { return Ok(Arc::default()) };
+        let blocks: HashSet<ContentHash> =
+            manifest.files.iter().flat_map(|file| &file.chunks).map(|chunk| chunk.hash).collect();
         let blocks = Arc::new(blocks);
-        self.some.lock().insert(wanted, blocks.clone());
+        self.single.lock().insert(build, blocks.clone());
         Ok(blocks)
     }
 }
@@ -198,7 +198,7 @@ fn prepare(engine: &Arc<Inner>, id: CollectionId, last: Option<Arc<Offering>>) -
         folder: None,
         card: None,
         digest: ContentHash([0; 32]),
-        some: Mutex::default(),
+        single: Mutex::default(),
     };
     let mut offered = Vec::new();
     if let Some(item) = &item {
@@ -245,7 +245,7 @@ pub(super) fn offers(engine: &Arc<Inner>, device: DeviceId) -> Result<Vec<Collec
     for collection in current.shared_with(device) {
         let mut builds = offering(engine, collection)?.builds.clone();
         if let Some(only) = current.only(device, collection) {
-            builds.retain(|offered| only.contains(&offered.build));
+            builds.retain(|offered| offered.build == only);
         }
         if !builds.is_empty() {
             offers.push(CollectionOffer { collection, builds });
@@ -263,8 +263,8 @@ pub(super) fn manifest(
     id: CollectionId,
     build: BuildId,
 ) -> Result<Option<Vec<u8>>> {
-    let withheld = facts(engine)?.only(device, id).is_some_and(|only| !only.contains(&build));
-    if withheld || !offering(engine, id)?.builds.iter().any(|offered| offered.build == build) {
+    let withheld = facts(engine)?.only(device, id).is_some_and(|only| only != build);
+    if withheld || !offering(engine, id)?.has(build) {
         return Ok(None);
     }
     let Some(item) = items::lookup(engine, id)? else { return Ok(None) };
@@ -277,7 +277,7 @@ pub(super) fn blobs(engine: &Arc<Inner>, device: DeviceId, id: CollectionId) -> 
         return Ok(None);
     }
     let only = match facts(engine)?.only(device, id) {
-        Some(builds) => Some(offering.blocks_of(engine, id, builds)?),
+        Some(build) => Some((build, offering.blocks_of(engine, id, build)?)),
         None => None,
     };
     let gate = engine.sharing.serving.gate(id);
@@ -292,8 +292,8 @@ struct Served {
     id: CollectionId,
     device: DeviceId,
     offering: Arc<Offering>,
-    /// The blocks of the versions this device may have, where not all.
-    only: Option<Arc<HashSet<ContentHash>>>,
+    /// The one version this device may have and its blocks, where not all.
+    only: Option<(BuildId, Arc<HashSet<ContentHash>>)>,
     gate: Arc<Gate>,
     upload: Arc<Upload>,
     /// Looked up once a request needs it: finding it reads the settings.
@@ -315,14 +315,18 @@ impl Served {
 
 impl BlobSource for Served {
     fn contains(&self, blob: &BlobRef) -> bool {
-        self.only.as_deref().unwrap_or(&self.offering.blocks).contains(&blob.hash)
+        self.only.as_ref().map_or(&self.offering.blocks, |(_, blocks)| blocks).contains(&blob.hash)
     }
 
     fn read(&self, blob: &BlobRef) -> Result<Vec<u8>> {
         let absent = || Error::new(ErrorKind::MissingData, "this data is not offered");
         // Asked again for every block: what was taken back a moment ago is not
         // sent on, also where the request for it was let through before.
-        let still = facts(&self.engine).is_ok_and(|facts| facts.may_download(self.device, self.id));
+        let still = facts(&self.engine).is_ok_and(|facts| {
+            let only = facts.only(self.device, self.id);
+            facts.may_download(self.device, self.id)
+                && only.is_none_or(|now| self.only.as_ref().is_some_and(|(build, _)| *build == now))
+        });
         if !still || !self.contains(blob) {
             return Err(absent());
         }
@@ -502,11 +506,17 @@ impl Shown {
         job.set_cancellable(false);
         let upload = self.upload.clone();
         job.count_peers(Arc::new(move || u32::from(!upload.is_quiet())));
+        // Known where the device says so in answer to an offer. What it had when
+        // this began, as after a pause, was sent before.
+        let reported = || super::offers::reported(engine, self.id, self.device);
+        let before = reported()?;
         loop {
             job.ctx.check()?;
-            // Known where the device said so in answer to an offer.
-            let total_bytes = super::offers::wanted(engine, self.id, self.device)?;
             let sent = self.upload.bytes.load(Ordering::Relaxed);
+            let total_bytes = reported()?.map(|(total, _)| match before {
+                Some((same, done)) if same == total => total - done,
+                _ => total,
+            });
             let done_bytes = total_bytes.map_or(sent, |total| sent.min(total));
             job.ctx.report(Progress { done_bytes, total_bytes, ..Progress::new(Phase::Downloading) });
             if self.upload.is_quiet() {

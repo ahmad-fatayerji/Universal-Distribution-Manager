@@ -80,7 +80,7 @@ pub(super) fn answer(engine: &Arc<Inner>, device: DeviceId, request: &[u8]) -> R
         Request::Social(_) if engine.config.without_offers => {
             return Err(Error::malformed("a message from another device could not be read"));
         }
-        Request::Social(message) => social::answer(engine, device, message)?,
+        Request::Social(message) => social::answer(engine, device, message),
     };
     wire::encode(&reply)
 }
@@ -195,7 +195,9 @@ pub(super) fn refresh(engine: &Arc<Inner>, running: &Running, device: DeviceId) 
     };
     // Also after half a conversation: what was stored counts.
     intake.finish(engine)?;
-    social::announce_arrivals(engine)?;
+    if let Err(error) = social::announce_arrivals(engine) {
+        tracing::warn!(%error, "an offer that arrived could not be shown yet");
+    }
     result
 }
 

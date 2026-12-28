@@ -32,8 +32,8 @@ pub(super) const MAX_MEMBERS: usize = 256;
 pub(super) const MAX_RELEASES: usize = 64;
 /// Releases passed on about one item, of all publishers together.
 pub(super) const MAX_CARD_RELEASES: usize = 256;
-/// Offers between two devices that are told at once.
-pub(super) const MAX_OFFERS: usize = 64;
+/// Offers between two devices at once, each of another item.
+pub(super) const MAX_OFFERS: usize = 128;
 /// Installed versions told at once.
 pub(super) const MAX_VERSIONS: usize = 512;
 /// Room for what a message carries besides its framing.
@@ -58,8 +58,8 @@ pub(super) enum Request {
     Departed { group: GroupId, entries: Vec<SignedBytes> },
     /// "Something changed, ask again."
     News,
-    /// Offers, answers and installed versions. Added after the first release:
-    /// a device that does not know it answers that it could not.
+    /// Offers, answers and installed versions. A device whose app is from
+    /// before this says that it could not answer.
     Social(Social),
 }
 
@@ -78,9 +78,12 @@ pub(super) enum Reply {
 /// lost or repeated one does no harm.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub(super) struct Social {
-    /// Later than that of every message before it from the same device.
-    pub sequence: (u64, u64),
-    /// The offers that are open to the receiver.
+    /// Drawn anew each time the sender's app starts.
+    pub run: u64,
+    /// Counts the messages of a run. No clock is asked: it may be wrong.
+    pub number: u64,
+    /// The offers that are open to the receiver, the newest first, one for each
+    /// item.
     pub offers: Vec<WireOffer>,
     /// What the sender did with the receiver's offers.
     pub answers: Vec<(OfferId, WireAnswer)>,
@@ -315,6 +318,30 @@ mod tests {
         let ask = Ask { name: String::new(), hints: Vec::new(), groups: many, after: None };
         let bytes = encode(&Request::Exchange(ask)).unwrap();
         assert_eq!(request(&bytes).unwrap_err().kind(), ErrorKind::LimitExceeded);
+    }
+
+    /// The requests an app from before offers knows.
+    #[derive(Debug, Serialize, Deserialize)]
+    enum Former {
+        Exchange(Ask),
+        Departed { group: GroupId, entries: Vec<SignedBytes> },
+        News,
+    }
+
+    #[test]
+    fn an_app_from_before_offers_reads_everything_else() {
+        let news = encode(&Request::News).unwrap();
+        assert!(matches!(decode(&news), Ok(Former::News)));
+        let ask = Ask { name: "Sam".into(), hints: Vec::new(), groups: Vec::new(), after: None };
+        assert!(
+            matches!(decode(&encode(&Request::Exchange(ask)).unwrap()), Ok(Former::Exchange(ask)) if ask.name == "Sam")
+        );
+        let entries = Request::Departed { group: GroupId::new(), entries: Vec::new() };
+        assert!(matches!(decode(&encode(&entries).unwrap()), Ok(Former::Departed { .. })));
+
+        // It takes the new one for damaged and answers that it could not.
+        let social = encode(&Request::Social(Social::default())).unwrap();
+        assert_eq!(decode::<Former>(&social).unwrap_err().kind(), ErrorKind::Malformed);
     }
 
     #[test]

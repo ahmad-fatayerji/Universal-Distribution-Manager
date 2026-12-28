@@ -614,7 +614,7 @@ The source must remain consistent with the announced manifest. If Steam or anoth
 
 A person can offer one complete version of a folder to friends and groups, with a short note, after the same consent to uploads as for sharing. The offer gives access to that version and nothing more, is shown to the receivers when they can be reached, and stays until it is taken back, answered by everyone, or replaced by a newer offer of the same folder to the same people.
 
-- The sender sees per person: not reached yet, offered, getting it (with progress), has it, not now, or that their app is too old to answer.
+- The sender sees per person: not reached yet, offered, getting it (with progress), has it, not now, or that their app is too old to answer; and whether the version can still be had from this computer.
 - The receiver sees who offers what, whether the folder is here, the version and its claims, and what would be downloaded. Receiving it is the ordinary way of 10.3; declining is Not now.
 - Only the sender learns the answer and the progress, also in a group.
 - A device says which version it has installed only of folders the two share, only to those people, never while sharing is off, and not at all if the user turns this off.

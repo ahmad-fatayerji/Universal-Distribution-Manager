@@ -34,6 +34,9 @@ pub(super) trait Stored: Clone + Default + Serialize + DeserializeOwned {
     const MAGIC: [u8; 8];
     /// For messages about a damaged file.
     const WHAT: &'static str;
+    /// A file that cannot be read is put aside, and it goes on without what it
+    /// held. Otherwise it is left as it is and reported every time.
+    const DISPENSABLE: bool = false;
 }
 
 impl Stored for Records {
@@ -146,11 +149,19 @@ impl<T: Stored> Book<T> {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(T::default()),
             Err(error) => return Err(Error::io("could not open", &self.file)(error)),
         }
-        let damaged = |e: Error| Error::new(ErrorKind::Database, format!("{} are damaged: {e}", T::WHAT));
-        if bytes.len() as u64 > MAX_BYTES {
-            return Err(damaged(Error::malformed("they are too large")));
+        let records = match bytes.len() as u64 > MAX_BYTES {
+            true => Err(Error::malformed("they are too large")),
+            false => decode_framed(T::MAGIC, VERSION, &bytes, T::WHAT),
+        };
+        match records {
+            Err(error) if T::DISPENSABLE => {
+                let aside = self.file.with_extension("damaged");
+                tracing::warn!(%error, "{} could not be read and start anew", T::WHAT);
+                std::fs::rename(&self.file, &aside).map_err(Error::io("could not put aside", &self.file))?;
+                Ok(T::default())
+            }
+            records => records.map_err(|e| Error::new(ErrorKind::Database, format!("{} are damaged: {e}", T::WHAT))),
         }
-        decode_framed(T::MAGIC, VERSION, &bytes, T::WHAT).map_err(damaged)
     }
 
     fn save(&self, records: &T) -> Result<()> {
@@ -162,7 +173,6 @@ impl<T: Stored> Book<T> {
         files::replace(&self.file, &bytes)
     }
 
-    /// A damaged file is left as it is and reported every time.
     pub(super) fn read<R>(&self, work: impl FnOnce(&T) -> R) -> Result<R> {
         let mut records = self.records.lock();
         if records.is_none() {
@@ -222,6 +232,20 @@ mod tests {
         let book = Book::<Records>::new(file.clone());
         assert_eq!(book.change(|_| ()).unwrap_err().kind(), ErrorKind::Database);
         assert_eq!(fs::read(&file).unwrap(), b"damaged");
+    }
+
+    #[test]
+    fn what_can_be_done_without_starts_anew_beside_the_damaged_file() {
+        use super::super::ledger::Ledger;
+
+        let temp = tempfile::tempdir().unwrap();
+        let file = temp.path().join("offers.dat");
+        fs::write(&file, b"damaged").unwrap();
+        let book = Book::<Ledger>::new(file.clone());
+        assert!(book.read(|ledger| *ledger == Ledger::default()).unwrap());
+        book.change(|_| ()).unwrap();
+        assert!(Book::<Ledger>::new(file).read(|_| ()).is_ok());
+        assert_eq!(fs::read(temp.path().join("offers.damaged")).unwrap(), b"damaged");
     }
 
     #[test]

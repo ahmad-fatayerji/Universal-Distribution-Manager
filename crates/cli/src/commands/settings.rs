@@ -267,7 +267,8 @@ pub fn share_status(session: &Session) -> Result<Report, Failed> {
         .collect();
     let (sent, received) = (backend.offers()?, backend.incoming_offers()?);
     for offer in &sent {
-        text += &format!("You offered: {}, {}\n", offer.name, label_text(&offer.version));
+        let gone = if offer.available { "" } else { " (not on this computer any more)" };
+        text += &format!("You offered: {}, {}{gone}\n", offer.name, label_text(&offer.version));
         for person in &offer.people {
             text += &format!("  {}: {}\n", person.who.name, offer_state(person.state).1);
         }
@@ -289,6 +290,7 @@ pub fn share_status(session: &Session) -> Result<Report, Failed> {
                 "item": offer.item.to_string(),
                 "name": offer.name,
                 "version": label_json(&offer.version),
+                "available": offer.available,
                 "people": people,
             })
         })

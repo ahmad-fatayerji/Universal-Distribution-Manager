@@ -51,7 +51,7 @@ mod tests;
 mod wire;
 mod worker;
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, OnceLock, Weak};
 
@@ -70,7 +70,7 @@ use udm_sharing::{Evidence, Identity, VerifiedRelease};
 use udm_storage::{Device, SharedWith};
 
 use book::Book;
-use facts::{Facts, NOBODY};
+use facts::{Facts, NOBODY, Offered};
 use ledger::{Ledger, To};
 pub(crate) use serve::ServingPaused;
 
@@ -95,6 +95,7 @@ pub(crate) struct State {
     releases: releases::Cache,
     /// How alike two versions are, for suggestions.
     alike: link::Alike,
+    sizes: offers::Sizes,
     online: node::Online,
     serving: serve::Serving,
     queue: worker::Queue,
@@ -189,13 +190,25 @@ fn build_facts(engine: &Inner) -> Result<Facts> {
         facts.uploads.extend(shared.into_iter().map(|collection| (group.id(), collection)));
     }
     facts.trusted = facts.uploads.union(&trusted_groups).copied().collect();
-    let sent = ledger(engine).read(|ledger| ledger.sent.clone())?;
-    for offer in &sent {
-        for device in offer.people(&facts) {
-            facts.by_offer.entry((device, offer.collection)).or_default().insert(offer.build);
+    facts.by_offer = ledger(engine).read(|ledger| {
+        let mut by_offer = BTreeMap::new();
+        // The newest first: it is what counts for somebody whom two are for.
+        for sent in ledger.sent.iter().rev() {
+            // An admin who takes the item out of a group ends it there.
+            let open = |to: &&To| !matches!(to, To::Group(id) if !is_listed(&facts, *id, sent.collection));
+            for device in sent.audience.iter().filter(open).flat_map(|to| to.people(&facts)) {
+                let offered = Offered { id: sent.id, build: sent.build };
+                by_offer.entry((device, sent.collection)).or_insert(offered);
+            }
         }
-    }
+        by_offer
+    })?;
     Ok(facts)
+}
+
+/// Whether an item is in the list of a group this device belongs to.
+fn is_listed(facts: &Facts, group: GroupId, collection: CollectionId) -> bool {
+    facts.my_group(group).is_some_and(|group| group.shares(collection))
 }
 
 /// Who may do what, as of the last change.
@@ -222,7 +235,7 @@ fn refresh(engine: &Inner) -> Result<()> {
     }
     engine.sharing.serving.all_outdated();
     engine.sharing.social.outdated();
-    offers::forget_strangers(engine, &*facts(engine)?)?;
+    social::forget_strangers(engine)?;
     offered::forget_strangers(engine)
 }
 
@@ -239,15 +252,15 @@ fn leave_behind(engine: &Inner, current: &Facts) -> Result<bool> {
         state.is_some_and(|state| state.role(current.me).is_none())
     };
     let stale: Vec<_> = current.trusted.iter().filter(|(group, _)| left(group)).collect();
-    let offered_to_left = ledger(engine).read(|ledger| {
-        let audiences = ledger.sent.iter().flat_map(|sent| &sent.audience);
-        audiences.into_iter().any(|to| matches!(to, To::Group(group) if left(group)))
-    })?;
-    if offered_to_left {
-        offers::retain(engine, |_, to| !matches!(to, To::Group(group) if left(&group)))?;
-    }
+    // The same goes for an offer of something that is not in the group's list
+    // any more.
+    let over = |collection: CollectionId, to: To| match to {
+        To::Group(group) => left(&group) || current.my_group(group).is_some_and(|group| !group.shares(collection)),
+        To::Friend(_) => false,
+    };
+    let offers_ended = offers::retain(engine, |collection, to| !over(collection, to))?;
     if stale.is_empty() {
-        return Ok(offered_to_left);
+        return Ok(offers_ended);
     }
     engine.db.batch(|| {
         for (group, collection) in &stale {
@@ -566,7 +579,7 @@ pub(crate) fn withdraw_offer(engine: &Inner, id: OfferId) -> Result<()> {
     offers::withdraw(engine, id)
 }
 
-pub(crate) fn offers(engine: &Inner) -> Result<Vec<Offer>> {
+pub(crate) fn offers(engine: &Arc<Inner>) -> Result<Vec<Offer>> {
     offers::offers(engine)
 }
 

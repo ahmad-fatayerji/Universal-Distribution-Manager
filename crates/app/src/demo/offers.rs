@@ -35,6 +35,7 @@ impl State {
                 item,
                 name: "Project Meridian".into(),
                 version,
+                available: true,
                 audience: vec![crew],
                 text: Some("This is the build we play on Friday.".into()),
                 made: NOW - 3 * 3_600,
@@ -52,6 +53,7 @@ impl State {
                 item,
                 name: "Nebula Cinematic Asset Library".into(),
                 version,
+                available: true,
                 audience: vec![Audience::Friend { id: seed::device(2), name: "Alex".into() }],
                 text: None,
                 made: NOW - seed::DAY,
@@ -199,7 +201,11 @@ impl State {
         people.dedup_by_key(|person| person.id);
         self.set_sharing(true);
         for offer in self.sent.iter_mut().filter(|offer| offer.item == request.item) {
-            offer.audience.retain(|audience| !request.audience.contains(audience));
+            let covered = |id: DeviceId| people.iter().any(|person| person.id == id);
+            offer.audience.retain(|audience| {
+                !request.audience.contains(audience) && !matches!(audience, Audience::Friend { id, .. } if covered(*id))
+            });
+            offer.people.retain(|person| !covered(person.who.id));
         }
         self.sent.retain(|offer| !offer.audience.is_empty());
         self.clock += 1;
@@ -218,6 +224,7 @@ impl State {
             item: request.item,
             name,
             version,
+            available: true,
             audience: request.audience,
             text: Some(text).filter(|text| !text.is_empty()),
             made,

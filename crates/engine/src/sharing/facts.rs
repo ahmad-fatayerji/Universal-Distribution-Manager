@@ -5,7 +5,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use udm_core::{BuildId, CollectionId, DeviceId, GroupId};
+use udm_core::{BuildId, CollectionId, DeviceId, GroupId, OfferId};
 use udm_sharing::{Access, Evidence, Friend, GroupState, VerifiedRelease};
 
 pub(super) struct Facts {
@@ -22,10 +22,18 @@ pub(super) struct Facts {
     /// their releases count for.
     pub friends: BTreeMap<DeviceId, Friend>,
     pub blocked: BTreeSet<DeviceId>,
-    /// The versions that open offers give each device.
-    pub by_offer: BTreeMap<(DeviceId, CollectionId), BTreeSet<BuildId>>,
+    /// The open offer of an item that counts for each device: of several the
+    /// newest.
+    pub by_offer: BTreeMap<(DeviceId, CollectionId), Offered>,
     /// Sharing is switched on. Without it nothing is served.
     pub enabled: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Offered {
+    pub id: OfferId,
+    /// The one version it gives.
+    pub build: BuildId,
 }
 
 /// The device id of a device that has no identity yet.
@@ -71,10 +79,32 @@ impl Facts {
         self.decide(&self.uploads, |access| access.may_download(device, collection))
     }
 
-    /// The only versions `device` may have of an item that is not shared with it
+    /// The only version `device` may have of an item that is not shared with it
     /// but offered. `None` where everything may be had that sharing gives.
-    pub(super) fn only(&self, device: DeviceId, collection: CollectionId) -> Option<&BTreeSet<BuildId>> {
-        self.by_offer.get(&(device, collection)).filter(|_| !self.is_shared(device, collection))
+    pub(super) fn only(&self, device: DeviceId, collection: CollectionId) -> Option<BuildId> {
+        let offered = self.by_offer.get(&(device, collection))?;
+        (!self.is_shared(device, collection)).then_some(offered.build)
+    }
+
+    /// Whether the two share an item, so that each may know which version the
+    /// other has: this device gives it to `device`, or the user took it from
+    /// there and `gives`, which only `device` itself says, is still true.
+    pub(super) fn in_common(&self, device: DeviceId, collection: CollectionId, gives: bool) -> bool {
+        let taken = || {
+            self.friends.get(&device).is_some_and(|friend| friend.may_publish.contains(&collection))
+                || self.groups.iter().any(|group| {
+                    self.trusted.contains(&(group.id(), collection))
+                        && group.shares(collection)
+                        && group.role(device).is_some()
+                        && group.role(self.me).is_some()
+                })
+        };
+        self.is_known(device) && (self.is_shared(device, collection) || gives && taken())
+    }
+
+    /// A group this device belongs to.
+    pub(super) fn my_group(&self, id: GroupId) -> Option<&GroupState> {
+        self.groups.iter().find(|group| group.id() == id && group.role(self.me).is_some())
     }
 
     /// Are releases signed by `device` authoritative for `collection`?

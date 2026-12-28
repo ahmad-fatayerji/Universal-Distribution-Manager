@@ -163,18 +163,20 @@ pub trait Backend: Send + Sync + 'static {
     /// Offers one version to friends and groups. Whoever it is for may download
     /// that version and is told when reachable. It replaces an earlier offer of
     /// the same folder to the same people and stays until it is taken back or
-    /// everyone has answered.
+    /// everyone has answered. A folder offered to a group is added to what the
+    /// group shares.
     fn offer(&self, request: OfferRequest) -> Result<OfferId>;
-    /// Takes an offer back, and with it the access that only it gave. Also
-    /// removes an answered one from the list.
+    /// Takes an offer back, and with it the access that only it gave, also in
+    /// the middle of a download. Also removes an answered one from the list.
     fn withdraw_offer(&self, id: OfferId) -> Result<()>;
     /// What was offered from here, newest first.
     fn offers(&self) -> Result<Vec<Offer>>;
     /// What others offer to this PC, newest first.
     fn incoming_offers(&self) -> Result<Vec<IncomingOffer>>;
     fn answer_offer(&self, id: OfferId, answer: OfferAnswer) -> Result<()>;
-    /// What friends and group members have installed of a folder shared with
-    /// them, as far as their devices said.
+    /// What friends and group members have installed of a folder that this PC
+    /// and theirs share, as far as their devices said. Somebody who was only
+    /// offered a version appears after getting it.
     fn friend_versions(&self, id: CollectionId) -> Result<Vec<FriendVersion>>;
     /// The size of a patch before it is made. `None` if a file list is not at
     /// hand, as for a folder that was never scanned. Quick enough to follow a

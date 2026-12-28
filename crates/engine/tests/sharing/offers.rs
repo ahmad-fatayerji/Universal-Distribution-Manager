@@ -387,6 +387,150 @@ fn friends_say_which_version_of_a_shared_folder_they_have_unless_told_not_to() {
 }
 
 #[test]
+fn what_was_said_survives_switching_sharing_off_and_on() {
+    let (alex, sam, item) = two(520);
+    let id = offer(&alex, item, vec![friend(&sam)]);
+    let got = incoming(&sam);
+    sam.engine.answer_offer(got.id, OfferAnswer::NotNow).unwrap();
+    wait_state(&alex, id, &sam, OfferState::NotNow);
+
+    let mut events = sam.engine.subscribe();
+    let switch = |test: &TestEngine, on: bool| {
+        let settings = test.engine.settings().unwrap();
+        test.engine.save_settings(Settings { sharing_enabled: on, ..settings }).unwrap();
+    };
+    switch(&alex, false);
+    std::thread::sleep(Duration::from_millis(700));
+    assert_eq!(incoming(&sam).id, got.id, "silence takes nothing back");
+    switch(&alex, true);
+    switch(&sam, false);
+    switch(&sam, true);
+    let text = "for you";
+    let build = current(&alex, item).build;
+    let mut again = request(item, build, vec![friend(&sam)]);
+    again.text = Some(text.into());
+    let id = alex.engine.offer(again).unwrap();
+    wait_for("the other words", || (incoming(&sam).text.as_deref() == Some(text)).then_some(()));
+    assert_eq!((incoming(&sam).id, incoming(&sam).state), (got.id, IncomingState::NotNow));
+    wait_state(&alex, id, &sam, OfferState::NotNow);
+    while let Ok(event) = events.try_recv() {
+        assert!(!matches!(event, Event::OfferReceived { .. }), "it is no second offer");
+    }
+}
+
+#[test]
+fn a_version_got_while_the_sender_is_away_is_told_later_also_when_it_was_replaced() {
+    let (mut alex, sam, item) = two(530);
+    let eve = person("Eve");
+    befriend(&alex, &eve);
+    befriend(&eve, &sam);
+    share(&alex, item, vec![friend(&eve)], "1", &[]);
+    receive(&eve, "Game", &eve.path("Game"));
+    share(&eve, item, vec![friend(&sam)], "1", &[]);
+
+    let id = offer(&alex, item, vec![friend(&sam)]);
+    let got = incoming(&sam);
+    wait_state(&alex, id, &sam, OfferState::Offered);
+    link(&sam, &got, &sam.path("Game"));
+    wait_for("Eve to have it, too", || (incoming(&sam).version.peers.len() == 2).then_some(()));
+    alex.engine.close();
+    install(&sam, item, got.version.build);
+    record_change(&sam, item, "Game", &patched(&game(530), 531));
+    assert_eq!(incoming(&sam).state, IncomingState::HasIt);
+    alex.reopen();
+    wait_state(&alex, id, &sam, OfferState::HasIt);
+}
+
+#[test]
+fn a_version_that_was_cleared_away_is_said_to_be_gone() {
+    let (alex, sam, item) = two(540);
+    alex.engine.set_retention(item, RetentionPolicy::KeepAll).unwrap();
+    let first = current(&alex, item).build;
+    update_by_patch(&alex, item, "Game", &patched(&game(540), 541));
+    let id = alex.engine.offer(request(item, first, vec![friend(&sam)])).unwrap();
+    let available = || alex.engine.offers().unwrap().iter().find(|offer| offer.id == id).unwrap().available;
+    assert!(available());
+    incoming(&sam);
+    wait_for("somebody who has it", || (!incoming(&sam).version.peers.is_empty()).then_some(()));
+
+    alex.engine.remove_kept_version(item, first).unwrap();
+    wait_for("it to be gone", || (!available()).then_some(()));
+    wait_for("nobody to have it", || (on_offer(&sam).is_empty()).then_some(()));
+    assert_eq!(state_of(&alex, id, &sam), Some(OfferState::Offered));
+}
+
+/// Makes the patch between two versions of an item and compares its size with
+/// the estimate.
+#[track_caller]
+fn estimated_and_made(alex: &TestEngine, item: CollectionId, old: BuildId, new: BuildId) -> (u64, u64) {
+    let (base, target) = (PatchBase::KnownVersion { item, build: old }, PatchTarget::KnownVersion { item, build: new });
+    let estimate = alex.engine.estimate_patch(base.clone(), target.clone()).unwrap().expect("both lists are here");
+    let output = alex.path(&format!("{old}-{new}.udmpatch"));
+    let request = udm_api::CreatePatch {
+        base,
+        new: target,
+        output: output.clone(),
+        preset: udm_api::Preset::Balanced,
+        label: None,
+        notes: String::new(),
+    };
+    alex.done(alex.engine.create_patch(request).unwrap());
+    (estimate.estimated_bytes, fs::metadata(&output).unwrap().len())
+}
+
+/// An item that keeps all versions, with the one that holds `tree`.
+fn kept(alex: &TestEngine, name: &str, tree: &Tree) -> (CollectionId, BuildId) {
+    let item = alex.add(&alex.folder(name, tree));
+    alex.engine.set_retention(item, RetentionPolicy::KeepAll).unwrap();
+    (item, current(alex, item).build)
+}
+
+#[test]
+fn estimates_are_right_for_patches_of_every_kind() {
+    let alex = person("Alex");
+    let close = |name: &str, (estimated, made): (u64, u64), slack: u64| {
+        println!("{name}: estimated {estimated}, made {made}");
+        assert!(estimated.abs_diff(made) <= slack, "{name}: estimated {estimated}, made {made}");
+    };
+
+    // Content inserted near the start of a large file.
+    let long = random_bytes(600, 1_500_000);
+    let (item, old) = kept(&alex, "Inserted", &Tree::new().file("big.pak", long.clone()));
+    let inserted = [&long[..10_000], &random_bytes(601, 5_000), &long[10_000..]].concat();
+    let new = record_change(&alex, item, "Inserted", &Tree::new().file("big.pak", inserted));
+    let (estimated, made) = estimated_and_made(&alex, item, old, new);
+    println!("inserted: estimated {estimated}, made {made}");
+    assert!(made <= estimated + 2_000 && estimated < 400_000, "at most the blocks around it: {estimated}, {made}");
+
+    // A file that only moved, and one that is there twice.
+    let content = random_bytes(610, 300_000);
+    let (item, old) = kept(&alex, "Moved", &Tree::new().file("a/old.pak", content.clone()).file("b.txt", "b"));
+    fs::remove_file(alex.path("Moved").join("a/old.pak")).unwrap();
+    let twice = Tree::new().file("c/new.pak", content.clone()).file("c/copy.pak", content);
+    let new = record_change(&alex, item, "Moved", &twice);
+    close("moved", estimated_and_made(&alex, item, old, new), 3_000);
+    let sides = (PatchBase::KnownVersion { item, build: old }, PatchTarget::KnownVersion { item, build: new });
+    let estimate = alex.engine.estimate_patch(sides.0, sides.1).unwrap().unwrap();
+    assert_eq!((estimate.added_files, estimate.changed_files, estimate.removed_files), (2, 0, 1));
+
+    // A small change among many files: most of the patch is the list.
+    let many = |seed: u64| {
+        (0..1_500u64).fold(Tree::new(), |tree, n| tree.file(&format!("data/{n:04}.bin"), random_bytes(seed + n, 100)))
+    };
+    let (item, old) = kept(&alex, "Many", &many(10_000));
+    let new = record_change(&alex, item, "Many", &Tree::new().file("data/0007.bin", random_bytes(9, 100)));
+    close("many files", estimated_and_made(&alex, item, old, new), 40_000);
+
+    // Text is compressed, so this one is smaller than estimated, never larger.
+    let text = |line: &str| line.repeat(20_000).into_bytes();
+    let (item, old) = kept(&alex, "Text", &Tree::new().file("one.txt", text("one line\n")));
+    let new = record_change(&alex, item, "Text", &Tree::new().file("two.txt", text("another line\n")));
+    let (estimated, made) = estimated_and_made(&alex, item, old, new);
+    println!("text: estimated {estimated}, made {made}");
+    assert!(made < estimated, "{estimated}, {made}");
+}
+
+#[test]
 fn an_estimate_is_close_to_the_patch_that_is_then_made() {
     let alex = person("Alex");
     let base = game(500);
@@ -405,7 +549,8 @@ fn an_estimate_is_close_to_the_patch_that_is_then_made() {
     let target = |build| PatchTarget::KnownVersion { item, build };
     let estimate = alex.engine.estimate_patch(side(old), target(new)).unwrap().expect("both lists are here");
     assert_eq!((estimate.added_files, estimate.changed_files, estimate.removed_files), (1, 1, 1));
-    assert_eq!((estimate.estimated_bytes, estimate.full_size), (260_000, 380_000));
+    assert_eq!(estimate.full_size, 380_000);
+    assert!((260_000..264_000).contains(&estimate.estimated_bytes), "{}", estimate.estimated_bytes);
 
     let output = alex.path("made.udmpatch");
     let job = alex

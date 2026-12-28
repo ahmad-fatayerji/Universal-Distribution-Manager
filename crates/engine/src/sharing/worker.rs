@@ -13,7 +13,7 @@ use udm_api::Event;
 use udm_core::{CollectionId, DeviceId, Error, Result};
 
 use super::node::{self, Running};
-use super::{book, exchange, facts, friends, partings, releases, serve, social};
+use super::{book, exchange, facts, friends, offers, partings, releases, serve, social};
 use crate::{Inner, items, now_unix};
 
 const WORKERS: usize = 8;
@@ -332,6 +332,7 @@ fn announce(engine: &Arc<Inner>, changed: &BTreeSet<CollectionId>) -> Result<()>
 
 /// Makes up for whatever an earlier run did not get to.
 fn settle(engine: &Arc<Inner>) -> Result<()> {
+    offers::sweep(engine)?;
     for collection in items::collections(engine)? {
         if releases::settle(engine, collection.id)? {
             items::description_changed(engine, collection.id);
@@ -343,7 +344,10 @@ fn settle(engine: &Arc<Inner>) -> Result<()> {
 /// Tries those who are away or could not be talked to, ever less often.
 fn contact(engine: &Inner, running: &Running) -> Result<()> {
     running.watch_reach(engine);
-    social::tick(engine, running)?;
+    if let Err(error) = social::tick(engine, running) {
+        // Offers are not needed for keeping in contact.
+        tracing::warn!(%error, "others could not be told about offers");
+    }
     let queue = &engine.sharing.queue;
     let mut wanted = facts(engine)?.contacts();
     wanted.extend(partings::waiting(engine)?);
