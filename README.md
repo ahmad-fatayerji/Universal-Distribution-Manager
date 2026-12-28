@@ -48,7 +48,7 @@ udm-x.y.z-setup.exe /S                                     # install or update, 
 | 4 | The setup file is damaged. |
 | 5 | The folder cannot take UDM, or holds no installation to remove. |
 
-A silent uninstall continues from a copy of the program in the temporary folder, so its exit code only says that it began. `Start-Process -Wait` shows the code of a silent setup.
+A silent uninstall continues from a copy of the program in the temporary folder, so its exit code only says that it began. The programs have no console, so to see the code of a silent setup, wait for it: `(Start-Process udm-x.y.z-setup.exe /S -Wait -PassThru).ExitCode`.
 
 A build with the feature `test-places` installs into the folder named by `UDM_SETUP_PLACES` and never into this computer's places; release builds do not have it.
 

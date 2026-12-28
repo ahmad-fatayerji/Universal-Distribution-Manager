@@ -27,7 +27,7 @@ impl Stage {
             crate::theme::set_system(System { reduce_motion: true, ..System::default() }, cx);
             crate::theme::apply(&Default::default(), None, cx);
             gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
-                cx.new(|cx| Setup::new(start, window, cx))
+                cx.new(|cx| Setup::new(start, Default::default(), window, cx))
             })
         });
         let (window, setup) = opened.await.expect("a test window opens");

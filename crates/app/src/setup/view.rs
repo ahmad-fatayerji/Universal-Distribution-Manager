@@ -10,6 +10,7 @@ use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use semver::Version;
+use udm_api::Settings;
 use udm_core::{CancelToken, Error, ErrorKind, OpContext, Phase, Progress, Result};
 use udm_setup::package::Package;
 use udm_setup::{Choices, Found, Places, State};
@@ -30,8 +31,16 @@ const SWEEP: Duration = Duration::from_millis(1200);
 const HOLD: Duration = Duration::from_millis(350);
 /// How often it is looked whether UDM has been closed.
 const LOOK_AGAIN: Duration = Duration::from_millis(400);
+/// About the length of the seam on screen, in pixels.
+const SEAM: f32 = 200.0;
 /// Where the thread stands while setup waits.
 const WAITING: f32 = 0.32;
+
+/// Whether the thread of finished work has reached the end of the seam. It
+/// does not move for less than half a pixel, so it may stop just short of it.
+fn arrived(finished: bool, thread: f32) -> bool {
+    finished && thread >= 0.995
+}
 
 /// What the window was started for.
 pub struct Start {
@@ -135,7 +144,7 @@ fn drive(folder: &Path) -> String {
 }
 
 impl Setup {
-    pub fn new(start: Start, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(start: Start, settings: Settings, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let Start { places, what, version } = start;
         let uninstaller = matches!(what, What::Uninstall(_));
         let mut failure = None;
@@ -176,8 +185,8 @@ impl Setup {
         let this = cx.weak_entity();
         window
             .on_window_should_close(cx, move |_, cx| this.update(cx, |setup, cx| setup.may_close(cx)).unwrap_or(true));
-        cx.observe_window_appearance(window, |_, window, cx| {
-            crate::theme::apply(&Default::default(), Some(window), cx);
+        cx.observe_window_appearance(window, move |_, window, cx| {
+            crate::theme::apply(&settings, Some(window), cx);
         })
         .detach();
         let mut setup = Self {
@@ -419,8 +428,8 @@ impl Setup {
             let swept = now.saturating_duration_since(self.started).saturating_sub(LEAD);
             shown = shown.min(swept.as_secs_f32() / SWEEP.as_secs_f32());
         }
-        let drawn = self.seam.draw(SeamState::Sewing(shown), 200.0, reduced, now);
-        let arrived = self.finished && drawn.thread >= 1.0;
+        let drawn = self.seam.draw(SeamState::Sewing(shown), SEAM, reduced, now);
+        let arrived = arrived(self.finished, drawn.thread);
         if arrived && self.holding.is_none() {
             let next = if self.job == Job::Uninstall { View::Gone } else { View::Done };
             let hold = if reduced { Duration::ZERO } else { HOLD };
@@ -429,7 +438,8 @@ impl Setup {
                 let _ = setup.update_in(cx, |setup, window, cx| setup.show(next, window, cx));
             }));
         }
-        let thread = if self.job == Job::Uninstall { 1.0 - drawn.thread } else { drawn.thread };
+        let thread = if arrived { 1.0 } else { drawn.thread };
+        let thread = if self.job == Job::Uninstall { 1.0 - thread } else { thread };
         (thread, shown, !arrived)
     }
 
@@ -851,5 +861,27 @@ impl Render for Setup {
                     .child(middle)
                     .child(foot),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    // Not `super::*`: GPUI's `test` macro would shadow Rust's.
+    use std::time::{Duration, Instant};
+
+    use super::{SEAM, arrived};
+    use crate::ui::seam::{SeamMotion, SeamState};
+
+    #[test]
+    fn a_last_step_too_small_to_see_still_ends_the_work() {
+        let start = Instant::now();
+        let mut seam = SeamMotion::new(start);
+        let mut thread = 0.0;
+        for (at, shown) in [0.5, 0.999, 1.0, 1.0].into_iter().enumerate() {
+            let now = start + Duration::from_secs(at as u64);
+            thread = seam.draw(SeamState::Sewing(shown), SEAM, false, now).thread;
+        }
+        assert!(arrived(true, thread), "{thread}");
+        assert!(!arrived(false, 1.0) && !arrived(true, 0.9));
     }
 }
