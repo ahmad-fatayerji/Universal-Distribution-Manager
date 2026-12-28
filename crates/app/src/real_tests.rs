@@ -302,7 +302,11 @@ async fn an_add_on_is_made_from_changes_switched_on_and_off_again(cx: &mut TestA
     app.click(cx, "Apply changes…");
     wait_for_button(&app, cx, "Apply");
     app.click(cx, "Apply");
-    wait(&app, cx, "the original files", |_, _| Tree::read_from(&folder).0 == v1().0);
+    // Not looked at before both switches are over: files move until then.
+    wait(&app, cx, "the second switch", |app, _| {
+        let jobs = app.backend.jobs().expect("jobs");
+        jobs.iter().filter(|job| job.kind == JobKind::SwitchProfile && !job.state.is_active()).count() == 2
+    });
     assert_folder(&folder, &v1());
 }
 
