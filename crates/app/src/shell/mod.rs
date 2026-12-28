@@ -12,7 +12,7 @@ mod startup;
 mod tests;
 mod title_bar;
 mod tray;
-mod window_controls;
+pub mod window_controls;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

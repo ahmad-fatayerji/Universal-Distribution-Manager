@@ -25,6 +25,19 @@ pub fn window_controls(window: &Window, cx: &App) -> Div {
         .child(button(Glyph::Close, cx))
 }
 
+/// For a window of one size: no maximize. `closable` is false while closing
+/// would leave something half done.
+pub fn minimize_and_close(closable: bool, cx: &App) -> Div {
+    let buttons = div().flex().flex_none().h_full().child(button(Glyph::Minimize, cx));
+    if closable {
+        return buttons.child(button(Glyph::Close, cx));
+    }
+    let ink = tokens(cx).fg_faint;
+    buttons.child(
+        div().w(px(46.)).h_full().flex().items_center().justify_center().text_color(ink).child(strokes(Glyph::Close)),
+    )
+}
+
 fn button(glyph: Glyph, cx: &App) -> impl IntoElement {
     let t = tokens(cx);
     let (name, area) = match glyph {

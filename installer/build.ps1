@@ -1,13 +1,16 @@
 <#
 .SYNOPSIS
-Builds the release files: portable zip, update bundle, setup program (when NSIS
-is installed) and checksums.
+Builds the release files: portable zip, update bundle, setup program and
+checksums. The setup program is udm.exe with the other programs packed behind it,
+made by udm-setup-pack; nothing else needs to be installed.
 
 .PARAMETER BinDir
-Package executables that are already built there instead of building.
+Package executables that are already built there, with udm-setup-pack.exe and
+udm-release-sign.exe, instead of building.
 
-.PARAMETER RequireSetup
-Fail instead of warn when the setup program cannot be built.
+.PARAMETER ForTests
+Accept programs that are not for release: a build for tests installs only into
+the folder named by UDM_SETUP_PLACES.
 
 .NOTES
 Set UDM_RELEASE_PUBLIC_KEY before building, or the built app cannot update itself.
@@ -16,7 +19,7 @@ Set UDM_RELEASE_PUBLIC_KEY before building, or the built app cannot update itsel
 param(
     [string]$BinDir,
     [string]$OutDir = (Join-Path $PSScriptRoot 'out'),
-    [switch]$RequireSetup
+    [switch]$ForTests
 )
 
 $ErrorActionPreference = 'Stop'
@@ -37,11 +40,19 @@ if (-not $BinDir) {
     if (-not $env:UDM_RELEASE_PUBLIC_KEY) {
         Write-Warning 'UDM_RELEASE_PUBLIC_KEY is not set: this build will not update itself.'
     }
+    # The C runtime goes into the programs: a new Windows does not have it, and
+    # there is no other installer any more that could bring it.
+    $flags = $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS
+    $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS = "$flags -C target-feature=+crt-static".Trim()
     Push-Location $root
     try {
-        Invoke-Checked cargo @('build', '--release', '--locked', '-p', 'udm-app', '-p', 'udm-cli', '-p', 'udm-updater')
+        $packages = 'udm-app', 'udm-cli', 'udm-updater', 'udm-setup'
+        Invoke-Checked cargo (@('build', '--release', '--locked') + ($packages | ForEach-Object { '-p', $_ }))
     }
-    finally { Pop-Location }
+    finally {
+        Pop-Location
+        $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS = $flags
+    }
     $target = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $root 'target' }
     $BinDir = Join-Path $target 'release'
 }
@@ -53,6 +64,10 @@ if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
 New-Item -ItemType Directory $stage | Out-Null
 foreach ($name in 'udm.exe', 'udm-cli.exe', 'udm-updater.exe') {
     Copy-Item (Join-Path $BinDir $name) $stage
+    if ($ForTests) { continue }
+    $text = [Text.Encoding]::GetEncoding(28591).GetString([IO.File]::ReadAllBytes((Join-Path $stage $name)))
+    if ($text.Contains('UDM_SETUP_PLACES')) { throw "$name is a build for tests" }
+    if ($text -match 'VCRUNTIME\d+\.dll') { throw "$name needs the Visual C++ runtime, which not every Windows has" }
 }
 
 $prefix = Join-Path $OutDir "udm-$version"
@@ -66,23 +81,9 @@ foreach ($file in $zip, $bundle, $setup) {
 Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $zip -CompressionLevel Optimal
 Invoke-Checked (Join-Path $BinDir 'udm-release-sign.exe') @('pack', $stage, $bundle)
 
-$outputs = @($zip, $bundle)
-$makensis = (Get-Command makensis -ErrorAction SilentlyContinue).Source
-if (-not $makensis) {
-    $installed = Join-Path ${env:ProgramFiles(x86)} 'NSIS\makensis.exe'
-    if (Test-Path $installed) { $makensis = $installed }
-}
-if ($makensis) {
-    Invoke-Checked $makensis @(
-        "/DVERSION=$version", "/DSTAGE=$stage", "/DOUTFILE=$setup", (Join-Path $PSScriptRoot 'udm.nsi'))
-    $outputs += $setup
-}
-elseif ($RequireSetup) {
-    throw 'NSIS is not installed, so the setup program cannot be built'
-}
-else {
-    Write-Warning 'NSIS is not installed: no setup program was built.'
-}
+Invoke-Checked (Join-Path $BinDir 'udm-setup-pack.exe') @(
+    (Join-Path $stage 'udm.exe'), $setup, (Join-Path $stage 'udm-cli.exe'), (Join-Path $stage 'udm-updater.exe'))
+$outputs = @($zip, $bundle, $setup)
 
 $sums = foreach ($file in $outputs) {
     '{0}  {1}' -f (Get-FileHash $file -Algorithm SHA256).Hash.ToLowerInvariant(), (Split-Path $file -Leaf)

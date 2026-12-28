@@ -24,6 +24,9 @@ fn main() {
         return;
     }
     println!("cargo::rustc-link-arg-bins=/STACK:8388608");
+    // The setup file is started among other downloads, where a library with the
+    // name of one of Windows' own would be loaded instead of it.
+    println!("cargo::rustc-link-arg-bins=/DEPENDENTLOADFLAG:0x800");
     let out = std::env::var_os("OUT_DIR").expect("cargo sets OUT_DIR for build scripts");
     let path = Path::new(&out).join("udm.res");
     let icon = std::fs::read(ICON).expect("the icon is part of the sources");

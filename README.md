@@ -28,6 +28,31 @@ cargo run --release -p udm-app    # desktop app
 cargo run --release -p udm-cli    # command line
 ```
 
+## Setup and uninstall
+
+`installer/build.ps1` makes the setup program. It is `udm.exe` with the other programs packed behind it and shows a window of its own: it installs for the current user without administrator rights, updates or repairs what is there, waits for an open UDM, and uninstalls. Uninstalling keeps UDM's own data unless asked otherwise and never touches your folders.
+
+Without a window:
+
+```powershell
+udm-x.y.z-setup.exe /S                                     # install or update, keeping earlier choices
+& "$env:LOCALAPPDATA\Programs\UDM\udm.exe" --uninstall /S     # uninstall, keeping the data
+```
+
+| Exit code | Meaning |
+| --- | --- |
+| 0 | Done. For an uninstall: it has started and runs on for a moment. |
+| 1 | It failed. A setup has put everything back; an uninstall can be started again. |
+| 2 | UDM was still open after a minute, or an update or another setup was still at work. |
+| 3 | A newer version is installed and was left alone. |
+| 4 | The setup file is damaged. |
+| 5 | The folder cannot take UDM, or holds no installation to remove. |
+| 6 | It failed and not everything could be put back; run it again. |
+
+A silent uninstall continues from a copy of the program in the temporary folder, so its exit code only says that it began. The programs have no console, so to see the code of a silent setup, wait for it: `(Start-Process udm-x.y.z-setup.exe /S -Wait -PassThru).ExitCode`.
+
+A build with the feature `test-places` installs into the folder named by `UDM_SETUP_PLACES` and never into this computer's places; release builds do not have it.
+
 Tests, per crate:
 
 ```sh
@@ -53,6 +78,8 @@ cargo test -p udm-core
 | `crates/sharing` | Identity, groups, releases and access control |
 | `crates/integrations` | Launcher discovery, version detection and folder watching |
 | `crates/updater` | Updates of the application itself |
+| `crates/setup` | Installing, updating and uninstalling |
+| `installer` | The script that makes the release files |
 | `docs` | Architecture and design system |
 | `tools` | Development scripts |
 

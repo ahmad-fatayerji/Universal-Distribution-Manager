@@ -9,8 +9,7 @@ permissions:
 
 jobs:
   build:
-    # The newest image that still includes NSIS, which builds the setup program.
-    runs-on: windows-2022
+    runs-on: windows-latest
     timeout-minutes: 90
     env:
       # The public key is not secret; it is compiled into the program.
@@ -32,7 +31,7 @@ jobs:
       # No cache here: nothing from other workflow runs goes into a release.
       - name: Build and package
         shell: pwsh
-        run: ./installer/build.ps1 -OutDir dist -RequireSetup
+        run: ./installer/build.ps1 -OutDir dist
       - name: Sign the update manifest
         if: env.HAS_SIGNING_KEY == 'true'
         shell: pwsh

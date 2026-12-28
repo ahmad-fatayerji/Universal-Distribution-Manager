@@ -698,7 +698,7 @@ All modifying commands require the same validation, transaction and authorizatio
 
 ### 12.1 Windows installer
 
-Ship a branded standalone Setup.exe (NSIS or Inno Setup are candidates) with:
+Ship a branded standalone Setup.exe (decided: the application itself with the other programs packed behind it, showing a window of its own; no NSIS or Inno Setup) with:
 
 - Per-user installation by default, without unnecessary administrator privileges.
 - Sensible default installation location and optional customization.
@@ -764,11 +764,12 @@ workspace/
 │   ├── network/        # Authenticated transport and transfers
 │   ├── sharing/        # Identity, groups, releases and access control
 │   ├── integrations/   # Optional launcher, version detection and folder watching
+│   ├── setup/          # Installing, updating and uninstalling
 │   ├── cli/            # Headless interface
 │   └── updater/        # Dedicated application updater
 ├── tools/              # Development scripts
 ├── docs/
-├── installer/          # Planned
+├── installer/          # The script that makes the release files
 └── benchmarks/         # Planned
 ```
 
@@ -796,7 +797,7 @@ The GUI and CLI call common use-case interfaces. All heavyweight file operations
 | Windows integration | windows-rs |
 | Testing/benchmarks | cargo test, proptest, Criterion |
 | Optional coordinator | Axum |
-| Installer | NSIS or Inno Setup |
+| Installer | Own setup window in the application (decided) |
 
 Validate GPUI rendering, packaging and Windows integration at the beginning. Confirm actual dependencies, API compatibility, license obligations, FFI safety and performance before locking versions. Prefer safe Rust; isolate unavoidable native code behind narrow, validated interfaces.
 
