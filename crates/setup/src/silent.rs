@@ -79,9 +79,10 @@ pub fn silent_install(places: &Places, file: &Path, version: &Version, patience:
     })
 }
 
-/// Removes the installation in `folder` and keeps the data.
-pub fn silent_uninstall(places: &Places, folder: &Path, patience: Duration, ctx: &OpContext) -> Exit {
-    once_free(patience, || uninstall(places, folder, false, ctx))
+/// Removes the installation in `folder`, and UDM's own data only when `data`
+/// says so.
+pub fn silent_uninstall(places: &Places, folder: &Path, data: bool, patience: Duration, ctx: &OpContext) -> Exit {
+    once_free(patience, || uninstall(places, folder, data, ctx))
 }
 
 /// Starts the installed app. A build for tests starts nothing: the app would use

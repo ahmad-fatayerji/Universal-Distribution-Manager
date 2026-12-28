@@ -39,6 +39,8 @@ fn version() -> Version {
 struct Arguments {
     uninstall: bool,
     silent: bool,
+    /// For a silent uninstall, the answer to the question about the data.
+    delete_data: bool,
     /// The installation to remove, given to the copy that does it.
     from: Option<PathBuf>,
 }
@@ -50,6 +52,8 @@ fn parse(arguments: &[OsString]) -> Arguments {
     while let Some(argument) = rest.next() {
         if argument.eq_ignore_ascii_case("/s") {
             parsed.silent = true;
+        } else if argument == "--delete-data" {
+            parsed.delete_data = true;
         } else if argument == "--from" {
             parsed.from = rest.next().map(PathBuf::from);
         }
@@ -159,6 +163,9 @@ fn uninstall(program: &Path, arguments: &Arguments) -> i32 {
         let mut next: Vec<OsString> = vec!["--uninstall".into(), "--from".into(), folder.clone().into()];
         if arguments.silent {
             next.push("/S".into());
+            if arguments.delete_data {
+                next.push("--delete-data".into());
+            }
         }
         match udm_setup::continue_from_temp(&places, program, &next) {
             Ok(()) => return Exit::Done as i32,
@@ -170,7 +177,8 @@ fn uninstall(program: &Path, arguments: &Arguments) -> i32 {
         }
     }
     if arguments.silent {
-        return udm_setup::silent_uninstall(&places, &folder, PATIENCE, &OpContext::detached()) as i32;
+        return udm_setup::silent_uninstall(&places, &folder, arguments.delete_data, PATIENCE, &OpContext::detached())
+            as i32;
     }
     show(Start::uninstall(Ok(places), folder, version()))
 }

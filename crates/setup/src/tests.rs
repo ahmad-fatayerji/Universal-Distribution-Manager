@@ -186,6 +186,17 @@ fn what_is_installed_is_told_apart() {
 }
 
 #[test]
+fn early_versions_are_told_apart_by_their_number() {
+    let world = World::new();
+    put(&world, "0.1.0-beta.9", &defaults(&world));
+    for (setup, state) in [("0.1.0-beta.10", State::Older), ("0.1.0", State::Older), ("0.1.0-beta.2", State::Newer)] {
+        assert_eq!(detect(&world.places, &version(setup)).state, state, "{setup}");
+    }
+    put(&world, "0.1.0", &defaults(&world));
+    assert_eq!(detect(&world.places, &version("0.1.0-beta.10")).state, State::Newer);
+}
+
+#[test]
 fn another_folder_is_remembered_and_a_stale_entry_is_not_believed() {
     let world = World::new();
     let elsewhere = world.root().join("Tools").join("UDM");
@@ -838,22 +849,26 @@ fn a_folder_without_udm_is_not_emptied() {
     let error = uninstall(&world.places, &folder, false, &OpContext::detached()).expect_err("refused");
     assert_eq!(error.kind(), ErrorKind::NotFound);
     assert!(folder.join(HELPERS[0]).exists());
-    assert_eq!(silent_uninstall(&world.places, &folder, Duration::ZERO, &OpContext::detached()), Exit::BadFolder);
+    let exit = silent_uninstall(&world.places, &folder, true, Duration::ZERO, &OpContext::detached());
+    assert_eq!(exit, Exit::BadFolder);
 }
 
 #[test]
-fn silent_uninstall_keeps_the_data() {
+fn silent_uninstall_keeps_the_data_unless_told() {
     let world = World::new();
     put(&world, "1.0.0", &defaults(&world));
     with_data(&world);
     let open = hold(&world.places.program.join(APP));
     let ctx = OpContext::detached();
-    let exit = silent_uninstall(&world.places, &world.places.program, Duration::from_millis(100), &ctx);
+    let exit = silent_uninstall(&world.places, &world.places.program, false, Duration::from_millis(100), &ctx);
     assert_eq!(exit, Exit::StillOpen);
     drop(open);
-    assert_eq!(silent_uninstall(&world.places, &world.places.program, Duration::ZERO, &ctx), Exit::Done);
+    assert_eq!(silent_uninstall(&world.places, &world.places.program, false, Duration::ZERO, &ctx), Exit::Done);
     assert!(!world.places.program.exists());
     assert!(world.places.data.iter().all(|data| data.exists()));
+    put(&world, "1.0.0", &defaults(&world));
+    assert_eq!(silent_uninstall(&world.places, &world.places.program, true, Duration::ZERO, &ctx), Exit::Done);
+    assert!(world.places.data.iter().all(|data| !data.exists()));
 }
 
 #[test]
