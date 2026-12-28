@@ -18,7 +18,7 @@ mod store;
 pub use db::Database;
 pub use packages::{Profile, ProfileEntry};
 pub use repo::checkpoints::Checkpoint;
-pub use repo::collections::{Collection, Following, Installation};
+pub use repo::collections::{Collection, Following, Installation, SafetyCopy};
 pub use repo::devices::Device;
 pub use repo::jobs::{JOB_HISTORY_LIMIT, JobRecord};
 pub use repo::peers::Offer;

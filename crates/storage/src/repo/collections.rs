@@ -30,6 +30,13 @@ pub struct Collection {
     pub created: i64,
 }
 
+/// See [`Database::safety_copy`]. Off for a new collection.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SafetyCopy {
+    pub keep: bool,
+    pub copied: Option<BuildId>,
+}
+
 /// A folder registered for a collection.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Installation {
@@ -114,11 +121,32 @@ impl Database {
         self.write(|tx| {
             execute(
                 tx,
-                "INSERT INTO collections VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT(id) DO UPDATE \
-                 SET name = excluded.name, retention = excluded.retention, following = excluded.following",
+                "INSERT INTO collections (id, name, retention, following, created) VALUES (?1, ?2, ?3, ?4, ?5) \
+                 ON CONFLICT(id) DO UPDATE SET name = excluded.name, retention = excluded.retention, \
+                 following = excluded.following",
                 params![value.id.0.as_bytes(), value.name, retention, following, value.created],
             )
             .map(drop)
+        })
+    }
+
+    /// Whether the installed version of this item is to be kept in full, and
+    /// the version for which that was last done.
+    pub fn safety_copy(&self, wanted: CollectionId) -> Result<SafetyCopy> {
+        self.read(|c| {
+            let query = "SELECT keep_copy, copied FROM collections WHERE id = ?1";
+            let found = optional(c, query, [wanted.0.as_bytes()], |r| {
+                let copied: Option<[u8; 32]> = r.get(1)?;
+                Ok(SafetyCopy { keep: r.get(0)?, copied: copied.map(BuildId) })
+            })?;
+            Ok(found.unwrap_or_default())
+        })
+    }
+
+    pub fn set_safety_copy(&self, wanted: CollectionId, value: SafetyCopy) -> Result<()> {
+        self.write(|tx| {
+            let query = "UPDATE collections SET keep_copy = ?2, copied = ?3 WHERE id = ?1";
+            execute(tx, query, params![wanted.0.as_bytes(), value.keep, value.copied.map(|b| b.0)]).map(drop)
         })
     }
 

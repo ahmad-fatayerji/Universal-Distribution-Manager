@@ -33,12 +33,12 @@ impl Database {
                 return Err(Error::new(ErrorKind::Conflict, "the shared item already has a folder on this device"));
             }
             let row = if known(to)? {
-                "UPDATE collections SET (name, retention, following, created) = \
-                 (SELECT o.name, o.retention, o.following, min(o.created, collections.created) \
-                  FROM collections o WHERE o.id = ?1) WHERE id = ?2"
+                "UPDATE collections SET (name, retention, following, keep_copy, copied, created) = \
+                 (SELECT o.name, o.retention, o.following, o.keep_copy, o.copied, \
+                 min(o.created, collections.created) FROM collections o WHERE o.id = ?1) WHERE id = ?2"
             } else {
-                "INSERT INTO collections SELECT ?2, name, retention, following, created \
-                 FROM collections WHERE id = ?1"
+                "INSERT INTO collections (id, name, retention, following, created, keep_copy, copied) \
+                 SELECT ?2, name, retention, following, created, keep_copy, copied FROM collections WHERE id = ?1"
             };
             execute(tx, row, params![from, to])?;
             for query in [
