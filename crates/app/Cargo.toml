@@ -9,8 +9,21 @@ publish.workspace = true
 name = "udm"
 path = "src/main.rs"
 
+[features]
+# Lets tools/screenshot.ps1 -Do click, type and take screenshots inside the running app,
+# without taking the pointer or the focus. Debug builds only; never shipped.
+driver = ["gpui-kit/driver"]
+
 [dependencies]
+clap.workspace = true
+futures.workspace = true
 gpui-kit.workspace = true
+rfd.workspace = true
+udm-api.workspace = true
+udm-core.workspace = true
+
+[dev-dependencies]
+gpui-kit = { workspace = true, features = ["test-support"] }
 
 [lints]
 workspace = true

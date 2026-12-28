@@ -1,0 +1,157 @@
+//! For the UI tests: the real shell over the sample backend with a manual clock,
+//! used as a person would, with keys and with clicks on what is on screen.
+
+use std::sync::Arc;
+
+use gpui_kit::component::WindowExt as _;
+use gpui_kit::test::{ElementSnapshot, TestEventExt as _, TestQueryExt as _, TestWindowExt as _};
+use gpui_kit::{
+    AnyWindowHandle, AppContext as _, Bounds, Entity, MouseButton, PlatformInput, ScrollDelta, ScrollEvent,
+    TestAppContext, Window, WindowBounds, WindowOptions, point, px, size,
+};
+use udm_api::Backend as _;
+
+use crate::cli::DemoState;
+use crate::demo::DemoBackend;
+use crate::nav::{Dialog, Page};
+use crate::shell::{Shell, Start};
+
+pub struct App {
+    pub window: AnyWindowHandle,
+    pub shell: Entity<Shell>,
+    pub backend: Arc<DemoBackend>,
+}
+
+impl App {
+    /// Pointer events end at the height of the test screen, 1080 pixels; what lies
+    /// below in a taller window is reached with the keyboard.
+    pub async fn start(cx: &mut TestAppContext, mode: DemoState, start: Start, width: f32, height: f32) -> Self {
+        let backend = Arc::new(DemoBackend::manual(mode));
+        cx.update(|cx| crate::app::init(backend.clone(), None, cx));
+        let opened = cx.update(|cx| {
+            let bounds = Bounds::centered(None, size(px(width), px(height)), cx);
+            let options =
+                WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..WindowOptions::default() };
+            gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| Shell::new(start, window, cx)))
+        });
+        let (window, shell) = opened.await.expect("a test window opens");
+        cx.run_until_parked();
+        let app = Self { window, shell, backend };
+        app.act(cx, |_, _| ());
+        app
+    }
+
+    /// The full sample world in a window of that height.
+    pub async fn open(cx: &mut TestAppContext, height: f32) -> Self {
+        Self::start(cx, DemoState::Full, Start::default(), 1120.0, height).await
+    }
+
+    /// Acts on the window, then lets everything that follows happen.
+    pub fn act<T>(&self, cx: &mut TestAppContext, act: impl FnOnce(&mut Window, &mut gpui_kit::App) -> T) -> T {
+        let result = cx
+            .update_window(self.window, |_, window, cx| {
+                window.render_frame(cx);
+                act(window, cx)
+            })
+            .expect("the window is open");
+        cx.run_until_parked();
+        cx.update_window(self.window, |_, window, cx| window.render_frame(cx)).expect("the window is open");
+        cx.run_until_parked();
+        result
+    }
+
+    /// Lets the sample backend work, then draws what came of it.
+    pub fn advance(&self, cx: &mut TestAppContext, seconds: f32) {
+        self.backend.advance(seconds);
+        cx.run_until_parked();
+        self.act(cx, |_, _| ());
+    }
+
+    /// The last of that name: a dialog is above the page, and its button is below
+    /// what the text says.
+    pub fn find(&self, cx: &mut TestAppContext, label: &str) -> Option<ElementSnapshot> {
+        self.act(cx, |window, _| window.find_all_by_label(label).pop())
+    }
+
+    pub fn shows(&self, cx: &mut TestAppContext, label: &str) -> bool {
+        self.find(cx, label).is_some()
+    }
+
+    pub fn is_disabled(&self, cx: &mut TestAppContext, label: &str) -> bool {
+        self.find(cx, label).unwrap_or_else(|| panic!("nothing is called {label:?}")).disabled() == Some(true)
+    }
+
+    pub fn has_focus(&self, cx: &mut TestAppContext, label: &str) -> bool {
+        self.find(cx, label).is_some_and(|element| element.focused() == Some(true))
+    }
+
+    pub fn click(&self, cx: &mut TestAppContext, label: &str) {
+        let element = self.find(cx, label).unwrap_or_else(|| panic!("nothing is called {label:?}"));
+        assert!(element.visible(), "{label:?} is on screen, not at {:?}", element.bounds());
+        self.act(cx, |window, cx| {
+            let position = element.bounds().center();
+            window.pointer_down(position, MouseButton::Left, cx);
+            window.pointer_up(position, MouseButton::Left, cx);
+        });
+    }
+
+    pub fn press(&self, cx: &mut TestAppContext, key: &str) {
+        self.act(cx, |window, cx| window.press(key, cx));
+    }
+
+    pub fn input(&self, cx: &mut TestAppContext, text: &str) {
+        self.act(cx, |window, cx| window.input(text, cx));
+    }
+
+    /// Goes there with the keyboard alone.
+    pub fn tab_to(&self, cx: &mut TestAppContext, label: &str) {
+        let reached = (0..100).any(|_| {
+            self.press(cx, "tab");
+            self.has_focus(cx, label)
+        });
+        assert!(reached, "Tab never reaches {label:?}");
+    }
+
+    /// The wheel over the middle of the page.
+    pub fn scroll_down(&self, cx: &mut TestAppContext, distance: f32) {
+        let event = ScrollEvent {
+            position: point(px(600.0), px(400.0)),
+            delta: ScrollDelta::Pixels(point(px(0.0), px(-distance))),
+            ..ScrollEvent::default()
+        };
+        self.act(cx, |window, cx| window.dispatch_event(PlatformInput::Scroll(event), cx));
+    }
+
+    pub fn go(&self, cx: &mut TestAppContext, page: Page) {
+        self.act(cx, |window, cx| crate::nav::go(page, window, cx));
+    }
+
+    pub fn page(&self, cx: &mut TestAppContext) -> Page {
+        cx.read(|cx| self.shell.read(cx).page())
+    }
+
+    pub fn dialog(&self, cx: &mut TestAppContext, dialog: Dialog) {
+        self.act(cx, |window, cx| crate::nav::open_dialog(dialog, window, cx));
+    }
+
+    pub fn has_dialog(&self, cx: &mut TestAppContext) -> bool {
+        cx.update_window(self.window, |_, window, cx| window.has_active_dialog(cx)).expect("the window is open")
+    }
+
+    pub fn toasts(&self, cx: &mut TestAppContext) -> usize {
+        cx.update_window(self.window, |_, window, cx| window.notifications(cx).len()).expect("the window is open")
+    }
+
+    /// The first folder of the sample world.
+    pub fn meridian(&self) -> udm_api::CollectionId {
+        self.backend.library().expect("sample library")[0].id
+    }
+
+    /// A version of it by name.
+    pub fn version(&self, title: &str) -> (udm_api::CollectionId, udm_api::BuildId) {
+        let item = self.meridian();
+        let versions = self.backend.versions(item).expect("sample versions");
+        let version = versions.iter().find(|v| v.title() == title).expect("a sample version");
+        (item, version.build)
+    }
+}

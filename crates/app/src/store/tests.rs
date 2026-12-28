@@ -1,0 +1,114 @@
+//! The store against the sample backend, without a window. `iterations` runs
+//! the tasks in many different orders.
+
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use gpui_kit::{Entity, TestAppContext};
+use udm_api::{Backend, JobState, LiveProgress, Phase, Progress, TextScale, ThemeChoice};
+
+use super::{AppStore, Loaded, StoreEvent, keep_progress};
+use crate::cli::DemoState;
+use crate::demo::DemoBackend;
+
+fn open(cx: &mut TestAppContext, mode: DemoState) -> (Arc<DemoBackend>, Entity<AppStore>) {
+    let backend = Arc::new(DemoBackend::manual(mode));
+    let store = cx.update(|cx| {
+        crate::app::init(backend.clone(), None, cx);
+        crate::app::store(cx)
+    });
+    cx.run_until_parked();
+    (backend, store)
+}
+
+/// Counts what the store says, until the returned subscription is dropped.
+fn count(
+    cx: &mut TestAppContext,
+    store: &Entity<AppStore>,
+    wanted: impl Fn(&StoreEvent) -> bool + 'static,
+) -> (Rc<RefCell<usize>>, gpui_kit::Subscription) {
+    let seen = Rc::new(RefCell::new(0));
+    let counter = seen.clone();
+    let subscription =
+        cx.update(|cx| cx.subscribe(store, move |_, event, _| *counter.borrow_mut() += usize::from(wanted(event))));
+    (seen, subscription)
+}
+
+#[gpui_kit::test(iterations = 30)]
+async fn a_job_that_ends_while_the_list_is_loaded_stays_ended(cx: &mut TestAppContext) {
+    let (backend, store) = open(cx, DemoState::Full);
+    let item = backend.library().expect("sample library")[2].id;
+    let job = backend.check_files(item).expect("started");
+    cx.run_until_parked();
+    let (finished, _subscription) =
+        count(cx, &store, move |event| matches!(event, StoreEvent::JobFinished(ended) if ended.id == job));
+
+    // The old list may be read before the end of the job and arrive after it.
+    store.update(cx, |store, cx| store.reload(cx));
+    backend.advance(10.0);
+    cx.run_until_parked();
+
+    let state = store.read_with(cx, |store, _| store.job(job).expect("known").state.clone());
+    assert!(matches!(state, JobState::Completed(_)), "{state:?}");
+    assert!(*finished.borrow() <= 1);
+}
+
+#[gpui_kit::test(iterations = 30)]
+async fn quick_changes_of_settings_are_all_saved(cx: &mut TestAppContext) {
+    let (backend, store) = open(cx, DemoState::Full);
+    store.update(cx, |store, cx| {
+        store.change_settings(|settings| settings.theme = ThemeChoice::Dark, cx);
+        store.change_settings(|settings| settings.text_scale = TextScale::Larger, cx);
+        store.change_settings(|settings| settings.theme = ThemeChoice::Light, cx);
+    });
+    // On screen at once, before anything was saved.
+    let shown = store.read_with(cx, |store, _| store.settings().ready().cloned()).expect("loaded");
+    assert_eq!((shown.theme, shown.text_scale), (ThemeChoice::Light, TextScale::Larger));
+    cx.run_until_parked();
+    let saved = backend.settings().expect("settings");
+    assert_eq!((saved.theme, saved.text_scale), (ThemeChoice::Light, TextScale::Larger));
+}
+
+#[gpui_kit::test]
+async fn settings_that_cannot_be_saved_come_back(cx: &mut TestAppContext) {
+    let (_backend, store) = open(cx, DemoState::Error);
+    let (complaints, _subscription) = count(cx, &store, |event| matches!(event, StoreEvent::SettingsNotSaved(_)));
+    store.update(cx, |store, cx| store.change_settings(|settings| settings.theme = ThemeChoice::Dark, cx));
+    cx.run_until_parked();
+    assert_eq!(*complaints.borrow(), 1);
+    let shown = store.read_with(cx, |store, _| store.settings().ready().map(|settings| settings.theme));
+    assert_eq!(shown, Some(ThemeChoice::System));
+}
+
+#[gpui_kit::test(iterations = 30)]
+async fn loaded_data_follows_the_events_it_depends_on(cx: &mut TestAppContext) {
+    let (backend, _store) = open(cx, DemoState::Full);
+    let friends =
+        cx.update(|cx| Loaded::new(cx, |backend| backend.friends(), |event| matches!(event, StoreEvent::Sharing)));
+    let first = backend.friends().expect("friends")[0].id;
+    // During the first load, which may or may not see the change.
+    backend.remove_friend(first).expect("removed");
+    cx.run_until_parked();
+    let names = friends.read_with(cx, |friends, _| friends.ready().map(|friends| friends.len()));
+    assert_eq!(names, Some(3));
+}
+
+#[test]
+fn progress_goes_back_only_with_a_new_phase() {
+    let running = |phase, done| {
+        let mut progress = Progress::new(phase);
+        progress.done_bytes = done;
+        JobState::Running(LiveProgress { progress, bytes_per_second: None, seconds_left: None, peers: 0 })
+    };
+    let done = |state: &JobState| match state {
+        JobState::Running(live) => live.progress.done_bytes,
+        _ => unreachable!("made above"),
+    };
+    let mut late = running(Phase::Downloading, 40);
+    keep_progress(&running(Phase::Downloading, 60), &mut late);
+    assert_eq!(done(&late), 60);
+    let mut next = running(Phase::Installing, 0);
+    keep_progress(&running(Phase::Downloading, 60), &mut next);
+    assert_eq!(done(&next), 0);
+}

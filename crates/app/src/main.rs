@@ -1,26 +1,28 @@
-use gpui_kit::component::button::*;
-use gpui_kit::component::label::Label;
-use gpui_kit::component::*;
-use gpui_kit::*;
+//! The UDM desktop app. It talks to the engine only through `udm_api::Backend`.
 
-struct Spike;
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
-impl Render for Spike {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .v_flex()
-            .gap_2()
-            .size_full()
-            .items_center()
-            .justify_center()
-            .child(Label::new("GPUI on Windows works"))
-            .child(Button::new("ok").primary().label("Add folder"))
-    }
-}
+mod app;
+mod backend;
+mod cli;
+mod demo;
+mod dialogs;
+mod flows;
+mod nav;
+mod pages;
+mod shell;
+mod store;
+mod theme;
+mod ui;
+
+#[cfg(test)]
+mod testing;
+#[cfg(test)]
+mod tests;
+
+use clap::Parser as _;
 
 fn main() {
-    gpui_kit::application().with_assets(gpui_kit::assets::Assets).run(move |cx| {
-        gpui_kit::init(cx);
-        gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| cx.new(|_| Spike)).detach_and_log_err(cx);
-    });
+    let cli = cli::Cli::parse();
+    app::run(cli);
 }
