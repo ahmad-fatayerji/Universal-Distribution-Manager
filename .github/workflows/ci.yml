@@ -35,8 +35,9 @@ jobs:
       - name: Lint
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Test
-        run: cargo test --workspace --locked
+        run: cargo test --workspace --locked --no-fail-fast
       - name: Test a real self-update
+        if: ${{ !cancelled() }}
         env:
           # The public half of the key in tests/real_updater.rs. Never used for a release.
           UDM_RELEASE_PUBLIC_KEY: 8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5c
