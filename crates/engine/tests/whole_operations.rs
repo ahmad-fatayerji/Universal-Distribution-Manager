@@ -157,7 +157,7 @@ fn a_large_folder_through_its_life() {
     drive_alone(alex.temp.path());
     let output = alex.path("update.udmpatch");
     let patch = CreatePatch {
-        new_folder: new.clone(),
+        new: udm_api::PatchTarget::Folder(new.clone()),
         base: PatchBase::KnownVersion { item: id, build: first },
         output: output.clone(),
         preset: Preset::Balanced,

@@ -37,7 +37,7 @@ Implements `udm_api::Backend`. `lib.rs` only delegates, one module per use case
   look it up again.
 * Small files that are not in the database go through `files`: the folder notes
   (`data_dir/folders`), the updates of folders outside the library
-  (`data_dir/outside`), `sharing.dat` and `app-update.json`.
+  (`data_dir/outside`), `sharing.dat`, `app-update.json` and `speeds.json`.
 
 * `Engine::open` starts, in this order: jobs, `update`, `keeping`, watching,
   `sharing`, `app_update` (their `on_open`). A failure there is logged; only a
@@ -60,6 +60,13 @@ Inside `work`:
 * look everything up again (`items::find`): the item may have changed while the
   job was waiting;
 * for downloads: `job.set_pausable`, `job.pause.bind(token)`, `job.count_peers`.
+
+Also say how a job that failed or was cancelled is started again,
+`JobSpec::retry`: call the function that started it, so that the request is
+checked as it was then. Without one the job cannot be retried. `no_retry` takes
+it away once another try could not help. Announce what the job consists of with
+`job.plan` and move on with `job.step`; without a plan the progress of the whole
+stays unknown.
 
 `jobs::take_over` takes a folder for something short that the user asked for.
 `jobs::hold` is for quiet work, which must use the hold's `context()` and stop
@@ -111,12 +118,43 @@ when that is cancelled.
    batch of step 6 because it uses the chunk store. Steps 6 and 7 may be
    repeated.
 
+A first install that fails or is undone removes the folders it created, as far
+as they are empty (`intent::remove_made`). Retrying an install previews it again
+and goes on only if it would do what was shown and download no more than that.
+
+Records that cannot be read are listed by `interrupted_updates` too:
+
+* The journal in the folder: nothing can be done about it here. Removing the item
+  from the library works and leaves the folder as it is.
+* The intent, with a journal: the originals can be put back.
+* The intent alone: the transaction is over, so the folder is whole. Continuing
+  records what it holds (`recovery::adopt`).
+
+Until then nothing is given up: what the store holds for it stays.
+
 A preview says "same version" when the recorded version is the wanted one, not
 when the files happen to be the same: then installing writes nothing and records
 the version.
 
+## Making patches
+
+`patches/create.rs` takes a `Side` for each version: a folder outside the library,
+the folder of an item, a version of an item, or (for the old one) a file list.
+Which version an item's folder holds is decided inside the job, after
+`settle_pending`: the installed one if it is unchanged or has add-ons, otherwise
+what a scan finds (`Here::current`). The user's own files are never part of it.
+
+`patches/version_files.rs` reads a version from the folder first and the chunk
+store second, without writing anything. All blocks are looked up at once when the
+version is opened. Everything is verified against the version's list by
+`udm-delta` and `udm-patch`, so a patch holds exactly what its builds name or is
+not made. `udm_patch::create` writes a temporary file beside the output and moves
+it there without replacing anything.
+
 ## Kept versions and storage
 
+* `remove_kept_version` is the user naming one version; nothing else is removed
+  with it.
 * Nothing goes without the user having seen it: `clean_up(scope)` needs a
   `preview_cleanup` of the same scope and removes at most what that listed. A
   stricter policy and unpinning only change what the next update and the next
@@ -157,6 +195,9 @@ the version.
 
 ## App updates and diagnostics
 
+* It looks at the start and then about once a day: the background thread of
+  `jobs` asks `app_update::look_if_due` every hour, because one long wait would
+  not notice that the computer slept.
 * Without release keys `app_update` never touches the network. The app calls
   `confirm_started` before anything else and `app_handoff` after `close`.
 * The diagnostics export is one text file. Every new kind of private text (a name,

@@ -1,8 +1,10 @@
 //! The public operations.
 
 use std::collections::{HashMap, HashSet};
+use std::fs;
 use std::path::Path;
 
+use udm_core::path::WORK_DIR;
 use udm_core::{
     BlobSink, BlobSource, BuildId, Error, ErrorKind, Manifest, OpContext, Phase, Progress, RelPath, Result,
     TransactionId, UpdatePlan,
@@ -12,6 +14,7 @@ use udm_platform::{FileStamp, SafeRoot};
 use crate::analyze::{Analysis, ConflictPolicy, analyze, space_needed};
 use crate::env::{Drive, Env};
 use crate::fsutil::entry;
+use crate::fsutil::exists;
 use crate::install::Install;
 use crate::journal::{Park, Record, State, Transaction, WorkDir};
 use crate::stage::{Proofs, Staging};
@@ -117,6 +120,20 @@ pub fn resume(
 /// cancelled once files are moving back.
 pub fn restore(root: &Path, ctx: &OpContext) -> Result<()> {
     restore_in(root, &Env::real(), ctx)
+}
+
+/// Removes the work folder if nothing in it is of use any more, so that an
+/// update that failed leaves no trace in a folder that it was the first to touch.
+pub fn tidy(root: &Path) -> Result<()> {
+    let folder = root.join(WORK_DIR);
+    if !exists(&folder)? || WorkDir::lock(root)?.pending()?.is_some() {
+        return Ok(());
+    }
+    // Whatever is not empty stays; then there is something in it after all.
+    let _ = fs::remove_file(folder.join("lock"));
+    let _ = fs::remove_dir(folder.join("tx"));
+    let _ = fs::remove_dir(folder);
+    Ok(())
 }
 
 fn report_of(record: &Record) -> ApplyReport {

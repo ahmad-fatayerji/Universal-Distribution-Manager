@@ -2,7 +2,7 @@
 //! All of it is stored as this device's own claims and never changes content.
 
 use udm_api::{RelationChoice, VersionEdit};
-use udm_core::version::{BuildRelation, Field, MetadataSource, RelationBasis, RelationKind, VersionFact};
+use udm_core::version::{BuildRelation, Field, MetadataSource, RelationBasis, RelationKind, VersionFact, describe};
 use udm_core::{BuildId, CollectionId, Confidence, Error, ErrorKind, Result, VersionClaim};
 
 use super::field_of;
@@ -30,13 +30,55 @@ fn check_known(engine: &Inner, id: CollectionId, build: BuildId) -> Result<()> {
     Err(Error::new(ErrorKind::NotFound, "this version is not known"))
 }
 
-pub(crate) fn edit_version(engine: &Inner, id: CollectionId, build: BuildId, edit: VersionEdit) -> Result<()> {
+/// What the user typed that does not apply, because somebody who may publish the
+/// item has signed another value. It is recorded all the same.
+pub(crate) struct Overruled(Vec<&'static str>);
+
+impl Overruled {
+    /// The answer to whoever edited, if something of it does not apply.
+    pub(crate) fn answer(self) -> Result<()> {
+        if self.0.is_empty() {
+            return Ok(());
+        }
+        let message = format!(
+            "the publisher's signed {} stays in use; what you entered is noted beside it",
+            self.0.join(" and ")
+        );
+        Err(Error::new(ErrorKind::NotPossible, message))
+    }
+}
+
+fn overruled(claims: &[VersionClaim], build: BuildId, edit: &VersionEdit) -> Overruled {
+    let used = describe(build, claims);
+    let typed =
+        |text: &Option<String>| text.as_deref().map(str::trim).filter(|text| !text.is_empty()).map(str::to_owned);
+    let texts = [
+        ("version number", typed(&edit.number), &used.number),
+        ("name", typed(&edit.name), &used.name),
+        ("notes", typed(&edit.notes), &used.notes),
+    ];
+    let mut found: Vec<&'static str> = texts
+        .into_iter()
+        .filter(|(_, typed, used)| {
+            let both = typed.as_ref().zip(used.as_ref());
+            both.is_some_and(|(typed, used)| used.value != *typed && used.confidence == Confidence::Official)
+        })
+        .map(|(field, ..)| field)
+        .collect();
+    let date = edit.release_date.zip(used.release_date);
+    if date.is_some_and(|(typed, used)| used.value != typed && used.confidence == Confidence::Official) {
+        found.push("release date");
+    }
+    Overruled(found)
+}
+
+pub(crate) fn edit_version(engine: &Inner, id: CollectionId, build: BuildId, edit: VersionEdit) -> Result<Overruled> {
     check_known(engine, id, build)?;
     let now = now_unix();
     let texts: [(Field, Option<String>, Fact); 3] = [
-        (Field::Number, edit.number, VersionFact::Number),
-        (Field::Name, edit.name, VersionFact::Name),
-        (Field::Notes, edit.notes, VersionFact::Notes),
+        (Field::Number, edit.number.clone(), VersionFact::Number),
+        (Field::Name, edit.name.clone(), VersionFact::Name),
+        (Field::Notes, edit.notes.clone(), VersionFact::Notes),
     ];
     engine
         .db
@@ -71,7 +113,7 @@ pub(crate) fn edit_version(engine: &Inner, id: CollectionId, build: BuildId, edi
         })
         .map_err(refused)?;
     items::description_changed(engine, id);
-    Ok(())
+    Ok(overruled(&engine.db.claims(id, build)?, build, &edit))
 }
 
 /// Replaces this device's earlier statement about the two builds.

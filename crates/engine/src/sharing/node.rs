@@ -25,10 +25,12 @@ use crate::Inner;
 /// A relay that has not answered for this long after the start is not likely to.
 const PATIENCE: Duration = Duration::from_secs(15);
 
+type Routes = (Relays, bool, bool);
+
 pub(super) struct Running {
     pub node: Node,
     /// What the node was started with, to tell whether it has to start again.
-    routes: (Relays, bool),
+    routes: Routes,
     started: Instant,
     /// What the user was last told about how far this device reaches.
     shown: Mutex<Reach>,
@@ -73,10 +75,24 @@ pub(super) fn network_settings(engine: &Inner, settings: &Settings) -> udm_netwo
     };
     // Public lookup is what lets others find this device across the internet,
     // which the user turns off together with the relays.
-    let derived =
-        udm_network::Settings { public_discovery: settings.use_relays, relays, ..udm_network::Settings::default() };
+    let derived = udm_network::Settings {
+        public_discovery: settings.use_relays,
+        local_discovery: true,
+        relays,
+        ..udm_network::Settings::default()
+    };
     let base = engine.config.network.clone().unwrap_or(derived);
-    udm_network::Settings { upload_limit: settings.upload_limit, download_limit: settings.download_limit, ..base }
+    udm_network::Settings {
+        local_discovery: base.local_discovery && settings.local_network_discovery,
+        upload_limit: settings.upload_limit,
+        download_limit: settings.download_limit,
+        ..base
+    }
+}
+
+/// What of the settings a running node cannot change.
+fn routes(network: &udm_network::Settings) -> Routes {
+    (network.relays.clone(), network.public_discovery, network.local_discovery)
 }
 
 /// The running node, started now if there is none.
@@ -105,7 +121,7 @@ pub(super) fn start(engine: &Arc<Inner>) -> Result<Arc<Running>> {
     let settings = wanted()?;
     let (hints, port) = book(engine).read(|records| (records.hints.clone(), records.port))?;
     let network = udm_network::Settings { port, ..network_settings(engine, &settings) };
-    let routes = (network.relays.clone(), network.public_discovery);
+    let routes = routes(&network);
     let host = Arc::new(Port::new(engine));
     let node = Node::start(*identity.secret_bytes_for_network_endpoint(), network, host)?;
     if node.port() != port {
@@ -153,7 +169,7 @@ pub(super) fn stop(engine: &Inner) {
 pub(super) fn apply_settings(engine: &Arc<Inner>, settings: &Settings) -> Result<()> {
     let Some(running) = running(engine) else { return Ok(()) };
     let network = network_settings(engine, settings);
-    if running.routes != (network.relays.clone(), network.public_discovery) {
+    if running.routes != routes(&network) {
         stop(engine);
         start(engine)?;
         return Ok(());
@@ -265,5 +281,23 @@ impl Host for Port {
             // The answer of a request made by a worker, which takes it in.
             Event::OffersReceived(..) => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::TestEngine;
+
+    #[test]
+    fn devices_nearby_are_looked_for_only_if_the_setting_says_so() {
+        let t = TestEngine::with(|config| config.network = None);
+        let mut settings = Settings::default();
+        assert!(network_settings(t.inner(), &settings).local_discovery);
+        let on = routes(&network_settings(t.inner(), &settings));
+        settings.local_network_discovery = false;
+        let off = network_settings(t.inner(), &settings);
+        assert!(!off.local_discovery);
+        assert!(on != routes(&off), "a running connection starts again");
     }
 }

@@ -3,6 +3,7 @@
 mod create;
 mod file_list;
 mod statements;
+mod version_files;
 
 use std::collections::HashSet;
 use std::path::Path;
@@ -12,8 +13,8 @@ use udm_core::version::describe;
 use udm_core::{BuildId, CollectionId, Error, ErrorKind, FilePlan, RelPath, Result, VersionClaim};
 use udm_patch::PatchFile;
 
-use crate::Inner;
 use crate::items::{self, paths};
+use crate::{Inner, sharing};
 
 pub(crate) use create::create_patch;
 pub(crate) use file_list::export_file_list;
@@ -96,7 +97,7 @@ pub(crate) fn inspect_patch(engine: &Inner, path: &Path) -> Result<PatchInfo> {
         full_size: patch.target().total_size(),
         label: described.title(),
         notes: described.notes.map(|notes| notes.value).unwrap_or_default(),
-        publisher: said.publisher,
+        publisher: said.publisher.map(|device| sharing::signer(engine, device)).transpose()?,
         from_build: header.base,
         to_build: header.target,
         added: counts.added,

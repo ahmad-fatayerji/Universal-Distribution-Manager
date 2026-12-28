@@ -35,5 +35,5 @@ mod stage;
 mod tests;
 
 pub use analyze::{Conflict, ConflictPolicy, ConflictReason, Preflight, preflight, space_needed};
-pub use engine::{Apply, ApplyReport, Interrupted, InterruptedStage, apply, interrupted, restore, resume};
+pub use engine::{Apply, ApplyReport, Interrupted, InterruptedStage, apply, interrupted, restore, resume, tidy};
 pub use managed::managed_base;

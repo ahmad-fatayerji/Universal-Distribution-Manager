@@ -10,6 +10,11 @@ use udm_core::{
     UpdatePlan,
 };
 use udm_delta::{Effort, FileSignature, OldData, SignatureSet, plan, refine};
+use udm_platform::SafeRoot;
+
+fn files_in(folder: &std::path::Path) -> SafeRoot {
+    SafeRoot::open(folder).unwrap()
+}
 
 fn planned(old: &Tree, new: &Tree) -> (UpdatePlan, Manifest, Manifest) {
     let (base, target) = (old.manifest(TEST_CHUNKING), new.manifest(TEST_CHUNKING));
@@ -144,7 +149,7 @@ fn refined(v: &Versions, old: OldData, effort: Effort) -> (UpdatePlan, MemoryBlo
     let blobs = v.new.blobs(TEST_CHUNKING);
     let new_dir = v.new.materialize();
     let ctx = OpContext::detached();
-    let refined = refine(plan, &base, &target, new_dir.path(), old, effort, &blobs, &ctx).unwrap();
+    let refined = refine(plan, &base, &target, &files_in(new_dir.path()), old, effort, &blobs, &ctx).unwrap();
     refined.validate(&base, &target).unwrap();
     (refined, blobs, target)
 }
@@ -167,7 +172,7 @@ fn deltas_replace_blobs_with_either_kind_of_old_data() {
     let set = signatures(&v.old);
     let (unrefined, ..) = planned(&v.old, &v.new);
     for effort in [Effort::Balanced, Effort::Maximum] {
-        let (plan, blobs, target) = refined(&v, OldData::Folder(old_dir.path()), effort);
+        let (plan, blobs, target) = refined(&v, OldData::Files(&files_in(old_dir.path())), effort);
         let found = deltas(&plan);
         assert_eq!(found.len(), 2, "{plan:?}");
         assert_eq!(found[1].1, "gone/moved.bin", "found under its old name");
@@ -197,7 +202,7 @@ fn both_codecs_are_used_where_they_are_the_smaller_one() {
     let new = Tree::new().file("binary", scattered(&binary, 700)).file("text", text(", "));
     let v = Versions { old, new };
     let dir = v.old.materialize();
-    let (plan, blobs, target) = refined(&v, OldData::Folder(dir.path()), Effort::Balanced);
+    let (plan, blobs, target) = refined(&v, OldData::Files(&files_in(dir.path())), Effort::Balanced);
     let codecs: Vec<_> = deltas(&plan).iter().map(|d| (d.0, d.2)).collect();
     assert_eq!(codecs, [("binary", DeltaCodec::Rolling), ("text", DeltaCodec::ZstdPrefix)], "{:?}", deltas(&plan));
     common::rebuild(&v.old, &plan, &target, &blobs);
@@ -213,14 +218,14 @@ fn the_same_change_in_several_places_is_one_delta() {
     let v = Versions { old, new };
     let dir = v.old.materialize();
     // The third one started from something else, and still needs the blobs.
-    let (plan, ..) = refined(&v, OldData::Folder(dir.path()), Effort::Balanced);
+    let (plan, ..) = refined(&v, OldData::Files(&files_in(dir.path())), Effort::Balanced);
     assert_eq!(deltas(&plan).len(), 0);
 
     let without =
         |tree: &Tree| Tree(tree.0.iter().filter(|(p, _)| *p != "c/lib").map(|(p, b)| (p.clone(), b.clone())).collect());
     let v = Versions { old: without(&v.old), new: without(&v.new) };
     let dir = v.old.materialize();
-    let (plan, blobs, target) = refined(&v, OldData::Folder(dir.path()), Effort::Balanced);
+    let (plan, blobs, target) = refined(&v, OldData::Files(&files_in(dir.path())), Effort::Balanced);
     let found = deltas(&plan);
     assert_eq!(found.iter().map(|d| (d.0, d.1)).collect::<Vec<_>>(), [("a/lib", "a/lib"), ("b/lib", "b/lib")]);
     assert_eq!(plan.stats.needed_blobs, 1, "{:?}", plan.stats);
@@ -244,8 +249,9 @@ fn large_files_are_worked_on_in_parts_with_one_result() {
     let v = Versions { old: with_small(1, data), new: with_small(2, changed) };
     let dir = v.old.materialize();
     let set = signatures(&v.old);
+    let files = files_in(dir.path());
     for folder in [true, false] {
-        let old = || if folder { OldData::Folder(dir.path()) } else { OldData::Signatures(&set) };
+        let old = || if folder { OldData::Files(&files) } else { OldData::Signatures(&set) };
         let (plan, blobs, target) = refined(&v, old(), Effort::Balanced);
         common::rebuild(&v.old, &plan, &target, &blobs);
         assert_eq!(refined(&v, old(), Effort::Balanced).0, plan, "the same every time");
@@ -276,23 +282,24 @@ fn unchanged_parts_of_large_files_are_not_read() {
         bytes[at] ^= 1;
         std::fs::write(dir.join("f"), bytes).unwrap();
     };
+    let (old_files, new_files) = (files_in(old_dir.path()), files_in(new_dir.path()));
     let run = |old| {
         let blobs = MemoryBlobs::new();
         let ctx = OpContext::detached();
-        refine(plan.clone(), &base, &target, new_dir.path(), old, Effort::Balanced, &blobs, &ctx).map(|p| (p, blobs))
+        refine(plan.clone(), &base, &target, &new_files, old, Effort::Balanced, &blobs, &ctx).map(|p| (p, blobs))
     };
     damage(old_dir.path(), 10);
     damage(new_dir.path(), 2_000_000);
-    for old in [OldData::Folder(old_dir.path()), OldData::Signatures(&set)] {
+    for old in [OldData::Files(&old_files), OldData::Signatures(&set)] {
         let (plan, blobs) = run(old).unwrap();
         assert_eq!(deltas(&plan).len(), 1);
         common::rebuild(&v.old, &plan, &target, &blobs);
     }
     // Where it matters, damage is noticed.
     damage(old_dir.path(), 1_000_000);
-    assert_eq!(deltas(&run(OldData::Folder(old_dir.path())).unwrap().0).len(), 0);
+    assert_eq!(deltas(&run(OldData::Files(&old_files)).unwrap().0).len(), 0);
     damage(new_dir.path(), 1_000_000);
-    for old in [OldData::Folder(old_dir.path()), OldData::Signatures(&set)] {
+    for old in [OldData::Files(&old_files), OldData::Signatures(&set)] {
         assert_eq!(run(old).map(|_| ()).unwrap_err().kind(), ErrorKind::SourceChanged);
     }
 }
@@ -322,7 +329,7 @@ fn blobs_shared_with_other_files_are_not_counted_as_savings() {
     let new = Tree::new().file("a", added.clone()).file("copy", [added, b"tail".to_vec()].concat());
     let v = Versions { old, new };
     let dir = v.old.materialize();
-    let (plan, blobs, target) = refined(&v, OldData::Folder(dir.path()), Effort::Balanced);
+    let (plan, blobs, target) = refined(&v, OldData::Files(&files_in(dir.path())), Effort::Balanced);
     assert!(plan.files.iter().all(|f| matches!(f, FilePlan::Assemble { .. })), "{plan:?}");
     common::rebuild(&v.old, &plan, &target, &blobs);
 }
@@ -331,7 +338,7 @@ fn blobs_shared_with_other_files_are_not_counted_as_savings() {
 fn a_wrong_old_folder_is_not_used_and_a_changed_target_is_refused() {
     let v = versions();
     let wrong = Tree::new().file("data/big.pak", "something else").materialize();
-    let (plan, ..) = refined(&v, OldData::Folder(wrong.path()), Effort::Balanced);
+    let (plan, ..) = refined(&v, OldData::Files(&files_in(wrong.path())), Effort::Balanced);
     assert!(plan.files.iter().all(|f| !matches!(f, FilePlan::Delta { .. })));
 
     let (plan, base, target) = planned(&v.old, &v.new);
@@ -342,12 +349,25 @@ fn a_wrong_old_folder_is_not_used_and_a_changed_target_is_refused() {
     bytes[5] ^= 1;
     std::fs::write(&big, bytes).unwrap();
     let out = MemoryBlobs::new();
-    let run = |ctx: &OpContext, old| refine(plan.clone(), &base, &target, new_dir.path(), old, Effort::Fast, &out, ctx);
+    let run = |ctx: &OpContext, old| {
+        refine(plan.clone(), &base, &target, &files_in(new_dir.path()), old, Effort::Fast, &out, ctx)
+    };
     // Fast only looks at files with at least 1 MiB of blobs.
-    assert!(run(&OpContext::detached(), OldData::Folder(old_dir.path())).is_ok());
-    let balanced =
-        |old| refine(plan.clone(), &base, &target, new_dir.path(), old, Effort::Balanced, &out, &OpContext::detached());
-    let error = balanced(OldData::Folder(old_dir.path())).unwrap_err();
+    assert!(run(&OpContext::detached(), OldData::Files(&files_in(old_dir.path()))).is_ok());
+    let balanced = |old| {
+        refine(
+            plan.clone(),
+            &base,
+            &target,
+            &files_in(new_dir.path()),
+            old,
+            Effort::Balanced,
+            &out,
+            &OpContext::detached(),
+        )
+    };
+    let old_files = files_in(old_dir.path());
+    let error = balanced(OldData::Files(&old_files)).unwrap_err();
     assert_eq!(error.kind(), ErrorKind::SourceChanged);
     let set = signatures(&v.old);
     assert_eq!(balanced(OldData::Signatures(&set)).unwrap_err().kind(), ErrorKind::SourceChanged);
@@ -355,8 +375,16 @@ fn a_wrong_old_folder_is_not_used_and_a_changed_target_is_refused() {
     let cancel = CancelToken::new();
     cancel.cancel();
     let ctx = OpContext::new(std::sync::Arc::new(|_| {}), cancel);
-    let error =
-        refine(plan.clone(), &base, &target, new_dir.path(), OldData::Signatures(&set), Effort::Balanced, &out, &ctx);
+    let error = refine(
+        plan.clone(),
+        &base,
+        &target,
+        &files_in(new_dir.path()),
+        OldData::Signatures(&set),
+        Effort::Balanced,
+        &out,
+        &ctx,
+    );
     assert_eq!(error.unwrap_err().kind(), ErrorKind::Cancelled);
 }
 
@@ -376,7 +404,7 @@ fn edited_regions(size: usize, edits: usize) -> Versions {
 
 fn regions_are_found(v: &Versions, edits: u64) {
     let dir = v.old.materialize();
-    let (plan, blobs, target) = refined(v, OldData::Folder(dir.path()), Effort::Balanced);
+    let (plan, blobs, target) = refined(v, OldData::Files(&files_in(dir.path())), Effort::Balanced);
     // The inserted bytes and a little for each of the scattered ones.
     assert!(plan.stats.needed_bytes < edits * 4500, "{:?}", plan.stats);
     common::rebuild(&v.old, &plan, &target, &blobs);
@@ -397,7 +425,7 @@ fn files_beyond_every_memory_limit_are_handled() {
     let v = Versions { old: Tree::new().file("f", old), new: Tree::new().file("f", new) };
     let dir = v.old.materialize();
     for effort in [Effort::Fast, Effort::Balanced] {
-        let (plan, blobs, target) = refined(&v, OldData::Folder(dir.path()), effort);
+        let (plan, blobs, target) = refined(&v, OldData::Files(&files_in(dir.path())), effort);
         assert!(plan.stats.needed_bytes < 2 << 20, "{:?}", plan.stats);
         common::rebuild(&v.old, &plan, &target, &blobs);
     }
@@ -419,7 +447,7 @@ fn hopeless_files_are_given_up() {
     drop(file);
     let out = MemoryBlobs::new();
     let run = |ctx: &OpContext| {
-        refine(plan.clone(), &base, &target, dir.path(), OldData::Signatures(&set), Effort::Fast, &out, ctx)
+        refine(plan.clone(), &base, &target, &files_in(dir.path()), OldData::Signatures(&set), Effort::Fast, &out, ctx)
     };
     // Parts that were already under way may reach the missing end.
     match run(&OpContext::detached()) {
@@ -446,8 +474,9 @@ fn refining_stops_when_cancelled_under_way() {
         stop.cancel();
     };
     let ctx = OpContext::new(std::sync::Arc::new(sink), cancel);
-    let old = OldData::Folder(old_dir.path());
-    let result = refine(plan, &base, &target, new_dir.path(), old, Effort::Balanced, &MemoryBlobs::new(), &ctx);
+    let old = OldData::Files(&files_in(old_dir.path()));
+    let result =
+        refine(plan, &base, &target, &files_in(new_dir.path()), old, Effort::Balanced, &MemoryBlobs::new(), &ctx);
     assert_eq!(result.unwrap_err().kind(), ErrorKind::Cancelled);
     assert!(reports.load(std::sync::atomic::Ordering::SeqCst) < 200, "most files were never compared");
 }
@@ -469,11 +498,11 @@ proptest! {
         let plan = plan(&base, &target).unwrap();
         let (old_dir, new_dir) = (old.materialize(), new.materialize());
         let set = signatures(&old);
-        for old_data in [OldData::Folder(old_dir.path()), OldData::Signatures(&set)] {
+        for old_data in [OldData::Files(&files_in(old_dir.path())), OldData::Signatures(&set)] {
             let blobs = new.blobs(TEST_CHUNKING);
             let ctx = OpContext::detached();
             let refined =
-                refine(plan.clone(), &base, &target, new_dir.path(), old_data, Effort::Balanced, &blobs, &ctx).unwrap();
+                refine(plan.clone(), &base, &target, &files_in(new_dir.path()), old_data, Effort::Balanced, &blobs, &ctx).unwrap();
             refined.validate(&base, &target).unwrap();
             prop_assert!(refined.stats.needed_bytes <= plan.stats.needed_bytes);
             common::rebuild(&old, &refined, &target, &blobs);

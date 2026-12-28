@@ -58,7 +58,9 @@ use udm_api::{
     PeerRef, Presence, Role, SharePreview, ShareRequest, SharedItem,
 };
 use udm_core::release::SignedBytes;
-use udm_core::{BuildId, CollectionId, DeviceId, Error, ErrorKind, GroupId, JobId, Manifest, OpContext, Result};
+use udm_core::{
+    BuildId, CollectionId, DeviceId, Error, ErrorKind, GroupId, JobId, Manifest, OpContext, RelPath, Result,
+};
 use udm_network::{LandingStore, RemoteBlobs};
 use udm_sharing::{Evidence, Identity, VerifiedRelease};
 use udm_storage::{Device, SharedWith};
@@ -337,6 +339,22 @@ pub(crate) fn rules_changed(engine: &Inner, id: CollectionId) {
 /// Whether a device can be reached now. Cheap: called for lists.
 pub(crate) fn presence(engine: &Inner, device: DeviceId) -> Presence {
     node::presence(engine, device)
+}
+
+/// Whether a file's name suggests something private.
+pub(crate) fn looks_private(path: &RelPath) -> bool {
+    publish::looks_private(path)
+}
+
+/// A device that signed something, as far as it is one to name: the name is
+/// empty unless it is a friend or a member of one of the groups.
+pub(crate) fn signer(engine: &Inner, device: DeviceId) -> Result<PeerRef> {
+    let known = facts(engine)?.contacts().contains(&device);
+    let name = match engine.db.device(device)? {
+        Some(record) if known => record.name,
+        _ => String::new(),
+    };
+    Ok(PeerRef { id: device, name, presence: presence(engine, device) })
 }
 
 /// Who an item is shared with.

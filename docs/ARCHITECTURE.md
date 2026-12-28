@@ -105,19 +105,21 @@ pub enum Effort { Fast, Balanced, Maximum }
 pub struct FileSignature; pub struct SignatureSet; // serde, bounded, validated
 
 /// Tries to replace expensive `Assemble` entries by smaller `Delta` entries. Delta blobs go to `out`.
-pub fn refine(plan: UpdatePlan, base: &Manifest, target: &Manifest, target_root: &Path, old: OldData, effort: Effort,
-              out: &dyn BlobSink, ctx: &OpContext) -> Result<UpdatePlan>;
-pub enum OldData<'a> { None, Signatures(&'a SignatureSet), Folder(&'a Path) }
+pub fn refine(plan: UpdatePlan, base: &Manifest, target: &Manifest, target_files: &dyn FileTree, old: OldData,
+              effort: Effort, out: &dyn BlobSink, ctx: &OpContext) -> Result<UpdatePlan>;
+pub enum OldData<'a> { None, Signatures(&'a SignatureSet), Files(&'a dyn FileTree) }
 
 pub fn decode(codec: DeltaCodec, source: &mut (impl Read + Seek), delta: &[u8], expected_len: u64, out: &mut impl Write) -> Result<()>;
 ```
 
+`udm_core::FileTree` is where the files of a version are read from, at any position: a folder (`SafeRoot`), or a version put together by the engine from a folder and stored blocks. Whoever reads checks what it gets against the manifest.
+
 ### udm-patch
 
 ```rust
-pub struct PatchInputs<'a> { pub base: &'a Manifest, pub target: &'a Manifest, pub target_root: &'a Path, pub old: OldData<'a>,
+pub struct PatchInputs<'a> { pub base: &'a Manifest, pub target: &'a Manifest, pub target_files: &'a dyn FileTree, pub old: OldData<'a>,
                              pub effort: Effort, pub claims: Vec<VersionClaim>, pub release: Option<SignedBytes>, pub collection: Option<CollectionId> }
-pub fn create(inputs: PatchInputs, output: &Path, ctx: &OpContext) -> Result<PatchReport>;   // writes a temporary file, then renames
+pub fn create(inputs: PatchInputs, output: &Path, ctx: &OpContext) -> Result<PatchReport>;   // writes a temporary file, then renames; never replaces a file
 
 pub struct PatchFile; // impl BlobSource
 impl PatchFile {
@@ -189,13 +191,13 @@ Repositories on `Database` cover collections, installations, builds and manifest
 | Module | Responsibility |
 | --- | --- |
 | `config` | `EngineConfig { data_dir, cache_dir, keys, network, .. }`. Defaults: `%APPDATA%\UDM` (database), `%LOCALAPPDATA%\UDM` (scan cache, history, logs, app updates). Tests pass temporary folders and an in-memory key store. A lock file in `data_dir` allows one engine at a time (`ErrorKind::Busy`) |
-| `jobs` | Runs work on threads, one exclusive job per folder (others are `Queued`), pause, cancel, smoothed speed, at most ten events a second per job, history |
+| `jobs` | Runs work on threads, one exclusive job per folder (others are `Queued`), pause, cancel, retry and dismiss, smoothed speed and progress of the whole job, at most ten events a second per job, history |
 | `items` | Library, adding, scanning, checking, watching folders, status |
 | `versions` | `VersionInfo` and labels from claims, relations, dates, offers and what is stored |
 | `target` | Turns an `UpdateSource` into installed version, target version and data sources |
 | `update` | Preview, install, recovery, following a publisher |
 | `packages` | Add-ons and profiles |
-| `patches` | Creating and inspecting patches, version information files |
+| `patches` | Creating patches between any two local versions, inspecting them, version information files |
 | `keeping` | Retention, ownership of stored chunks, clean-up, storage overview |
 | `sharing` | Identity, friends, groups, invitations, sharing, the `Host` for peers, exchange of offers and metadata |
 | `settings`, `app_update`, `diagnostics` | As named |
@@ -203,7 +205,7 @@ Repositories on `Database` cover collections, installations, builds and manifest
 
 Conventions, lock order and the steps of each use case are in `crates/engine/README.md`.
 
-**Where things are.** The database holds everything that is recorded about items, versions, people and jobs. Beside it, in `data_dir`: `folders/` (what has to be known about a folder that no longer holds what was installed), `outside/` (running updates of folders that are not in the library), `sharing.dat` (addresses, invitations, trust, and who still has to be told something) and `app-update.json`. They belong together and are moved or backed up together. In `cache_dir` only the kept versions are not replaceable.
+**Where things are.** The database holds everything that is recorded about items, versions, people and jobs. Beside it, in `data_dir`: `folders/` (what has to be known about a folder that no longer holds what was installed), `outside/` (running updates of folders that are not in the library), `sharing.dat` (addresses, invitations, trust, and who still has to be told something), `app-update.json` and `speeds.json` (measured write and download speed, for estimates; may be lost). They belong together and are moved or backed up together. In `cache_dir` only the kept versions are not replaceable.
 
 **Tracked files.** The rules of an item say what a scan leaves out. The files of the installed version and of its add-ons are tracked even if a rule matches them (`ScopeMatcher::including`): a version from before the rule, or from somebody without it, would otherwise look damaged as soon as it is installed.
 
@@ -221,7 +223,13 @@ Conventions, lock order and the steps of each use case are in `crates/engine/REA
 
 A failed or cancelled update leaves the folder as it was. Its intent goes back to *Fetching* and keeps what was downloaded for the next attempt, for 30 days; one that had nothing to download is dropped, at the latest at the next start.
 
-On start, and before any job that relies on what is recorded, an *Applying* intent without an interrupted transaction is settled by comparing the folder with the target: either the state is recorded after all or the update never took place. An interrupted transaction waits for the user's decision (`NeedsRecovery`): continue, or put the originals back.
+On start, and before any job that relies on what is recorded, an *Applying* intent without an interrupted transaction is settled by comparing the folder with the target: either the state is recorded after all or the update never took place. An interrupted transaction waits for the user's decision (`NeedsRecovery`): continue, or put the originals back. If the intent of a transaction that is over cannot be read, the user can have the folder recorded as it is. If the journal in the folder cannot be read, the app can do neither, and says so.
+
+**Trying again.** Whoever starts a job says how to start it again; that recipe calls the same function, so the request is checked afresh. It is kept in memory only, so tasks of an earlier run cannot be retried. An install is previewed again and goes on only if the version, the folder's part, the conflicts and the add-ons it switches off are what was shown the first time, and if it would not download more. A first install that is undone removes the folders it created, as far as they are empty.
+
+**Progress of the whole job.** A job announces its steps with weights; each step names the phases it goes through. The weights are expected times where sizes and measured speeds are known and fixed proportions otherwise. The value never goes back.
+
+**Creating a patch.** Each side is a folder, or a version of a library item. A version's files are read from the folder where it has them and otherwise block by block from the folder and the chunk store; nothing is written for that. The new side must be complete, or the job fails: every block is checked against the version's list, so the patch cannot hold anything else. A folder of the library stands for the version it holds, without add-ons and without the user's own files, which must not reach others by accident. An update of either side that finished on disk but was not written down is settled first; one that stopped halfway has to be finished by the user. The patch is written under another name and renamed without replacing anything. Both folders are held while it is made.
 
 **Available offline** means that every block is in the chunk store or in files of the installed version. The user's own files in the folder do not count, since they can go without anyone being asked.
 
@@ -240,7 +248,7 @@ On start, and before any job that relies on what is recorded, an *Applying* inte
 Used only by `udm-engine`. Their public interface is documented in each crate's `lib.rs`.
 
 - **sharing**: device identity in the OS credential store; signed release records; groups as hash-linked signed logs with roles and revocation; invitations; `may_download(device, collection)` and similar decisions.
-- **network**: iroh endpoints, one versioned protocol, a `Host` trait that authorises every request, multi-source download with resume into any `LandingStore`. `Settings::port` asks for the port of the last run, so that friends find the device again without a relay; if it is taken, any other is used. `Node::has_relay` tells whether a relay is connected.
+- **network**: iroh endpoints, mDNS on the local network (`iroh-mdns-address-lookup`, only while sharing and the setting are on), one versioned protocol, a `Host` trait that authorises every request, multi-source download with resume into any `LandingStore`. `Settings::port` asks for the port of the last run, so that friends find the device again without a relay; if it is taken, any other is used. `Node::has_relay` tells whether a relay is connected.
 - **integrations**: Steam discovery, version detection (launcher, executable resource, version files), folder watching with a settle period.
 - **updater**: signed application releases, verified before a separate small executable swaps the files. The app calls `confirm_started` at every start, once its data is open, and ends or pauses all jobs before it hands over.
 
@@ -254,5 +262,5 @@ All framed records are `magic | version | postcard | BLAKE3` through `udm_core::
 | --- | --- |
 | Patch files | May come from anyone. Only data and plans; validated against both manifests; every blob and final file is hashed |
 | Peers | Authenticated by device key; each request is authorised against the collection. A hash is not a permission |
-| Version claims | Always attributed. A received claim can never be "official"; only a release signed by someone who may publish is |
+| Version claims | Always attributed. A received claim can never be "official"; only a release signed by someone who may publish is. It outranks what the user enters, except for a release of this device: what its user says later corrects it |
 | App updates | Signed by a separate release key. Never obtained from peers, groups or patches |

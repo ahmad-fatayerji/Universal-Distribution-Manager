@@ -72,6 +72,31 @@ fn what_was_downloaded_for_an_update_that_was_undone_is_not_downloaded_again() {
     assert_folder(&sam.path("App"), &version(1));
 }
 
+/// The user agreed to an update without a download.
+#[test]
+fn a_retried_update_does_not_download_more_than_was_shown() {
+    let (alex, sam, id) = shared();
+    publish(&alex, &sam, id, &version(2), "2", &[build(&version(1))]);
+    people::version(&sam, id, "2");
+    install(&sam, &preview(&sam, kept_version(id, &version(2))));
+    install(&sam, &preview(&sam, kept_version(id, &version(1))));
+    let shown = preview(&sam, kept_version(id, &version(2)));
+    assert_eq!((shown.download_bytes, shown.unavailable_bytes), (0, 0), "it is kept here");
+    let held = fs::OpenOptions::new();
+    let held = std::os::windows::fs::OpenOptionsExt::share_mode(held.clone().read(true), 0)
+        .open(sam.path("App").join("app.exe"))
+        .unwrap();
+    let first = sam.engine.install(request(&shown, true, ConflictChoice::Stop)).unwrap();
+    assert_eq!(failure(sam.finish(first)), ErrorKind::FileInUse);
+    drop(held);
+    sam.done(sam.engine.remove_kept_version(id, build(&version(2))).unwrap());
+    let again = sam.engine.retry_job(first).unwrap();
+    assert_eq!(failure(sam.finish(again)), ErrorKind::SourceChanged);
+    assert_folder(&sam.path("App"), &version(1));
+    let shown = preview(&sam, kept_version(id, &version(2)));
+    assert!(shown.download_bytes > 0, "that would have been downloaded");
+}
+
 /// The patch file is gone, but somebody has the version. That helps with whole
 /// blocks, while differences are only in the patch.
 #[test]
@@ -216,7 +241,10 @@ fn a_patch_with_a_release_of_the_publisher_tells_its_name_and_order_without_a_ne
 
     sam.reopen();
     let info = sam.engine.inspect_patch(&file).unwrap();
-    assert_eq!((info.publisher, info.label.as_deref()), (Some(id_of(&alex)), Some("V2.0")));
+    assert_eq!(
+        (info.publisher.map(|publisher| (publisher.id, publisher.name)), info.label.as_deref()),
+        (Some((id_of(&alex), "Alex".to_owned())), Some("V2.0"))
+    );
     let shown = preview(&sam, UpdateSource::Patch { file, folder: sam.path("App") });
     assert!(matches!(shown.relationship, Relationship::Newer(_)), "{:?}", shown.relationship);
     assert_eq!(shown.to.title.as_deref(), Some("V2.0"));
@@ -260,7 +288,7 @@ fn a_shared_version_whose_only_source_is_gone_is_shown_as_not_available() {
     shut(&alex, &sam);
     let shown = preview(&sam, UpdateSource::Version { item: id, build: offer.versions[0].build });
     assert_eq!((shown.download_bytes, shown.unavailable_bytes), (shown.full_size, shown.full_size));
-    assert!(!shown.can_install());
+    assert!(!shown.can_install(true));
     let job = sam.engine.install(request(&first, false, ConflictChoice::Stop));
     let kind = match job {
         Ok(job) => failure(sam.finish(job)),

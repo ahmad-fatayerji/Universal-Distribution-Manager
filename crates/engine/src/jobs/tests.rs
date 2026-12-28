@@ -3,6 +3,7 @@ use std::sync::mpsc;
 
 use udm_api::{Backend, Event};
 use udm_core::Phase;
+use udm_core::testkit::{TEST_CHUNKING, Tree, random_bytes};
 
 use super::*;
 use crate::testing::{TestEngine, wait_for};
@@ -309,4 +310,104 @@ fn pausing_reaches_the_download() {
     t.engine.cancel_job(id).unwrap();
     paused(false);
     assert!(matches!(t.finish(id), JobState::Cancelled));
+}
+
+fn removed(events: &mut udm_api::EventReceiver) -> Vec<JobId> {
+    let ids = std::iter::from_fn(|| events.try_recv().ok()).filter_map(|event| match event {
+        Event::JobsRemoved(ids) => Some(ids),
+        _ => None,
+    });
+    ids.flatten().collect()
+}
+
+#[test]
+fn whoever_shows_the_list_hears_which_old_jobs_fall_out_of_it() {
+    let t = TestEngine::new();
+    let quick = || start(t.inner(), JobSpec::new(JobKind::Scan, "quick"), |_, _| Ok(JobOutcome::Done));
+    let ids: Vec<JobId> = (0..FINISHED_KEPT)
+        .map(|_| {
+            let id = quick();
+            t.done(id);
+            id
+        })
+        .collect();
+    let mut events = t.engine.subscribe();
+    let last = [quick(), quick()];
+    last.iter().for_each(|id| _ = t.done(*id));
+    wait_for("the oldest to go", || (t.engine.jobs().unwrap().len() == FINISHED_KEPT).then_some(()));
+    assert_eq!(removed(&mut events), ids[..2]);
+}
+
+/// A plan that names a phase which the work does not go through, or leaves out
+/// one that it does, does not come near the end.
+#[test]
+fn every_kind_of_job_comes_to_the_end_of_its_plan() {
+    let t = TestEngine::new();
+    // How far the whole was when the work ended.
+    let ended = |what: &str, job: JobId| {
+        let outcome = t.done(job);
+        let table = t.inner().jobs.table.lock();
+        let live = table.jobs.iter().find(|entry| entry.info.id == job).unwrap().live.lock().snapshot();
+        let overall = live.overall.unwrap_or_else(|| panic!("{what} says nothing about the whole"));
+        assert!((0.9..=1.0).contains(&overall), "{what} ended at {overall}: {:?}", live.progress);
+        outcome
+    };
+    let version = |n: u64| {
+        Tree::new()
+            .file("same.bin", random_bytes(1, 600_000))
+            .file("data.bin", random_bytes(n, 900_000))
+            .file(&format!("only{n}.bin"), random_bytes(n + 50, 40_000))
+    };
+    let app = t.folder("App", &version(1));
+    let request = udm_api::AddFolder { path: app.clone(), name: "App".into(), exclude: Vec::new() };
+    let (id, first_scan) = t.engine.add_folder(request).unwrap();
+    ended("the first scan", first_scan);
+    std::fs::write(app.join("same.bin"), random_bytes(1, 600_000)).unwrap();
+    ended("a scan", t.engine.scan(id).unwrap());
+    ended("a check of all files", t.engine.check_files(id).unwrap());
+
+    let output = t.path("up.udmpatch");
+    let request = udm_api::CreatePatch {
+        new: udm_api::PatchTarget::Folder(t.folder("New", &version(2))),
+        base: udm_api::PatchBase::OldFolder(app.clone()),
+        output: output.clone(),
+        preset: udm_api::Preset::Balanced,
+        label: None,
+        notes: String::new(),
+    };
+    ended("a patch", t.engine.create_patch(request).unwrap());
+    ended("a file list", t.engine.export_file_list(id, &t.path("App.udmlist")).unwrap());
+
+    let source = udm_api::UpdateSource::Patch { file: output, folder: app.clone() };
+    let JobOutcome::Preview(shown) = ended("a preview", t.engine.preview_update(source).unwrap()) else { panic!() };
+    let request =
+        udm_api::InstallRequest { preview: shown.id, keep_previous: true, conflicts: udm_api::ConflictChoice::Stop };
+    ended("an install", t.engine.install(request).unwrap());
+
+    let from = udm_api::PackageSource::Folder(t.folder("Maps", &Tree::new().file("m.bin", random_bytes(9, 700_000))));
+    ended("a look at an add-on", t.engine.preview_import(id, from.clone()).unwrap());
+    let request = udm_api::ImportPackage { item: id, name: "Maps".into(), from, leave_out: Vec::new() };
+    let JobOutcome::PackageImported(package) = ended("an add-on", t.engine.import_package(request).unwrap()) else {
+        panic!()
+    };
+    ended("an exported add-on", t.engine.export_package(package, &t.path("Maps.udmpkg")).unwrap());
+
+    let kept = version(1).manifest(TEST_CHUNKING).build_id();
+    ended("removing a kept version", t.engine.remove_kept_version(id, kept).unwrap());
+    std::fs::rename(&app, t.path("Moved")).unwrap();
+    ended("a moved folder", t.engine.relocate_item(id, &t.path("Moved")).unwrap());
+}
+
+#[test]
+fn a_job_that_was_started_again_counts_even_if_the_old_entry_is_gone() {
+    let t = TestEngine::new();
+    // Somebody clears the list at that very moment.
+    let spec = JobSpec::new(JobKind::Scan, "again").retry(|engine| {
+        clear_finished(engine)?;
+        Ok(start(engine, JobSpec::new(JobKind::Scan, "again"), |_, _| Ok(JobOutcome::Done)))
+    });
+    let failed = start(t.inner(), spec, |_, _| Err(Error::new(ErrorKind::Io, "the drive was away")));
+    assert!(matches!(t.finish(failed), JobState::Failed(_)));
+    let again = t.engine.retry_job(failed).unwrap();
+    assert!(matches!(t.done(again), JobOutcome::Done));
 }

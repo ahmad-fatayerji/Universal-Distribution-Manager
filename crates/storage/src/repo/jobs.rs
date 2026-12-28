@@ -68,6 +68,10 @@ impl Database {
         })
     }
 
+    pub fn remove_job(&self, id: JobId) -> Result<()> {
+        self.write(|tx| execute(tx, "DELETE FROM jobs WHERE id = ?1", [id.0.as_bytes()]).map(drop))
+    }
+
     pub fn clear_job_history(&self) -> Result<()> {
         self.write(|tx| execute(tx, "DELETE FROM jobs", []).map(drop))
     }

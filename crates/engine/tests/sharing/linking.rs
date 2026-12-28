@@ -59,6 +59,7 @@ fn everything_an_item_has_here_goes_on_when_it_is_linked() {
         item: theirs,
         name: "Extra".into(),
         from: PackageSource::Folder(sam.folder("overlay", &overlay)),
+        leave_out: Vec::new(),
     };
     let JobOutcome::PackageImported(package) = sam.done(sam.engine.import_package(request).unwrap()) else {
         panic!("no add-on")

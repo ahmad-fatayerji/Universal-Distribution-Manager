@@ -1,14 +1,20 @@
 //! Quiet work that is not a job the user sees: comparing a changed folder and
-//! working out download sizes. One thread, each task queued at most once.
+//! working out download sizes. One thread, each task queued at most once. While
+//! it has nothing to do, it also notices when something is due again.
 
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
 
 use parking_lot::{Condvar, Mutex};
 use udm_core::{CancelToken, CollectionId, Error, OpContext, Progress, Result};
 
-use crate::{Inner, items, keeping, versions};
+use crate::{Inner, app_update, items, keeping, versions};
+
+/// How often it looks whether something is due. Not one long wait, which would
+/// not notice the time that the computer slept.
+const TICK: Duration = Duration::from_secs(60 * 60);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Task {
@@ -18,6 +24,8 @@ pub(crate) enum Task {
     Measure(CollectionId),
     /// See [`keeping::free_space`].
     FreeSpace,
+    /// See [`app_update::look_if_due`].
+    Daily,
 }
 
 #[derive(Default)]
@@ -32,6 +40,7 @@ pub(crate) struct Background {
 struct Queue {
     tasks: VecDeque<Task>,
     stopped: bool,
+    due: Option<Instant>,
 }
 
 impl Background {
@@ -75,6 +84,7 @@ impl Background {
 
     fn next(&self) -> Option<Task> {
         let mut queue = self.queue.lock();
+        let due = *queue.due.get_or_insert_with(|| Instant::now() + TICK);
         loop {
             if queue.stopped {
                 return None;
@@ -82,7 +92,10 @@ impl Background {
             if let Some(task) = queue.tasks.pop_front() {
                 return Some(task);
             }
-            self.wake.wait(&mut queue);
+            if self.wake.wait_until(&mut queue, due).timed_out() {
+                queue.due = None;
+                return Some(Task::Daily);
+            }
         }
     }
 }
@@ -92,6 +105,7 @@ fn run(engine: &Arc<Inner>) {
         let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match task {
             Task::Compare(collection) => items::observe::compare(engine, collection).map(drop),
             Task::Measure(collection) => versions::measure::measure(engine, collection),
+            Task::Daily => app_update::look_if_due(engine),
             Task::FreeSpace => {
                 let ctx = OpContext::new(Arc::new(|_: Progress| {}), engine.jobs.background.cancel.clone());
                 keeping::free_space(engine, &ctx)

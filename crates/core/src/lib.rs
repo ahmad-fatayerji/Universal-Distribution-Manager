@@ -22,7 +22,7 @@ pub mod scope;
 pub mod testkit;
 pub mod version;
 
-pub use blob::{BlobRef, BlobSink, BlobSource, MemoryBlobs};
+pub use blob::{BlobRef, BlobSink, BlobSource, FileTree, MemoryBlobs, TreeFile};
 pub use chunking::{ChunkingParams, chunk_reader};
 pub use error::{Error, ErrorKind, Result};
 pub use hash::{ContentHash, Hasher};

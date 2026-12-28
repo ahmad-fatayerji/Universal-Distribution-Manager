@@ -7,7 +7,7 @@ use std::sync::Arc;
 use udm_api::{CheckReport, FileScope, JobId, JobKind, JobOutcome};
 use udm_core::scope::{ScopeMatcher, TrackedScope};
 use udm_core::{
-    BuildId, ChunkingParams, CollectionId, Error, ErrorKind, Manifest, OpContext, RelPath, Result, VersionClaim,
+    BuildId, ChunkingParams, CollectionId, Error, ErrorKind, Manifest, OpContext, Phase, RelPath, Result, VersionClaim,
 };
 use udm_integrations::{DetectRequest, detect, steam};
 use udm_manifest::{CacheEntry, ScanCache, ScanOptions};
@@ -17,7 +17,7 @@ use udm_storage::VersionEvent;
 use super::memory::OnDisk;
 use super::record::{Cause, NewState, base_from_scan, record_state};
 use super::{ItemRecord, applied, base, check_usable, find, notes, observe, paths};
-use crate::jobs::{self, JobContext, JobSpec};
+use crate::jobs::{self, JobContext, JobSpec, Step};
 use crate::{Inner, keeping, now_unix, sharing, update};
 
 /// Any folder as it is now, reading only files that changed since it was last
@@ -78,7 +78,9 @@ fn check_present(item: &ItemRecord) -> Result<()> {
 pub(crate) fn start(engine: &Arc<Inner>, item: &ItemRecord) -> JobId {
     let id = item.id();
     let spec = JobSpec::new(JobKind::Scan, &item.collection.name).about(id).folder(item.root());
+    let spec = spec.retry(move |engine| scan(engine, id));
     jobs::start(engine, spec, move |engine, job| {
+        job.plan(vec![Step::one(1.0, Phase::Scanning)]);
         update::settle_pending(engine, id, job)?;
         let Recorded { changed, build } = record(engine, id, job)?;
         Ok(JobOutcome::Scanned { changed, build })
@@ -217,11 +219,13 @@ fn claims_for(
 pub(crate) fn check_files(engine: &Arc<Inner>, id: CollectionId) -> Result<JobId> {
     let item = find(engine, id)?;
     let spec = JobSpec::new(JobKind::Check, &item.collection.name).about(id).folder(item.root());
+    let spec = spec.retry(move |engine| check_files(engine, id));
     Ok(jobs::start(engine, spec, move |engine, job| {
         update::settle_pending(engine, id, job)?;
         let item = find(engine, id)?;
         check_usable(engine, &item)?;
         check_present(&item)?;
+        job.plan(vec![Step::one(1.0, Phase::Verifying)]);
         let installed = applied(engine, &item)?
             .ok_or_else(|| Error::new(ErrorKind::NotPossible, "this folder has not been scanned yet"))?;
         let _disk = job.disk()?;
@@ -304,6 +308,10 @@ pub(crate) fn adopt_rules(
         chunking.validate()?;
     }
     let spec = JobSpec::new(JobKind::Scan, &item.collection.name).about(id).folder(item.root());
+    let spec = spec.retry({
+        let scope = scope.clone();
+        move |engine| adopt_rules(engine, id, scope.clone(), chunking)
+    });
     Ok(jobs::start(engine, spec, move |engine, job| {
         update::settle_pending(engine, id, job)?;
         let mut item = find(engine, id)?;
@@ -314,6 +322,7 @@ pub(crate) fn adopt_rules(
         {
             item.installation.chunking = chunking;
         }
+        job.plan(vec![Step::one(1.0, Phase::Scanning)]);
         let save = || engine.db.save_installation(&item.installation);
         // From now on the rules decide, also about files that a version has.
         let Recorded { changed, build } = record_within(engine, &item, &item.rules()?, job, save)?;

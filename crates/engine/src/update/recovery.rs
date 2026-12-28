@@ -8,8 +8,8 @@ use std::sync::Arc;
 use parking_lot::Mutex;
 use udm_api::{InterruptedUpdate, JobId, JobKind, JobOutcome, PeerRef, RecoveryAction};
 use udm_core::{
-    BlobRef, BlobSink, BlobSource, CollectionId, ContentHash, Error, ErrorKind, Manifest, OpContext, RelPath, Result,
-    TransactionId,
+    BlobRef, BlobSink, BlobSource, CollectionId, ContentHash, Error, ErrorKind, Manifest, OpContext, Phase, RelPath,
+    Result, TransactionId,
 };
 use udm_patch::PatchFile;
 use udm_storage::{Owner, chunk_set};
@@ -19,7 +19,7 @@ use super::install::{self, Done};
 use super::intent::{self, Outside, Pending, Stage};
 use super::sources::{self, Sources};
 use crate::items::{self, ItemRecord, notes};
-use crate::jobs::{self, DiskPermit, JobContext, JobSpec, Task};
+use crate::jobs::{self, DiskPermit, JobContext, JobSpec, Step, Task};
 use crate::{Inner, keeping, sharing, versions};
 
 /// Settles what a crash left without a journal; what has one waits for the
@@ -143,6 +143,7 @@ fn settle(engine: &Arc<Inner>, item: &ItemRecord, pending: &Pending, job: &JobCo
         Arc::new(Manifest::empty(installation.chunking))
     };
     if recorded != wanted && !has_finished(before.as_deref(), &applied, &found) {
+        intent::remove_made(item.root(), pending.intent.made_folder.as_deref());
         intent::step_back(engine, id, pending.transaction, pending.base, &pending.intent);
         engine.jobs.background.submit(Task::Compare(id));
         return Ok(());
@@ -169,55 +170,110 @@ fn can_continue(engine: &Inner, item: Option<&ItemRecord>, found: &Interrupted, 
     Ok(versions::offers(engine, item.id())?.iter().any(|(build, _)| *build == pending.base))
 }
 
-/// The journal of a folder, for somebody who has the folder.
-fn journal(root: &Path) -> Option<Interrupted> {
-    interrupted(root).unwrap_or_else(|error| {
-        tracing::warn!(%error, "an interrupted update cannot be read");
-        None
-    })
+/// What the journal of a folder says.
+enum Journal {
+    None,
+    Found(Interrupted),
+    /// It is there and nobody can tell what to do with it.
+    Unreadable,
 }
 
-/// The same for everybody else; `None` also while a job works on it. Looking
-/// takes the folder for a moment, because it must not get in the way of an
-/// update that is just starting.
-fn journal_of(engine: &Arc<Inner>, root: &Path) -> Option<Interrupted> {
-    let _hold = jobs::take_over(engine, root)?;
-    journal(root)
+/// The journal of a folder, for somebody who has the folder.
+fn journal(root: &Path) -> Journal {
+    let error = match interrupted(root) {
+        Ok(found) => return found.map_or(Journal::None, Journal::Found),
+        Err(error) => error,
+    };
+    tracing::warn!(%error, "an interrupted update cannot be read");
+    // Trouble with the drive or another program says nothing about the journal.
+    match error.kind() {
+        ErrorKind::Busy | ErrorKind::Io | ErrorKind::PermissionDenied | ErrorKind::NotFound => Journal::None,
+        _ => Journal::Unreadable,
+    }
+}
+
+/// Whether an update of this folder can neither be finished nor undone, because
+/// its journal cannot be read. For somebody who has the folder.
+pub(crate) fn is_beyond_recovery(root: &Path) -> bool {
+    matches!(journal(root), Journal::Unreadable)
+}
+
+/// The same for everybody else; nothing while a job works on it. Looking takes
+/// the folder for a moment, because it must not get in the way of an update that
+/// is just starting.
+fn journal_of(engine: &Arc<Inner>, root: &Path) -> Journal {
+    jobs::take_over(engine, root).map_or(Journal::None, |_hold| journal(root))
 }
 
 pub(super) fn interrupted_updates(engine: &Arc<Inner>) -> Result<Vec<InterruptedUpdate>> {
     let mut waiting = Vec::new();
     for item in items::records(engine)? {
-        if engine.jobs.active_for(item.id()).is_some() || !items::waits_for_decision(engine, &item) {
+        if engine.jobs.active_for(item.id()).is_some() {
             continue;
         }
-        let Some(found) = journal_of(engine, item.root()) else { continue };
-        let pending = intent::load(engine, found.id)?;
-        let patch = pending.as_ref().and_then(|pending| pending.intent.patch.as_deref());
-        waiting.push(InterruptedUpdate {
-            id: found.id,
+        let listed = |id, started, can_continue, can_restore| InterruptedUpdate {
+            id,
             item: Some(item.id()),
             item_name: item.collection.name.clone(),
             path: item.path(),
-            started: pending.as_ref().map_or(item.collection.created, |pending| pending.updated),
-            can_continue: can_continue(engine, Some(&item), &found, patch)?,
-            can_restore: true,
-        });
+            started,
+            can_continue,
+            can_restore,
+        };
+        if !items::waits_for_decision(engine, &item) {
+            // Without a journal the folder is whole, and only what became of it
+            // is not written down.
+            let can_continue = item.is_present() || item.installation.base_build.is_none();
+            for (id, updated) in intent::unreadable(engine, item.id())? {
+                waiting.push(listed(id, updated, can_continue, false));
+            }
+            continue;
+        }
+        match journal_of(engine, item.root()) {
+            Journal::None => {}
+            // No id can be read from it: the item's stands in for it.
+            Journal::Unreadable => {
+                let id = TransactionId(item.id().0);
+                waiting.push(listed(id, item.collection.created, false, false));
+            }
+            Journal::Found(found) => {
+                // Without a readable record it can only be undone.
+                let (pending, readable) = match intent::load(engine, found.id) {
+                    Ok(pending) => (pending, true),
+                    Err(error) => {
+                        tracing::warn!(%error, "the record of an interrupted update cannot be read");
+                        (None, false)
+                    }
+                };
+                let patch = pending.as_ref().and_then(|pending| pending.intent.patch.as_deref());
+                let started = pending.as_ref().map_or(item.collection.created, |pending| pending.updated);
+                let can_continue = readable && can_continue(engine, Some(&item), &found, patch)?;
+                waiting.push(listed(found.id, started, can_continue, true));
+            }
+        }
     }
     for record in intent::outside(engine) {
         // Added to the library since, and listed as an item.
         if waiting.iter().any(|item| item.id == record.id) {
             continue;
         }
-        let Some(found) = journal_of(engine, &record.root).filter(|found| found.id == record.id) else { continue };
+        let found = match journal_of(engine, &record.root) {
+            Journal::Found(found) if found.id == record.id => Some(found),
+            Journal::Unreadable => None,
+            _ => continue,
+        };
+        let can_continue = match &found {
+            Some(found) => can_continue(engine, None, found, Some(&record.patch))?,
+            None => false,
+        };
         waiting.push(InterruptedUpdate {
-            id: found.id,
+            id: record.id,
             item: None,
             item_name: record.name,
             path: record.root,
             started: record.started,
-            can_continue: can_continue(engine, None, &found, Some(&record.patch))?,
-            can_restore: true,
+            can_continue,
+            can_restore: found.is_some(),
         });
     }
     Ok(waiting)
@@ -239,7 +295,8 @@ fn place(engine: &Arc<Inner>, id: TransactionId) -> Result<Place> {
     }
     // A journal without a record, for example of a folder that was moved here.
     let holds = |item: &ItemRecord| {
-        items::waits_for_decision(engine, item) && journal_of(engine, item.root()).is_some_and(|found| found.id == id)
+        items::waits_for_decision(engine, item)
+            && matches!(journal_of(engine, item.root()), Journal::Found(found) if found.id == id)
     };
     items::records(engine)?.into_iter().find(holds).map(of).ok_or_else(gone)
 }
@@ -259,7 +316,11 @@ pub(super) fn resolve(engine: &Arc<Inner>, id: TransactionId, action: RecoveryAc
         Place::Item(item, root, name) => JobSpec::new(JobKind::Recovery, name).about(*item).folder(root),
         Place::Outside(record) => JobSpec::new(JobKind::Recovery, &record.name).folder(&record.root),
     };
+    let spec = spec.retry(move |engine| resolve(engine, id, action));
     Ok(jobs::start(engine, spec, move |engine, job| {
+        // Whatever is left of rebuilding, replacing and checking.
+        let steps = [(Phase::Rebuilding, 0.6), (Phase::Installing, 0.1), (Phase::Verifying, 0.3)];
+        job.plan(vec![Step::new(1.0, &steps)]);
         match (&place, action) {
             (Place::Item(item, ..), RecoveryAction::Restore) => restore_item(engine, *item, id, job)?,
             (Place::Item(item, ..), RecoveryAction::Continue) => continue_item(engine, *item, id, job)?,
@@ -293,10 +354,16 @@ fn open_patch(path: Option<&Path>) -> Option<Arc<PatchFile>> {
 fn restore_item(engine: &Arc<Inner>, id: CollectionId, transaction: TransactionId, job: &JobContext) -> Result<()> {
     let item = items::find(engine, id)?;
     pending_journal(item.root(), transaction)?;
-    let pending = intent::load(engine, transaction)?;
+    // A record that cannot be read is given up with the update.
+    let pending = intent::load(engine, transaction)
+        .inspect_err(|error| tracing::warn!(%error, "the record of an update cannot be read"))
+        .unwrap_or_default();
     let _serving = sharing::pause_serving(engine, id);
     let _disk = job.disk()?;
     udm_transactions::restore(item.root(), &job.ctx)?;
+    if let Some(pending) = &pending {
+        intent::remove_made(item.root(), pending.intent.made_folder.as_deref());
+    }
     match pending {
         Some(pending) => intent::step_back(engine, id, transaction, pending.base, &pending.intent),
         None => intent::discard(engine, transaction),
@@ -353,8 +420,28 @@ impl BlobSource for Fetching<'_> {
     }
 }
 
+/// Ends an update whose record cannot be read. Its transaction is over, so the
+/// folder is whole: what that holds becomes the version of the item, and what
+/// was saved of the one before is kept with it.
+fn adopt(engine: &Arc<Inner>, item: &ItemRecord, transaction: TransactionId, job: &JobContext) -> Result<()> {
+    let id = item.id();
+    let before = item.installation.base_build;
+    // A first installation can have stopped before there was anything.
+    if before.is_some() || items::observe::has_content(item) {
+        items::scan::record(engine, id, job)?;
+        keeping::settle(engine, id, transaction, before, true)?;
+    }
+    intent::discard(engine, transaction);
+    finished(engine, id);
+    Ok(())
+}
+
 fn continue_item(engine: &Arc<Inner>, id: CollectionId, transaction: TransactionId, job: &JobContext) -> Result<()> {
     let item = items::find(engine, id)?;
+    let unreadable = intent::unreadable(engine, id)?.iter().any(|(unreadable, _)| *unreadable == transaction);
+    if unreadable && !items::needs_recovery(engine, &item) {
+        return adopt(engine, &item, transaction, job);
+    }
     let journal = pending_journal(item.root(), transaction)?;
     let pending = intent::load(engine, transaction)?;
     let lists = pending.as_ref().map(|pending| file_lists(engine, &item, pending)).transpose()?.flatten();

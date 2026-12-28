@@ -6,7 +6,7 @@ use std::fs::{self, File, Metadata};
 use std::io;
 use std::path::{Path, PathBuf};
 
-use udm_core::{Error, ErrorKind, RelPath, Result};
+use udm_core::{Error, ErrorKind, FileTree, RelPath, Result, TreeFile};
 
 #[cfg(windows)]
 mod direct;
@@ -140,6 +140,16 @@ impl SafeRoot {
         let native = self.native(&parent);
         let real = sys::real_path_of_dir(&native).map_err(Error::io("could not open folder", &native))?;
         if is_beneath(&self.real, &real) { Ok(()) } else { Err(escapes(path)) }
+    }
+}
+
+impl FileTree for SafeRoot {
+    fn open(&self, path: &RelPath) -> Result<Box<dyn TreeFile>> {
+        Ok(Box::new(self.open_file(path)?))
+    }
+
+    fn folder(&self) -> Option<&Path> {
+        Some(&self.path)
     }
 }
 

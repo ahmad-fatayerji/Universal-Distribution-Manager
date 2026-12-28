@@ -23,7 +23,7 @@ use crate::items::{self, ItemRecord};
 use crate::jobs::{self, FolderHold, Task};
 use crate::{Inner, update};
 
-pub(crate) use import::{export_package, import_package};
+pub(crate) use import::{export_package, import_package, preview_import};
 
 /// Paths listed by name for a reason or an overlap.
 const EXAMPLES: usize = 20;

@@ -17,6 +17,7 @@ use udm_core::version::{Confidence, MetadataSource, VersionFact};
 use udm_core::{BlobSource, BuildId, CancelToken, ErrorKind, FilePlan, Manifest, OpContext, Progress, VersionClaim};
 use udm_delta::{Effort, FileSignature, OldData, SignatureSet};
 use udm_patch::{PackageFile, PatchFile, PatchInputs, PatchReport, create, export_package};
+use udm_platform::SafeRoot;
 
 struct Made {
     dir: TempDir,
@@ -28,11 +29,20 @@ fn manifest(tree: &Tree) -> Manifest {
     tree.manifest(TEST_CHUNKING)
 }
 
-fn inputs<'a>(base: &'a Manifest, target: &'a Manifest, target_root: &'a Path, old: OldData<'a>) -> PatchInputs<'a> {
+fn files_in(folder: &Path) -> SafeRoot {
+    SafeRoot::open(folder).unwrap()
+}
+
+fn inputs<'a>(
+    base: &'a Manifest,
+    target: &'a Manifest,
+    target_files: &'a SafeRoot,
+    old: OldData<'a>,
+) -> PatchInputs<'a> {
     PatchInputs {
         base,
         target,
-        target_root,
+        target_files,
         old,
         effort: Effort::Balanced,
         claims: Vec::new(),
@@ -47,7 +57,8 @@ fn make(old: &Tree, new: &Tree) -> Made {
     let folder = new.materialize();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("update.udmpatch");
-    let inputs = inputs(&base, &target, folder.path(), OldData::None);
+    let new_files = files_in(folder.path());
+    let inputs = inputs(&base, &target, &new_files, OldData::None);
     let report = create(inputs, &path, &OpContext::detached()).unwrap();
     assert_eq!(report.bytes, fs::metadata(&path).unwrap().len());
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1, "no temporary file stays behind");
@@ -191,7 +202,9 @@ fn deltas_travel_in_the_patch_and_serve_a_renamed_base_file() {
     let (old_dir, new_dir) = (old.materialize(), new.materialize());
     let out = tempfile::tempdir().unwrap();
     let path = out.path().join("d.udmpatch");
-    let request = inputs(&base, &target, new_dir.path(), OldData::Folder(old_dir.path()));
+    let old_files = files_in(old_dir.path());
+    let new_files = files_in(new_dir.path());
+    let request = inputs(&base, &target, &new_files, OldData::Files(&old_files));
     let report = create(request, &path, &OpContext::detached()).unwrap();
     assert_eq!(report.delta_files, 1);
     assert!(report.bytes < 20_000, "{}", report.bytes);
@@ -221,7 +234,8 @@ fn signature_deltas_work_without_the_old_bytes() {
     let new_dir = new.materialize();
     let out = tempfile::tempdir().unwrap();
     let path = out.path().join("s.udmpatch");
-    let request = inputs(&base, &target, new_dir.path(), OldData::Signatures(&set));
+    let new_files = files_in(new_dir.path());
+    let request = inputs(&base, &target, &new_files, OldData::Signatures(&set));
     let report = create(request, &path, &OpContext::detached()).unwrap();
     assert_eq!(report.delta_files, 1);
     let (result, plan) = apply(&path, &old);
@@ -240,7 +254,8 @@ fn metadata_that_compresses_too_well_can_still_be_opened() {
     let raw = 300_000 * 33;
     let out = tempfile::tempdir().unwrap();
     let path = out.path().join("z.udmpatch");
-    let report = create(inputs(&target, &target, out.path(), OldData::None), &path, &OpContext::detached()).unwrap();
+    let report =
+        create(inputs(&target, &target, &files_in(out.path()), OldData::None), &path, &OpContext::detached()).unwrap();
     assert!(report.bytes >= raw);
     assert_eq!(PatchFile::open(&path).unwrap().target(), &target);
 }
@@ -265,9 +280,10 @@ fn every_effort_round_trips_with_either_kind_of_old_data() {
     }
     let mut sizes = Vec::new();
     for effort in [Effort::Fast, Effort::Balanced, Effort::Maximum] {
-        for old_data in [OldData::Folder(old_dir.path()), OldData::Signatures(&set), OldData::None] {
-            let path = out.path().join("p.udmpatch");
-            let request = PatchInputs { effort, ..inputs(&base, &target, new_dir.path(), old_data) };
+        for old_data in [OldData::Files(&files_in(old_dir.path())), OldData::Signatures(&set), OldData::None] {
+            let path = out.path().join(format!("{}.udmpatch", sizes.len()));
+            let new_files = files_in(new_dir.path());
+            let request = PatchInputs { effort, ..inputs(&base, &target, &new_files, old_data) };
             sizes.push(create(request, &path, &OpContext::detached()).unwrap().bytes);
             assert_eq!(apply(&path, &old).0, new);
         }
@@ -299,13 +315,15 @@ fn claims_about_other_versions_are_left_out() {
     let folder = new.materialize();
     let out = tempfile::tempdir().unwrap();
     let path = out.path().join("c.udmpatch");
-    let mut request = inputs(&base, &target, folder.path(), OldData::None);
+    let new_files = files_in(folder.path());
+    let mut request = inputs(&base, &target, &new_files, OldData::None);
     request.claims = vec![claim(base.build_id(), "1"), claim(BuildId([7; 32]), "x"), claim(target.build_id(), "2")];
     create(request, &path, &OpContext::detached()).unwrap();
     let header = PatchFile::open(&path).unwrap().header().clone();
     assert_eq!(header.claims, [claim(base.build_id(), "1"), claim(target.build_id(), "2")]);
 
-    let mut request = inputs(&base, &target, folder.path(), OldData::None);
+    let new_files = files_in(folder.path());
+    let mut request = inputs(&base, &target, &new_files, OldData::None);
     request.claims = vec![claim(base.build_id(), " ")];
     assert_eq!(create(request, &path, &OpContext::detached()).unwrap_err().kind(), ErrorKind::Malformed);
 }
@@ -336,7 +354,8 @@ fn a_changed_source_or_cancellation_leaves_the_output_alone() {
         }),
         cancel,
     );
-    let request = inputs(&base, &big_target, big_folder.path(), OldData::None);
+    let new_files = files_in(big_folder.path());
+    let request = inputs(&base, &big_target, &new_files, OldData::None);
     assert_eq!(create(request, &path, &ctx).unwrap_err().kind(), ErrorKind::Cancelled);
     untouched();
 
@@ -344,13 +363,15 @@ fn a_changed_source_or_cancellation_leaves_the_output_alone() {
     let original = fs::read(&notes).unwrap();
     for changed in [original[..100].to_vec(), scattered(&original, 7)] {
         fs::write(&notes, changed).unwrap();
-        let request = inputs(&base, &target, folder.path(), OldData::None);
+        let new_files = files_in(folder.path());
+        let request = inputs(&base, &target, &new_files, OldData::None);
         let error = create(request, &path, &OpContext::detached()).unwrap_err();
         assert_eq!(error.kind(), ErrorKind::SourceChanged, "{error}");
         untouched();
     }
     fs::remove_file(&notes).unwrap();
-    let request = inputs(&base, &target, folder.path(), OldData::None);
+    let new_files = files_in(folder.path());
+    let request = inputs(&base, &target, &new_files, OldData::None);
     let error = create(request, &path, &OpContext::detached()).unwrap_err();
     assert_eq!(error.kind(), ErrorKind::SourceChanged, "{error}");
     untouched();

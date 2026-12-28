@@ -18,10 +18,20 @@ use crate::layout::{
 /// Content held at once: raw, and compressed until it is written.
 const BUDGET: u64 = 192 << 20;
 
+/// What happens to a file that has the output's name when the container is
+/// complete.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Existing {
+    Replace,
+    /// It stays, and writing fails.
+    Keep,
+}
+
 /// A container being written beside its destination. Dropping it before
 /// [`ContainerWriter::finish`] removes the partial file.
 pub(crate) struct ContainerWriter<'a> {
     output: &'a Path,
+    existing: Existing,
     file: DirectFile,
     temporary: TempPath,
     payload_end: u64,
@@ -29,7 +39,7 @@ pub(crate) struct ContainerWriter<'a> {
 }
 
 impl<'a> ContainerWriter<'a> {
-    pub fn new(output: &'a Path) -> Result<Self> {
+    pub fn new(output: &'a Path, existing: Existing) -> Result<Self> {
         // Not a file that Windows regards as temporary: that would outlast the
         // renaming, and backup programs skip such files.
         let (mut file, temporary) = tempfile::Builder::new()
@@ -39,7 +49,7 @@ impl<'a> ContainerWriter<'a> {
             .map_err(Error::io("could not create", output))?
             .into_parts();
         file.append(&[0; PRELUDE_BYTES]).map_err(Error::io("could not write", output))?;
-        Ok(Self { output, file, temporary, payload_end: PRELUDE_BYTES as u64, features: 0 })
+        Ok(Self { output, existing, file, temporary, payload_end: PRELUDE_BYTES as u64, features: 0 })
     }
 
     /// Writes `blobs`, which must be distinct, grouped into blocks.
@@ -124,7 +134,12 @@ impl<'a> ContainerWriter<'a> {
         ctx.check()?;
         udm_platform::sync(&file, self.output)?;
         drop(file);
-        udm_platform::replace_file(&self.temporary, self.output)?;
+        match self.existing {
+            Existing::Replace => udm_platform::replace_file(&self.temporary, self.output)?,
+            // The file system decides, so nothing can appear there in between.
+            Existing::Keep => udm_platform::move_new(&self.temporary, self.output, true)
+                .map_err(Error::io("could not save", self.output))?,
+        }
         Ok(self.payload_end + prelude.meta_len)
     }
 }
@@ -201,15 +216,9 @@ mod tests {
         assert_eq!(sizes(&[5, t * 20, 5, 6]), [(1, 5), (1, t * 20), (2, 11)]);
     }
 
-    #[test]
-    fn a_failure_while_writing_leaves_nothing_behind() {
-        let dir = tempfile::tempdir().unwrap();
-        let output = dir.path().join("taken");
-        // The output cannot be replaced: it is a folder that is not empty.
-        std::fs::create_dir(&output).unwrap();
-        std::fs::write(output.join("inside"), "x").unwrap();
+    fn write(output: &Path, existing: Existing) -> Result<u64> {
         let ctx = OpContext::detached();
-        let mut writer = ContainerWriter::new(&output).unwrap();
+        let mut writer = ContainerWriter::new(output, existing).unwrap();
         let data = random_bytes(1, 5000);
         let blobs = vec![BlobRef { hash: ContentHash::of(&data), len: 5000 }];
         let read = |(): &mut (), _, into: &mut Vec<u8>| {
@@ -217,10 +226,35 @@ mod tests {
             Ok(())
         };
         let table = writer.pack(blobs, Effort::Fast, false, &ctx, || (), read).unwrap();
-        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
-        assert!(writer.finish(*b"12345678", *b"12345678", 1, &table, 0, &ctx).is_err());
+        assert_eq!(std::fs::read_dir(folder_of(output)).unwrap().count(), 2);
+        writer.finish(*b"12345678", *b"12345678", 1, &table, 0, &ctx)
+    }
+
+    #[test]
+    fn a_failure_while_writing_leaves_nothing_behind() {
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("taken");
+        // The output cannot be replaced: it is a folder that is not empty.
+        std::fs::create_dir(&output).unwrap();
+        std::fs::write(output.join("inside"), "x").unwrap();
+        for existing in [Existing::Replace, Existing::Keep] {
+            assert!(write(&output, existing).is_err());
+            assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+            assert!(output.join("inside").exists());
+            assert!(ContainerWriter::new(&dir.path().join("no/such/folder/file"), existing).is_err());
+        }
+    }
+
+    #[test]
+    fn a_file_with_the_same_name_is_replaced_only_where_that_is_wanted() {
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("file");
+        std::fs::write(&output, "somebody's").unwrap();
+        let Err(Error::Io { source, .. }) = write(&output, Existing::Keep) else { panic!("it was replaced") };
+        assert_eq!(source.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read(&output).unwrap(), b"somebody's");
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
-        assert!(output.join("inside").exists());
-        assert!(ContainerWriter::new(&dir.path().join("no/such/folder/file")).is_err());
+        let size = write(&output, Existing::Replace).unwrap();
+        assert_eq!(std::fs::metadata(&output).unwrap().len(), size);
     }
 }

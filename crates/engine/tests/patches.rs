@@ -4,7 +4,10 @@ mod updates_support;
 
 use std::path::PathBuf;
 
-use udm_api::{Backend, CreatePatch, PackageSource, PatchBase, Preset, RelationChoice, UpdateSource, VersionEdit};
+use udm_api::{
+    Backend, CreatePatch, JobOutcome, PackageSource, PatchBase, PatchTarget, Preset, RelationChoice, UpdateSource,
+    VersionEdit,
+};
 use udm_core::testkit::{TEST_CHUNKING, Tree, random_bytes};
 use udm_core::version::{MetadataSource, VersionClaim, VersionFact};
 use udm_core::{Confidence, DeviceId, ErrorKind, OpContext, RelPath};
@@ -44,7 +47,7 @@ fn a_patch_is_made_from_an_old_folder_exported_information_or_a_known_version() 
         create(&t, new.clone(), base, &output);
         let info = t.engine.inspect_patch(&output).unwrap();
         assert_eq!((info.from_build, info.to_build), (build(&one), build(&two)));
-        assert_eq!((info.matches, info.publisher), (vec![id], None));
+        assert_eq!((info.matches, info.publisher), (vec![id], None::<udm_api::PeerRef>));
         assert!(info.modified >= 2, "{}", info.modified);
         assert!(info.patch_bytes < info.full_size / 2, "{number}: {}", info.patch_bytes);
     }
@@ -61,7 +64,7 @@ fn what_is_said_about_a_version_travels_with_its_patch() {
     item(&t, &one);
     let output = t.path("named.udmpatch");
     let request = CreatePatch {
-        new_folder: t.folder("new", &two),
+        new: PatchTarget::Folder(t.folder("new", &two)),
         base: PatchBase::OldFolder(t.folder("old", &one)),
         output: output.clone(),
         preset: Preset::MaximumSavings,
@@ -78,11 +81,16 @@ fn what_is_said_about_a_version_travels_with_its_patch() {
     let id = t.engine.library().unwrap()[0].id;
     assert_eq!(t.item(id).version.unwrap().title.as_deref(), Some("December Update"));
 
-    let inside = CreatePatch { output: request.new_folder.join("in.udmpatch"), ..request.clone() };
+    let new = t.path("new");
+    let inside = CreatePatch { output: new.join("in.udmpatch"), ..request.clone() };
     assert_eq!(t.engine.create_patch(inside).unwrap_err().kind(), ErrorKind::NotPossible);
-    let same = CreatePatch { base: PatchBase::OldFolder(request.new_folder.clone()), ..request };
+    let taken = t.engine.create_patch(request.clone()).unwrap_err();
+    assert_eq!(taken.kind(), ErrorKind::NotPossible, "a file is never replaced");
+    let none = t.path("none.udmpatch");
+    let same = CreatePatch { base: PatchBase::OldFolder(new), output: none.clone(), ..request };
     let job = t.engine.create_patch(same).unwrap();
-    assert_eq!(failure(t.finish(job)), ErrorKind::NotPossible);
+    assert!(matches!(t.done(job), JobOutcome::NothingToPatch));
+    assert!(!none.exists());
 }
 
 /// A patch as anybody could make one, with whatever claims.
@@ -92,7 +100,7 @@ fn forged(t: &TestEngine, name: &str, claims: Vec<VersionClaim>) -> PathBuf {
     let inputs = udm_patch::PatchInputs {
         base: &version(1).manifest(TEST_CHUNKING),
         target: &version(2).manifest(TEST_CHUNKING),
-        target_root: &new,
+        target_files: &udm_platform::SafeRoot::open(&new).unwrap(),
         old: OldData::None,
         effort: Effort::Fast,
         claims,
@@ -215,14 +223,28 @@ fn a_patch_never_contains_the_users_own_add_ons_and_never_lands_in_its_folders()
     let with = t.engine.create_profile(id, "Modded", &[package]).unwrap();
     switch(&t, id, Some(with));
     let make = |new_folder: PathBuf, base: PatchBase, output: PathBuf| {
-        let request = CreatePatch { new_folder, base, output, preset: Preset::Fast, label: None, notes: String::new() };
+        let request = CreatePatch {
+            new: PatchTarget::Folder(new_folder),
+            base,
+            output,
+            preset: Preset::Fast,
+            label: None,
+            notes: String::new(),
+        };
         t.engine.create_patch(request)
     };
     let other = t.folder("other", &version(2));
     let out = t.path("out.udmpatch");
+    // The folder with add-ons on stands for the version without them, on either side.
+    for (new, old, expected) in [(t.path("App"), other.clone(), version(1)), (other.clone(), t.path("App"), version(2))]
+    {
+        let output = t.path(&format!("{}.udmpatch", build(&expected)));
+        t.done(make(new, PatchBase::OldFolder(old), output.clone()).unwrap());
+        let patch = udm_patch::PatchFile::open(&output).unwrap();
+        assert_eq!(patch.header().target, build(&expected));
+        assert!(patch.base_plan().files.iter().all(|file| !file.path().as_str().contains("private")));
+    }
     let refused = |result: udm_core::Result<_>| assert_eq!(result.unwrap_err().kind(), ErrorKind::NotPossible);
-    refused(make(t.path("App"), PatchBase::OldFolder(other.clone()), out.clone()));
-    refused(make(other.clone(), PatchBase::OldFolder(t.path("App")), out.clone()));
     let known = PatchBase::KnownVersion { item: id, build: build(&version(1)) };
     // However the folder is spelled.
     let inside = PathBuf::from(other.to_string_lossy().to_uppercase()).join("..").join("OTHER").join("x.udmpatch");
@@ -256,4 +278,192 @@ fn the_relationship_of_a_patch_is_what_the_user_said_about_its_versions() {
         let shown = format!("{:?}", relationship());
         assert!(shown.starts_with(expected), "{choice:?} is shown as {shown}");
     }
+}
+
+/// Makes a patch, and if the two differ, applies it to a folder that holds the
+/// old version.
+#[track_caller]
+fn patch_between(t: &TestEngine, name: &str, new: (PatchTarget, &Tree), old: (PatchBase, &Tree)) {
+    let output = t.path(&format!("{name}.udmpatch"));
+    let (new, expected) = new;
+    let (base, held) = old;
+    let request =
+        CreatePatch { new, base, output: output.clone(), preset: Preset::Balanced, label: None, notes: String::new() };
+    let outcome = t.done(t.engine.create_patch(request).unwrap());
+    if build(expected) == build(held) {
+        assert!(matches!(outcome, JobOutcome::NothingToPatch), "{name}: {outcome:?}");
+        assert!(!output.exists(), "{name}");
+        return;
+    }
+    assert!(matches!(outcome, JobOutcome::PatchCreated(_)), "{name}: {outcome:?}");
+    let header = udm_patch::PatchFile::open(&output).unwrap();
+    assert_eq!((header.header().base, header.header().target), (build(held), build(expected)), "{name}");
+    let folder = t.folder(&format!("{name}-applied"), held);
+    let shown = preview(t, UpdateSource::Patch { file: output, folder: folder.clone() });
+    install(t, &shown);
+    assert_folder(&folder, expected);
+}
+
+fn file_list_of(t: &TestEngine, name: &str, tree: &Tree) -> PathBuf {
+    let path = t.path(&format!("{name}.udmlist"));
+    let list = tree.manifest(TEST_CHUNKING);
+    udm_manifest::file_list::write(&path, &list, &[], &Default::default()).unwrap();
+    path
+}
+
+#[test]
+fn a_patch_is_made_between_any_two_versions_in_both_directions() {
+    let t = TestEngine::new();
+    let (one, two) = (version(1), version(2));
+    let id = item(&t, &one);
+    // Installed: two. Kept: one.
+    let update = from_patch(&t, "setup", &one, &two);
+    install(&t, &preview(&t, update));
+    let app = t.path("App");
+    let outside = t.folder("outside", &one);
+    let targets = [
+        ("folder", PatchTarget::Folder(outside.clone()), &one),
+        ("library folder", PatchTarget::Folder(app.clone()), &two),
+        ("installed", PatchTarget::KnownVersion { item: id, build: build(&two) }, &two),
+        ("kept", PatchTarget::KnownVersion { item: id, build: build(&one) }, &one),
+    ];
+    let bases = [
+        ("folder", PatchBase::OldFolder(outside), &one),
+        ("library folder", PatchBase::OldFolder(app.clone()), &two),
+        ("installed", PatchBase::KnownVersion { item: id, build: build(&two) }, &two),
+        ("kept", PatchBase::KnownVersion { item: id, build: build(&one) }, &one),
+        ("list of one", PatchBase::FileList(file_list_of(&t, "one", &one)), &one),
+        ("list of two", PatchBase::FileList(file_list_of(&t, "two", &two)), &two),
+    ];
+    for (new_name, new, expected) in &targets {
+        for (old_name, old, held) in &bases {
+            let name = format!("{new_name} from {old_name}");
+            patch_between(&t, &name, (new.clone(), expected), (old.clone(), held));
+        }
+    }
+    assert_folder(&app, &two);
+    assert_eq!(t.engine.library().unwrap().len(), 1, "nothing was added to the library");
+}
+
+#[test]
+fn a_patch_of_a_changed_folder_holds_exactly_the_chosen_version_or_is_not_made() {
+    let t = TestEngine::new();
+    let (one, two) = (version(1), version(2));
+    let id = item(&t, &one);
+    let update = from_patch(&t, "setup", &one, &two);
+    install(&t, &preview(&t, update));
+    std::fs::write(t.path("App").join("app.exe"), "changed by hand").unwrap();
+    let kept = PatchTarget::KnownVersion { item: id, build: build(&one) };
+    let installed = PatchTarget::KnownVersion { item: id, build: build(&two) };
+    // What the folder no longer has was saved when the other version was kept.
+    let list = PatchBase::FileList(file_list_of(&t, "two", &two));
+    patch_between(&t, "kept", (kept, &one), (list.clone(), &two));
+    // Nobody has the content that was just overwritten.
+    let output = t.path("installed.udmpatch");
+    let request = CreatePatch {
+        new: installed,
+        base: PatchBase::FileList(file_list_of(&t, "one", &one)),
+        output: output.clone(),
+        preset: Preset::Fast,
+        label: None,
+        notes: String::new(),
+    };
+    let job = t.engine.create_patch(request).unwrap();
+    // Waiting for other programs or devices would not help.
+    assert_eq!(failure(t.finish(job)), ErrorKind::NotPossible);
+    assert!(!t.engine.jobs().unwrap().iter().any(|info| info.id == job && info.can_retry));
+    assert!(!output.exists());
+}
+
+#[test]
+fn versions_of_a_single_file_make_patches_too() {
+    let t = TestEngine::new();
+    let of = |seed| Tree::new().file("disk.img", big(seed));
+    let (one, two) = (of(1), of(2));
+    let folder = t.folder("single", &one);
+    let id = t.add(&folder.join("disk.img"));
+    t.engine.set_retention(id, udm_api::RetentionPolicy::KeepAll).unwrap();
+    let update = patch(&t, "setup", &one, &two);
+    install(&t, &preview(&t, UpdateSource::Patch { file: update, folder: folder.join("disk.img") }));
+    let version = |tree: &Tree| (id, build(tree));
+    for (name, new, old) in [("forward", &two, &one), ("back", &one, &two)] {
+        let (item, wanted) = version(new);
+        let target = PatchTarget::KnownVersion { item, build: wanted };
+        let (item, held) = version(old);
+        let base = PatchBase::KnownVersion { item, build: held };
+        patch_between(&t, name, (target, new), (base, old));
+    }
+}
+
+#[track_caller]
+fn make(t: &TestEngine, new: PatchTarget, base: PatchBase, output: &std::path::Path) -> JobOutcome {
+    let request =
+        CreatePatch { new, base, output: output.to_owned(), preset: Preset::Fast, label: None, notes: String::new() };
+    t.done(t.engine.create_patch(request).unwrap())
+}
+
+/// Nobody else knows a version with somebody's own files in it, and the files
+/// are nobody's business.
+#[test]
+fn the_users_own_files_beside_a_version_never_get_into_its_patch() {
+    let t = TestEngine::new();
+    let (one, two) = (version(1), version(2));
+    item(&t, &one);
+    // Named like anything else, so that no rule leaves it out.
+    let app = t.path("App");
+    std::fs::write(app.join("my diary.dat"), "dear diary").unwrap();
+    let update = from_patch(&t, "setup", &one, &two);
+    install(&t, &preview(&t, update));
+    let old = t.folder("old", &one);
+    let output = t.path("out.udmpatch");
+    make(&t, PatchTarget::Folder(app.clone()), PatchBase::OldFolder(old.clone()), &output);
+    let patch = udm_patch::PatchFile::open(&output).unwrap();
+    assert_eq!(patch.header().target, build(&two));
+    let back = t.path("back.udmpatch");
+    make(&t, PatchTarget::Folder(old), PatchBase::OldFolder(app.clone()), &back);
+    assert_eq!(udm_patch::PatchFile::open(&back).unwrap().header().base, build(&two));
+    assert_eq!(std::fs::read(app.join("my diary.dat")).unwrap(), b"dear diary");
+}
+
+/// What a folder holds is decided when its turn has come, not when the patch
+/// was asked for.
+#[test]
+fn add_ons_that_are_just_being_switched_on_do_not_get_into_a_patch() {
+    let t = TestEngine::new();
+    let id = item(&t, &version(1));
+    let overlay = t.folder("overlay", &Tree::new().file("mods/private.dat", random_bytes(9, 3_000_000)));
+    let package = import(&t, id, "Private", PackageSource::Folder(overlay));
+    let with = t.engine.create_profile(id, "Modded", &[package]).unwrap();
+    let shown = preview(&t, UpdateSource::Profile { item: id, profile: Some(with) });
+    let old = t.folder("old", &version(2));
+    let output = t.path("out.udmpatch");
+    let switching = t.engine.install(request(&shown, true, udm_api::ConflictChoice::Stop)).unwrap();
+    make(&t, PatchTarget::Folder(t.path("App")), PatchBase::OldFolder(old), &output);
+    t.done(switching);
+    assert!(t.path("App").join("mods/private.dat").is_file());
+    let patch = udm_patch::PatchFile::open(&output).unwrap();
+    assert_eq!(patch.header().target, build(&version(1)));
+}
+
+#[test]
+fn a_folder_with_an_interrupted_update_gives_no_patch() {
+    let t = TestEngine::new();
+    let setup = patch(&t, "setup", &version(1), &version(2));
+    // Not in the library, so nothing but its journal tells.
+    let folder = t.folder("elsewhere", &version(1));
+    let shown = preview(&t, UpdateSource::Patch { file: setup, folder: folder.clone() });
+    t.crash_in(udm_core::Phase::Installing);
+    t.finish(t.engine.install(request(&shown, true, udm_api::ConflictChoice::Stop)).unwrap());
+    let output = t.path("out.udmpatch");
+    let request = CreatePatch {
+        new: PatchTarget::Folder(folder),
+        base: PatchBase::OldFolder(t.folder("old", &version(3))),
+        output: output.clone(),
+        preset: Preset::Fast,
+        label: None,
+        notes: String::new(),
+    };
+    let failed = t.finish(t.engine.create_patch(request).unwrap());
+    assert_eq!(failure(failed), ErrorKind::RecoveryRequired);
+    assert!(!output.exists());
 }

@@ -10,12 +10,12 @@ use std::sync::Arc;
 
 use parking_lot::Mutex;
 use udm_api::{Event, JobKind, JobOutcome, Settings};
-use udm_core::{Error, ErrorKind, Result};
+use udm_core::{Error, ErrorKind, JobId, Phase, Result};
 use udm_storage::ChunkStore;
 
 use crate::Inner;
 use crate::items::{self, paths};
-use crate::jobs::{self, JobSpec};
+use crate::jobs::{self, JobSpec, Step};
 
 /// The folder that the kept versions are on their way to.
 #[derive(Default)]
@@ -88,7 +88,7 @@ fn deleted_folder(engine: &Inner) -> Result<Option<PathBuf>> {
 /// Starts the job that moves everything kept to `wanted` (`None`: the default
 /// place) and then records it in the settings. If the folder was deleted, there
 /// is nothing to move, and an empty store is begun in the new place instead.
-pub(crate) fn move_history(engine: &Arc<Inner>, wanted: Option<PathBuf>) -> Result<()> {
+pub(crate) fn move_history(engine: &Arc<Inner>, wanted: Option<PathBuf>) -> Result<JobId> {
     let target = folder_of(engine, wanted.as_ref());
     let moving = {
         let mut destination = engine.keeping.destination.0.lock();
@@ -103,9 +103,14 @@ pub(crate) fn move_history(engine: &Arc<Inner>, wanted: Option<PathBuf>) -> Resu
         check_folder(engine, folder)?;
     }
     let spec = JobSpec::new(JobKind::CleanUp, "Moving kept versions").folder(&target);
-    jobs::start(engine, spec, move |engine, job| {
+    let spec = spec.retry({
+        let wanted = wanted.clone();
+        move |engine| move_history(engine, wanted.clone())
+    });
+    Ok(jobs::start(engine, spec, move |engine, job| {
         let _moving = moving;
         let _disk = job.disk()?;
+        job.plan(vec![Step::one(1.0, Phase::Verifying)]);
         match engine.store() {
             Ok(store) => store.move_to(&target, &job.ctx)?,
             Err(error) => match deleted_folder(engine)? {
@@ -116,8 +121,7 @@ pub(crate) fn move_history(engine: &Arc<Inner>, wanted: Option<PathBuf>) -> Resu
         save_folder(engine, wanted)?;
         engine.emit(Event::StorageChanged);
         Ok(JobOutcome::Done)
-    });
-    Ok(())
+    }))
 }
 
 /// Makes the setting name the folder the store really is in. They differ if the

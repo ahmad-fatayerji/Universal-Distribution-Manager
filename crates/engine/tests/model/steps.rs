@@ -4,8 +4,8 @@ use std::collections::BTreeMap;
 use std::fs;
 
 use udm_api::{
-    Availability, Backend, CreatePatch, ImportPackage, JobOutcome, JobState, PackageSource, PatchBase, Preset,
-    RetentionPolicy, UpdatePreview, UpdateSource,
+    Availability, Backend, CreatePatch, ImportPackage, JobOutcome, JobState, PackageSource, PatchBase, PatchTarget,
+    Preset, RetentionPolicy, UpdatePreview, UpdateSource,
 };
 use udm_core::testkit::{Tree, random_bytes};
 use udm_core::{ErrorKind, JobId, PackageId, ProfileId};
@@ -166,7 +166,10 @@ impl World {
         let conflicts: Vec<String> = preview.conflicts.iter().map(|conflict| conflict.path.to_string()).collect();
         assert_eq!(conflicts, expected.conflicts(goal).into_iter().collect::<Vec<_>>(), "conflicts");
         assert_eq!(preview.dropped_packages.len(), goal.switched_off.len(), "add-ons that no longer fit");
-        assert_eq!((preview.from.build, preview.to.build), (build_of(&expected.base), build_of(&goal.base)));
+        assert_eq!(
+            (preview.from.as_ref().unwrap().build, preview.to.build),
+            (build_of(&expected.base), build_of(&goal.base))
+        );
         assert_eq!(preview.download_bytes, preview.unavailable_bytes, "nobody else is there");
     }
 
@@ -193,7 +196,7 @@ impl World {
         let new_folder = self.test.folder(&format!("new {number}"), &Tree(new.clone()));
         let file = self.test.path(&format!("{number}.udmpatch"));
         let request = CreatePatch {
-            new_folder: new_folder.clone(),
+            new: PatchTarget::Folder(new_folder.clone()),
             base: PatchBase::OldFolder(old_folder.clone()),
             output: file.clone(),
             preset: Preset::Fast,
@@ -291,7 +294,7 @@ impl World {
         };
         let add_on = difference(&expected.base, &wanted);
         self.note(format!("{at}: import {number} with {:?}", add_on.keys().collect::<Vec<_>>()));
-        let request = ImportPackage { item, name: format!("Add-on {number}"), from };
+        let request = ImportPackage { item, name: format!("Add-on {number}"), from, leave_out: Vec::new() };
         let state = self.test.finish(self.test.engine.import_package(request).unwrap());
         if let Some(folder) = folder {
             fs::remove_dir_all(folder).unwrap();

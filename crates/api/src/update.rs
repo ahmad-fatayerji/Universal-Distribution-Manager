@@ -43,6 +43,8 @@ pub struct UpdatePreview {
     /// Size of the complete new version, for an honest comparison.
     pub full_size: u64,
     pub reused_bytes: u64,
+    /// From the speeds measured on this device by earlier installs; `None`
+    /// until there are any that apply.
     pub estimated_seconds: Option<u64>,
 
     pub disk: DiskNeeds,
@@ -175,6 +177,12 @@ pub struct CreatePatch {
 
 /// Both sides of a patch can be any two versions on this PC: folders, or
 /// versions of a library item whose files are here, installed or kept.
+///
+/// The folder of a library item stands for the version of that item that it
+/// holds: without add-ons, and without files that the user put beside it. A
+/// patch of a [`Self::KnownVersion`] holds exactly that version. If files of it
+/// were changed since and no copy is kept, the job fails with
+/// [`udm_core::ErrorKind::NotPossible`] and says so.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PatchTarget {
     Folder(PathBuf),

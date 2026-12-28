@@ -71,6 +71,21 @@ fn a_group_has_roles_and_members_share_with_each_other() {
 }
 
 #[test]
+fn an_owner_hands_the_group_on_before_leaving() {
+    let (owner, heir) = (person("Olga"), person("Hana"));
+    let group = owner.engine.create_group("Crew").unwrap();
+    join(&owner, &heir, group, Role::Member);
+    assert_eq!(owner.engine.leave_group(group).unwrap_err().kind(), ErrorKind::Unauthorized);
+    owner.engine.set_role(group, id_of(&heir), Role::Owner).unwrap();
+    assert_eq!(owner.engine.groups().unwrap()[0].my_role, Role::Admin);
+    wait_for("the new owner to hear of it", || {
+        heir.engine.groups().unwrap().iter().any(|group| group.my_role == Role::Owner).then_some(())
+    });
+    owner.engine.leave_group(group).unwrap();
+    assert!(owner.engine.groups().unwrap().is_empty());
+}
+
+#[test]
 fn a_member_who_may_not_publish_cannot_add_items_but_can_offer_versions() {
     let (owner, member) = (person("Olga"), person("Mia"));
     let group = owner.engine.create_group("Crew").unwrap();

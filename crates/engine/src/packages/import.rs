@@ -1,16 +1,20 @@
 //! Bringing add-ons in, and writing them to a file. Importing stores content and
 //! changes nothing in the item's folder; no add-on is enabled by it.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use udm_api::{Event, ImportPackage, JobId, JobKind, JobOutcome, PackageSource};
+use udm_api::{
+    Event, ImportChange, ImportFile, ImportPackage, ImportPreview, JobId, JobKind, JobOutcome, PackageSource,
+};
 use udm_core::package::{Package, PackageChange};
 use udm_core::scope::TrackedScope;
+use udm_core::version::MAX_NAME_CHARS;
 use udm_core::{
-    BlobRef, BlobSink, BlobSource, Error, ErrorKind, Manifest, OpContext, PackageId, Phase, Progress, Result,
-    TransactionId,
+    BlobRef, BlobSink, BlobSource, CollectionId, Error, ErrorKind, Manifest, OpContext, PackageId, Phase, Progress,
+    RelPath, Result, TransactionId,
 };
 use udm_manifest::FolderBlobs;
 use udm_patch::PackageFile;
@@ -19,12 +23,16 @@ use udm_storage::{Owner, OwnerSink};
 use super::{owner_of, package};
 use crate::items::record::base_from_scan;
 use crate::items::{self, ItemRecord, notes, paths};
-use crate::jobs::{self, JobContext, JobSpec, Task};
+use crate::jobs::{self, JobContext, JobSpec, Step, Task};
 use crate::patches::lies_in;
-use crate::{Inner, now_unix, update};
+use crate::{Inner, now_unix, sharing, update};
 
 /// Threads that read, hash and store blocks.
 const WORKERS: usize = 4;
+
+/// Endings and folders that hold a person's own settings and progress.
+const SETTING_ENDINGS: [&str; 3] = [".ini", ".cfg", ".config"];
+const PRIVATE_FOLDERS: [&str; 7] = ["save", "saves", "savegames", "logs", "log", "settings", "screenshots"];
 
 fn refuse(message: impl Into<String>) -> Error {
     Error::new(ErrorKind::NotPossible, message.into())
@@ -53,13 +61,103 @@ fn check_apart(item: &ItemRecord, folder: &Path) -> Result<PathBuf> {
 pub(crate) fn import_package(engine: &Arc<Inner>, request: ImportPackage) -> Result<JobId> {
     let item = items::find(engine, request.item)?;
     let name = items::add::valid_name(&request.name)?.to_owned();
-    let mut spec = JobSpec::new(JobKind::ImportPackage, &name).about(item.id()).folder(item.root());
-    if let Some(folder) = source_folder(&request.from) {
-        spec = spec.folder(folder);
+    if matches!(request.from, PackageSource::File(_)) && !request.leave_out.is_empty() {
+        return Err(refuse("an add-on file is taken as it is; nothing can be left out"));
     }
+    let spec = spec(JobKind::ImportPackage, &name, &item, &request.from).retry({
+        let request = request.clone();
+        move |engine| import_package(engine, request.clone())
+    });
     Ok(jobs::start(engine, spec, move |engine, job| {
         import(engine, request, name, job).map(JobOutcome::PackageImported)
     }))
+}
+
+pub(crate) fn preview_import(engine: &Arc<Inner>, id: CollectionId, from: PackageSource) -> Result<JobId> {
+    let item = items::find(engine, id)?;
+    let spec = spec(JobKind::Preview, &item.collection.name, &item, &from).retry({
+        let from = from.clone();
+        move |engine| preview_import(engine, id, from.clone())
+    });
+    Ok(jobs::start(engine, spec, move |engine, job| {
+        preview(engine, id, from, job).map(|preview| JobOutcome::ImportPreview(Box::new(preview)))
+    }))
+}
+
+fn spec(kind: JobKind, subject: &str, item: &ItemRecord, from: &PackageSource) -> JobSpec {
+    let spec = JobSpec::new(kind, subject).about(item.id()).folder(item.root());
+    match source_folder(from) {
+        Some(folder) => spec.folder(folder),
+        None => spec,
+    }
+}
+
+/// The item ready to take an add-on, and its version without any.
+fn ready(engine: &Arc<Inner>, id: CollectionId, job: &JobContext) -> Result<(ItemRecord, Arc<Manifest>)> {
+    update::settle_pending(engine, id, job)?;
+    let item = items::find(engine, id)?;
+    items::check_usable(engine, &item)?;
+    let base = items::base(engine, &item)?.ok_or_else(|| refuse("this folder has not been scanned yet"))?;
+    Ok((item, base))
+}
+
+/// Which files an add-on would consist of. Nothing is stored.
+fn preview(engine: &Arc<Inner>, id: CollectionId, from: PackageSource, job: &JobContext) -> Result<ImportPreview> {
+    let (item, base) = ready(engine, id, job)?;
+    let _disk = job.disk()?;
+    job.plan(vec![Step::one(1.0, reading(&from))]);
+    let (changes, suggested_name) = match &from {
+        PackageSource::File(file) => {
+            let opened = PackageFile::open(file)?;
+            opened.verify(&job.ctx)?;
+            let package = opened.package();
+            (package.changes.clone(), package.name.clone())
+        }
+        source => {
+            let found = compare(engine, &item, &base, source, job)?;
+            let name = match source_folder(source).and_then(Path::file_name) {
+                Some(folder) => folder.to_string_lossy().into_owned(),
+                None => format!("{} changes", item.collection.name),
+            };
+            (found.changes, name)
+        }
+    };
+    let file = |change: &PackageChange| {
+        let (kind, bytes) = match change {
+            PackageChange::Add(entry) => (ImportChange::Added, entry.size),
+            PackageChange::Replace { entry, .. } => (ImportChange::Replaced, entry.size),
+            PackageChange::Remove { path, .. } => {
+                (ImportChange::Removed, base.file(path).map_or(0, |original| original.size))
+            }
+        };
+        let path = change.path().clone();
+        ImportFile { looks_private: looks_private(&path), path, change: kind, bytes }
+    };
+    Ok(ImportPreview {
+        item: id,
+        files: changes.iter().map(file).collect(),
+        suggested_name: suggested_name.chars().take(MAX_NAME_CHARS).collect(),
+        from,
+    })
+}
+
+/// The phase in which the add-on's files are looked at.
+fn reading(from: &PackageSource) -> Phase {
+    match from {
+        PackageSource::File(_) => Phase::Verifying,
+        _ => Phase::Scanning,
+    }
+}
+
+/// A save, a setting, a log or credentials, going by the name.
+fn looks_private(path: &RelPath) -> bool {
+    let name = path.file_name().to_lowercase();
+    let folders = path.as_str().to_lowercase();
+    let mut folders = folders.split('/').rev().skip(1);
+    sharing::looks_private(path)
+        || SETTING_ENDINGS.iter().any(|ending| name.ends_with(ending))
+        || name.contains("settings")
+        || folders.any(|folder| PRIVATE_FOLDERS.contains(&folder))
 }
 
 /// The add-on and where the content of its files is.
@@ -69,15 +167,15 @@ struct Read {
 }
 
 fn import(engine: &Arc<Inner>, request: ImportPackage, name: String, job: &JobContext) -> Result<PackageId> {
-    update::settle_pending(engine, request.item, job)?;
-    let item = items::find(engine, request.item)?;
-    items::check_usable(engine, &item)?;
-    let base = items::base(engine, &item)?.ok_or_else(|| refuse("this folder has not been scanned yet"))?;
+    let (item, base) = ready(engine, request.item, job)?;
     let _disk = job.disk()?;
+    let read = Step::one(1.0, reading(&request.from));
+    job.plan(vec![read, Step::one(1.0, Phase::Rebuilding)]);
     let Read { mut package, content } = match &request.from {
         PackageSource::File(file) => from_file(file, &name, job)?,
-        from => from_folder(engine, &item, &base, from, &name, job)?,
+        from => from_folder(engine, &item, &base, from, &request.leave_out, &name, job)?,
     };
+    job.step(1);
     let transaction = TransactionId::new();
     // Keeps clean-up from releasing what is stored before the add-on owns it.
     let claim = engine.update.claim(transaction);
@@ -102,14 +200,20 @@ fn from_file(file: &Path, name: &str, job: &JobContext) -> Result<Read> {
     Ok(Read { package, content: Box::new(opened) })
 }
 
-fn from_folder(
+/// What differs in a folder source.
+struct Compared {
+    folder: PathBuf,
+    found: Arc<Manifest>,
+    changes: Vec<PackageChange>,
+}
+
+fn compare(
     engine: &Inner,
     item: &ItemRecord,
     base: &Manifest,
     from: &PackageSource,
-    name: &str,
     job: &JobContext,
-) -> Result<Read> {
+) -> Result<Compared> {
     let installation = &item.installation;
     let (folder, rules) = match from {
         PackageSource::Folder(folder) => {
@@ -129,19 +233,40 @@ fn from_folder(
             items::scan::read(engine, &folder, &scope, installation.chunking, &job.ctx)?
         }
     };
-    let name = name.to_owned();
-    let package = match from {
-        PackageSource::Folder(_) => Package::from_overlay(name, base, &found),
-        PackageSource::CurrentChanges => {
-            Package::from_difference(name, base, &own_changes(engine, item, base, &found)?)
-        }
-        _ => Package::from_difference(name, base, &found),
+    let changes = match from {
+        PackageSource::Folder(_) => Package::overlay(base, &found),
+        PackageSource::CurrentChanges => Package::difference(base, &own_changes(engine, item, base, &found)?),
+        _ => Package::difference(base, &found),
     };
-    let package = package.map_err(|error| match error.kind() {
-        // Nothing differs, or the files cannot be taken: the user's folder is
-        // at fault, not a file from outside.
-        ErrorKind::Malformed => refuse(error.to_string()),
-        _ => error,
+    Ok(Compared { folder, found, changes })
+}
+
+fn from_folder(
+    engine: &Inner,
+    item: &ItemRecord,
+    base: &Manifest,
+    from: &PackageSource,
+    leave_out: &[RelPath],
+    name: &str,
+    job: &JobContext,
+) -> Result<Read> {
+    let Compared { folder, found, mut changes } = compare(engine, item, base, from, job)?;
+    let leave_out: HashSet<&RelPath> = leave_out.iter().collect();
+    let differed = !changes.is_empty();
+    changes.retain(|change| !leave_out.contains(change.path()));
+    if changes.is_empty() {
+        // The user's folder or choice is at fault, not a file from outside.
+        return Err(refuse(match differed {
+            true => "every file was left out, so there is nothing to add",
+            false => "nothing is different, so there is nothing to add",
+        }));
+    }
+    let package = Package::from_changes(name.to_owned(), base, found.chunking, changes).map_err(|error| {
+        match error.kind() {
+            // The files cannot be taken as they are.
+            ErrorKind::Malformed => refuse(error.to_string()),
+            _ => error,
+        }
     })?;
     Ok(Read { package, content: Box::new(FolderBlobs::new(&folder, found)?) })
 }
@@ -171,7 +296,7 @@ fn store(
     let entries = package.changes.iter().filter_map(PackageChange::entry);
     let chunks = entries.flat_map(|entry| &entry.chunks);
     let mut blobs: Vec<BlobRef> = Vec::new();
-    let mut seen = std::collections::HashSet::new();
+    let mut seen = HashSet::new();
     blobs
         .extend(chunks.map(|chunk| BlobRef { hash: chunk.hash, len: chunk.len }).filter(|blob| seen.insert(blob.hash)));
     copy(&blobs, content, &sink, &job.ctx)?;
@@ -212,8 +337,12 @@ pub(crate) fn export_package(engine: &Arc<Inner>, id: PackageId, output: &Path) 
     {
         return Err(refuse("save the add-on outside the item's folder"));
     }
-    let spec = JobSpec::new(JobKind::Export, &wanted.name);
+    let spec = JobSpec::new(JobKind::Export, &wanted.name).retry({
+        let output = output.clone();
+        move |engine| export_package(engine, id, &output)
+    });
     Ok(jobs::start(engine, spec, move |engine, job| {
+        job.plan(vec![Step::one(1.0, Phase::Compressing)]);
         let _disk = job.disk()?;
         udm_patch::export_package(&wanted, engine.store()?.as_ref(), &output, &job.ctx)?;
         Ok(JobOutcome::Exported(output))

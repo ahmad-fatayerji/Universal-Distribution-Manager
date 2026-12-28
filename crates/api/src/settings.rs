@@ -20,6 +20,8 @@ pub struct Settings {
     /// Bytes per second; `None` is unlimited.
     pub upload_limit: Option<u64>,
     pub download_limit: Option<u64>,
+    /// While sharing is on, announce this device on the local network and find
+    /// friends there, also without internet access.
     pub local_network_discovery: bool,
     /// Help when no direct connection is possible.
     pub use_relays: bool,

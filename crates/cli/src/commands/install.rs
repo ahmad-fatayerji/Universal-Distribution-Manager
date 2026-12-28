@@ -35,7 +35,7 @@ fn preview_json(preview: &UpdatePreview) -> Value {
         .collect();
     json!({
         "item": preview.item_name,
-        "from": label_json(&preview.from),
+        "from": preview.from.as_ref().map(label_json),
         "to": label_json(&preview.to),
         "relationship": relationship(preview.relationship).0,
         "downloadBytes": preview.download_bytes,
@@ -60,7 +60,7 @@ fn direction(preview: &UpdatePreview) -> String {
     format!(
         "{}\n  from: {}\n  to:   {} (compared with the installed version: {})",
         preview.item_name,
-        label_text(&preview.from),
+        preview.from.as_ref().map_or_else(|| "no version yet".to_owned(), label_text),
         label_text(&preview.to),
         relationship(preview.relationship).1,
     )
@@ -131,11 +131,12 @@ fn run(session: &Session, source: UpdateSource, choices: &InstallChoices) -> Res
     session.say(details(&preview).trim_end());
 
     let stopped_by_conflicts = !preview.conflicts.is_empty() && matches!(choices.conflicts, Conflicts::Stop);
+    let keep_previous = !choices.discard_previous && (choices.keep_previous || preview.keep_previous_default);
     let why = if preview.unavailable_bytes > 0 {
         Some("Some data is not available right now.")
     } else if !preview.blocked_by.is_empty() {
         Some("A program still uses the files.")
-    } else if !preview.disk.is_sufficient() {
+    } else if !preview.disk.is_sufficient(keep_previous) {
         Some("There is not enough free space.")
     } else if stopped_by_conflicts {
         Some("Choose what happens to your files with --conflicts keep-copies or overwrite.")
@@ -151,7 +152,7 @@ fn run(session: &Session, source: UpdateSource, choices: &InstallChoices) -> Res
     }
     let request = InstallRequest {
         preview: preview.id,
-        keep_previous: !choices.discard_previous && (choices.keep_previous || preview.keep_previous_default),
+        keep_previous,
         conflicts: match choices.conflicts {
             Conflicts::Stop => ConflictChoice::Stop,
             Conflicts::KeepCopies => ConflictChoice::KeepCopies,

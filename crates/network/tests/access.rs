@@ -193,3 +193,50 @@ fn a_relay_that_does_not_answer_does_not_count() {
     std::thread::sleep(Duration::from_millis(300));
     assert!(!device.node.has_relay());
 }
+
+/// Asks until there is an answer: the announcement may take a while.
+fn sync_within(from: &Device, to: &Device, patience: Duration) -> udm_core::Result<Vec<u8>> {
+    let until = std::time::Instant::now() + patience;
+    loop {
+        match from.node.sync(to.id(), b"abc".to_vec()) {
+            Err(error) if error.kind() == ErrorKind::Network && std::time::Instant::now() < until => {
+                std::thread::sleep(Duration::from_millis(200));
+            }
+            answer => return answer,
+        }
+    }
+}
+
+#[test]
+fn a_device_nearby_is_found_by_its_id_alone() {
+    let local = || Settings { local_discovery: true, ..settings() };
+    let (first, second) = (Device::with(20, local()), Device::with(21, local()));
+    first.host.known.write().unwrap().insert(second.node.id());
+    second.host.known.write().unwrap().insert(first.node.id());
+    // Neither was told an address of the other.
+    assert_eq!(sync_within(&second, &first, Duration::from_secs(30)).unwrap(), b"cba");
+}
+
+/// What is remembered of a device from its last visit is often no longer true
+/// after a restart. The announcement has to count beside it.
+#[test]
+fn a_device_nearby_is_found_although_its_old_address_is_wrong() {
+    let local = || Settings { local_discovery: true, ..settings() };
+    let (first, second) = (Device::with(24, local()), Device::with(25, local()));
+    first.host.known.write().unwrap().insert(second.node.id());
+    let hints = {
+        let gone = Device::with(24, settings());
+        gone.node.address_hints()
+    };
+    second.node.add_address(first.node.id(), &hints).unwrap();
+    assert_eq!(sync_within(&second, &first, Duration::from_secs(30)).unwrap(), b"cba");
+}
+
+#[test]
+fn without_local_discovery_an_id_alone_leads_nowhere() {
+    let first = Device::with(22, Settings { local_discovery: true, ..settings() });
+    let second = Device::with(23, settings());
+    first.host.known.write().unwrap().insert(second.node.id());
+    let error = second.node.sync(first.node.id(), b"abc".to_vec()).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::Network);
+}

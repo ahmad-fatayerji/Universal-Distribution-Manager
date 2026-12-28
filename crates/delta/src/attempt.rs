@@ -1,14 +1,12 @@
 //! What the threads of [`crate::refine`] do: read a part of a file and try to
 //! make a delta of it.
 
-use std::fs::File;
-use std::io::{self, Read, Seek, SeekFrom};
+use std::io::{self, SeekFrom};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use rayon::prelude::*;
-use udm_core::{BlobRef, ContentHash, Error, ErrorKind, FileEntry, OpContext, Result};
-use udm_platform::SafeRoot;
+use udm_core::{BlobRef, ContentHash, Error, ErrorKind, FileEntry, FileTree, OpContext, Result, TreeFile};
 use zstd::bulk::Compressor;
 use zstd::zstd_safe::{CParameter, ResetDirective};
 
@@ -48,9 +46,9 @@ pub(crate) struct Job<'a> {
 
 pub(crate) enum Old<'a> {
     /// Each part reads the piece of the old file it probably came from.
-    Near(&'a SafeRoot),
+    Near(&'a dyn FileTree),
     /// All parts search the whole old file.
-    Whole(&'a SafeRoot, Shared<OldFile>),
+    Whole(&'a dyn FileTree, Shared<OldFile>),
     /// Only the signature is known.
     Signed(&'a FileSignature, Shared<BlockTable<'a>>),
 }
@@ -139,7 +137,7 @@ pub(crate) struct Scratch {
 }
 
 pub(crate) struct Worker<'a> {
-    pub target_root: &'a SafeRoot,
+    pub target_files: &'a dyn FileTree,
     pub effort: Effort,
     pub ctx: &'a OpContext,
 }
@@ -168,18 +166,18 @@ impl Worker<'_> {
         scratch.new.clear();
         scratch.old.clear();
         let mut near = match &job.old {
-            Old::Near(root) => match open_old(root, job)? {
+            Old::Near(files) => match open_old(*files, job)? {
                 Some(file) => Some(file),
                 None => return Ok(job.unusable()),
             },
-            Old::Whole(root, shared) => {
+            Old::Whole(files, shared) => {
                 // Others that need the file wait here until it is ready.
                 let mut shared = shared.lock().unwrap_or_else(PoisonError::into_inner);
                 if job.is_given_up() {
                     return Ok(false);
                 }
                 if shared.is_none() {
-                    let Some(old) = OldFile::load(root, job)? else {
+                    let Some(old) = OldFile::load(*files, job)? else {
                         // Before the others get their turn, so that they do not try too.
                         job.give_up();
                         return Ok(job.unusable());
@@ -190,22 +188,22 @@ impl Worker<'_> {
             }
             Old::Signed(..) => None,
         };
-        let mut new = self.target_root.open_file(&job.entry.path).map_err(|e| match e.kind() {
+        let mut new = self.target_files.open(&job.entry.path).map_err(|e| match e.kind() {
             ErrorKind::NotFound => job.changed(),
             _ => e,
         })?;
-        if part.whole && !append(&mut new, 0, job.entry.size, &mut scratch.new)? {
+        if part.whole && !append(&mut *new, 0, job.entry.size, &mut scratch.new)? {
             return Err(job.changed());
         }
         for piece in &part.pieces {
             let Piece::Fresh { new: run, old: windows, .. } = piece else { continue };
             let (from, to) = surroundings(job, run);
-            if !part.whole && !append(&mut new, from, to - from, &mut scratch.new)? {
+            if !part.whole && !append(&mut *new, from, to - from, &mut scratch.new)? {
                 return Err(job.changed());
             }
             let Some(file) = &mut near else { continue };
             for window in windows {
-                if !append(file, window.offset, window.len, &mut scratch.old)? {
+                if !append(&mut **file, window.offset, window.len, &mut scratch.old)? {
                     return Ok(job.unusable());
                 }
             }
@@ -315,10 +313,10 @@ pub(crate) fn old_bytes(pieces: &[Piece]) -> u64 {
 
 impl OldFile {
     /// `None` if the file is not there or not the one in the manifest.
-    fn load(root: &SafeRoot, job: &Job) -> Result<Option<Self>> {
-        let Some(mut file) = open_old(root, job)? else { return Ok(None) };
+    fn load(files: &dyn FileTree, job: &Job) -> Result<Option<Self>> {
+        let Some(mut file) = open_old(files, job)? else { return Ok(None) };
         let mut bytes = Vec::new();
-        if !append(&mut file, 0, job.source.size, &mut bytes)? {
+        if !append(&mut *file, 0, job.source.size, &mut bytes)? {
             return Ok(None);
         }
         let mut table = AnchorTable::default();
@@ -340,8 +338,8 @@ fn loaded(shared: &Shared<OldFile>) -> Arc<OldFile> {
     shared.lock().unwrap_or_else(PoisonError::into_inner).clone().expect("kept until the last part is done")
 }
 
-fn open_old(root: &SafeRoot, job: &Job) -> Result<Option<File>> {
-    match root.open_file(&job.source.path) {
+fn open_old(files: &dyn FileTree, job: &Job) -> Result<Option<Box<dyn TreeFile>>> {
+    match files.open(&job.source.path) {
         Ok(file) => Ok(Some(file)),
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e),
@@ -361,7 +359,7 @@ fn surroundings(job: &Job, run: &ChunkRun) -> (u64, u64) {
 }
 
 /// Appends a range of a file. `false` if the file ends before it.
-fn append(file: &mut File, offset: u64, len: u64, into: &mut Vec<u8>) -> Result<bool> {
+fn append(file: &mut dyn TreeFile, offset: u64, len: u64, into: &mut Vec<u8>) -> Result<bool> {
     if len == 0 {
         return Ok(true);
     }

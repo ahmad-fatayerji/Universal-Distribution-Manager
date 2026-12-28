@@ -28,6 +28,10 @@ pub struct Settings {
     /// addresses are not published, so this is of no use without relays. Off,
     /// only stored address hints are used and nothing is published.
     pub public_discovery: bool,
+    /// Announce this device on the local network (mDNS) and find others there,
+    /// so that a device id alone is enough to connect to one nearby. Nothing of
+    /// it leaves the network.
+    pub local_discovery: bool,
     /// Local address to listen on. `None`: all interfaces, any port.
     pub bind: Option<SocketAddr>,
     /// Port to listen on if it is free and `bind` names none; 0 for any. With
@@ -68,6 +72,7 @@ impl Default for Settings {
         Self {
             relays: Relays::Default,
             public_discovery: true,
+            local_discovery: false,
             bind: None,
             port: 0,
             upload_limit: None,

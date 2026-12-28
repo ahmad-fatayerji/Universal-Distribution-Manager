@@ -6,7 +6,7 @@
 //! data folder.
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use udm_core::release::SignedBytes;
@@ -51,6 +51,29 @@ pub(super) struct Intent {
     pub release: Option<SignedBytes>,
     /// Add-ons to switch off.
     pub dropped: Vec<PackageId>,
+    /// The topmost folder that the update had to create, to be removed again if
+    /// nothing is installed.
+    pub made_folder: Option<PathBuf>,
+}
+
+/// Removes the folders that an update created and left empty.
+pub(super) fn remove_made(root: &Path, top: Option<&Path>) {
+    let Some(top) = top else { return };
+    if let Err(error) = udm_transactions::tidy(root) {
+        tracing::warn!(%error, "the work folder of a failed update stays");
+    }
+    for folder in root.ancestors() {
+        match fs::remove_dir(folder) {
+            Ok(()) => {}
+            // It was not made yet, but those above it may have been.
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            // Only an empty folder goes.
+            Err(_) => break,
+        }
+        if folder == top {
+            break;
+        }
+    }
 }
 
 pub(super) struct Pending {
@@ -129,6 +152,14 @@ pub(super) fn of_item(engine: &Inner, collection: CollectionId) -> Result<Vec<Pe
     Ok(readable.collect())
 }
 
+/// The intents of one item that cannot be read, with when they were last
+/// written. They are kept: what the store holds for them may be needed.
+pub(super) fn unreadable(engine: &Inner, collection: CollectionId) -> Result<Vec<(TransactionId, i64)>> {
+    let checkpoints = engine.db.checkpoints(collection)?;
+    let unreadable = checkpoints.iter().filter(|checkpoint| pending(checkpoint).is_err());
+    Ok(unreadable.map(|checkpoint| (TransactionId(checkpoint.id.0), checkpoint.updated)).collect())
+}
+
 /// Gives up what no next attempt is going to use: downloads that were started
 /// long ago, and updates that stopped before they changed anything and had
 /// nothing to download. Only while no update can be running.
@@ -178,4 +209,34 @@ pub(super) fn outside(engine: &Inner) -> Vec<Outside> {
     let paths = entries.flatten().map(|entry| entry.path());
     let records = paths.filter(|path| path.extension().is_some_and(|extension| extension == "json"));
     records.filter_map(|path| files::read_json(&path, MAX_OUTSIDE_BYTES)).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_empty_folders_that_were_made_are_removed() {
+        let temp = tempfile::tempdir().unwrap();
+        let (top, root) = (temp.path().join("deep"), temp.path().join("deep/er/App"));
+        fs::create_dir_all(root.join(".udm").join("tx")).unwrap();
+        fs::write(root.join(".udm").join("lock"), "").unwrap();
+        fs::write(temp.path().join("deep/mine.txt"), "put there meanwhile").unwrap();
+        remove_made(&root, Some(&top));
+        assert!(!top.join("er").exists(), "the work folder and the empty folders are gone");
+        assert!(top.join("mine.txt").is_file());
+
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("installed.bin"), "content").unwrap();
+        remove_made(&root, Some(&top));
+        assert!(root.join("installed.bin").is_file());
+        remove_made(&root, None);
+        assert!(root.is_dir(), "a folder that was there before stays");
+
+        // It failed between making one folder and the next.
+        let half = temp.path().join("half");
+        fs::create_dir(&half).unwrap();
+        remove_made(&half.join("way/App"), Some(&half));
+        assert!(!half.exists());
+    }
 }

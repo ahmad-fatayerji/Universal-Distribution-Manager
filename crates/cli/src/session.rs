@@ -36,6 +36,9 @@ fn phase_words(phase: Phase) -> &'static str {
 fn progress_line(live: &LiveProgress) -> String {
     let progress = &live.progress;
     let mut line = phase_words(progress.phase).to_owned();
+    if let Some(overall) = live.overall {
+        line = format!("{:>3.0}%  {line}", (overall * 100.0).floor());
+    }
     match progress.total_bytes {
         Some(total) if total > 0 => {
             let done = format::bytes(progress.done_bytes);
@@ -152,7 +155,7 @@ mod tests {
     #[test]
     fn progress_says_what_happens_and_only_what_is_known() {
         let progress = Progress::new(Phase::Installing);
-        let mut live = LiveProgress { progress, bytes_per_second: None, seconds_left: None, peers: 0 };
+        let mut live = LiveProgress { progress, overall: None, bytes_per_second: None, seconds_left: None, peers: 0 };
         assert_eq!(progress_line(&live), "Installing");
         live.progress.total_bytes = Some(0);
         assert_eq!(progress_line(&live), "Installing", "nothing to do is not a division by zero");
@@ -167,5 +170,7 @@ mod tests {
             format!("{} left", format::duration(2)),
         ];
         assert_eq!(progress_line(&live), expected.join("  "));
+        live.overall = Some(0.429);
+        assert_eq!(progress_line(&live), format!(" 42%  {}", expected.join("  ")), "of the whole job");
     }
 }

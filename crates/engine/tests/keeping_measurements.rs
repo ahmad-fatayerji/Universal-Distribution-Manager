@@ -7,7 +7,8 @@ use std::fs;
 use std::time::Instant;
 
 use udm_api::{
-    Backend, ConflictChoice, CreatePatch, InstallRequest, JobOutcome, PatchBase, Preset, RetentionPolicy, UpdateSource,
+    Backend, ConflictChoice, CreatePatch, InstallRequest, JobOutcome, PatchBase, PatchTarget, Preset, RetentionPolicy,
+    UpdateSource,
 };
 use udm_core::testkit::random_bytes;
 use udm_engine::testing::TestEngine;
@@ -48,8 +49,14 @@ fn storage_and_clean_up_with_kept_versions() {
         let output = t.path(&format!("{version}.udmpatch"));
         let base = PatchBase::KnownVersion { item: id, build: t.item(id).version.unwrap().build };
         let (new_folder, preset) = (new.clone(), Preset::Fast);
-        let request =
-            CreatePatch { new_folder, base, output: output.clone(), preset, label: None, notes: String::new() };
+        let request = CreatePatch {
+            new: PatchTarget::Folder(new_folder),
+            base,
+            output: output.clone(),
+            preset,
+            label: None,
+            notes: String::new(),
+        };
         t.done(t.engine.create_patch(request).unwrap());
         let source = UpdateSource::Patch { file: output.clone(), folder: item.clone() };
         let preview = time(&format!("version {version}: preview"), || {

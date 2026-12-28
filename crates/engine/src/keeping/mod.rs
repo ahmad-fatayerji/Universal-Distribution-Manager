@@ -37,7 +37,7 @@ use crate::Inner;
 use crate::items::{self, ItemRecord, retention_from_api};
 use crate::jobs::{self, Task};
 
-pub(crate) use cleanup::{clean_up, free_space, preview_cleanup};
+pub(crate) use cleanup::{clean_up, free_space, preview_cleanup, remove_kept_version};
 pub(crate) use overview::storage_overview;
 pub(crate) use relocate::{history_folders, is_moving_to, move_history};
 
