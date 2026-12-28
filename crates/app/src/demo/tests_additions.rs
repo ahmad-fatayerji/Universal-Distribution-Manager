@@ -233,7 +233,7 @@ fn a_share_and_an_invitation_can_fail_after_a_while() {
     let shared = backend.preview_share(kit).unwrap();
     assert_eq!((shared.shared_with, shared.uploads_allowed), (request.audience, true));
 
-    let id = backend.accept_invitation("udm-invite:lost").unwrap();
+    let id = backend.accept_invitation("udm1-lost").unwrap();
     backend.advance(1.0);
     assert!(job(&backend, id).state.is_active());
     assert!(matches!(finished(&backend, id), JobState::Failed(_)));

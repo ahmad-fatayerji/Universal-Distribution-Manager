@@ -21,9 +21,12 @@ gpui-kit.workspace = true
 rfd.workspace = true
 udm-api.workspace = true
 udm-core.workspace = true
+udm-engine.workspace = true
 udm-platform.workspace = true
+tracing.workspace = true
 
 [target.'cfg(windows)'.dependencies]
+raw-window-handle.workspace = true
 windows = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_Security",
@@ -32,12 +35,15 @@ windows = { workspace = true, features = [
     "Win32_System_IO",
     "Win32_System_Pipes",
     "Win32_System_Registry",
+    "Win32_System_Shutdown",
     "Win32_System_Threading",
     "Win32_UI_WindowsAndMessaging",
 ] }
 
 [dev-dependencies]
 tempfile.workspace = true
+udm-core = { workspace = true, features = ["testkit"] }
+udm-engine = { workspace = true, features = ["testing"] }
 gpui-kit = { workspace = true, features = ["test-support"] }
 
 [lints]

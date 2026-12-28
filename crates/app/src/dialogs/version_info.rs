@@ -12,7 +12,8 @@ use gpui_kit::component::{ThemeStyled as _, WindowExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use udm_api::{
-    BuildId, CalendarDate, ClaimOption, CollectionId, Confidence, Failure, VersionEdit, VersionInfo, confidence_label,
+    BuildId, CalendarDate, ClaimOption, CollectionId, Confidence, ErrorKind, Failure, VersionEdit, VersionInfo,
+    confidence_label,
 };
 use udm_core::version::{Field, Resolved, VersionFact};
 
@@ -223,7 +224,12 @@ impl VersionInfoDialog {
                     window.close_dialog(cx);
                     crate::nav::report("Version information saved", window, cx);
                 }
-                Err(failure) => {
+                Err(mut failure) => {
+                    // A publisher's value that stays in use, or text that cannot
+                    // be kept.
+                    if failure.kind == ErrorKind::NotPossible {
+                        failure.title = "Not everything was changed".into();
+                    }
                     dialog.saving = None;
                     dialog.failure = Some(failure);
                     cx.notify();

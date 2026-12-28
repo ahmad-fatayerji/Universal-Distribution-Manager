@@ -1,8 +1,9 @@
 //! What Windows says about how the app should look: the accent colour and
 //! whether animations are wanted. Read off the UI thread; [`watch`] tells when
-//! the accent changes while the app runs.
+//! the accent changes while the app runs. And what the app says to Windows when
+//! that shuts down: [`hold_shutdown`].
 
-use gpui_kit::Global;
+use gpui_kit::{Global, Window};
 
 /// Windows' `AccentPalette`: Light3, Light2, Light1, Accent, Dark1, Dark2 and
 /// Dark3.
@@ -31,14 +32,18 @@ fn parse_palette(bytes: &[u8]) -> Option<AccentPalette> {
 mod windows_values {
     use std::ffi::c_void;
 
+    use gpui_kit::Window;
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use windows::Win32::Foundation::HWND;
     use windows::Win32::System::Registry::{
         HKEY, HKEY_CURRENT_USER, KEY_NOTIFY, REG_NOTIFY_CHANGE_LAST_SET, RRF_RT_REG_BINARY, RegCloseKey, RegGetValueW,
         RegNotifyChangeKeyValue, RegOpenKeyExW,
     };
+    use windows::Win32::System::Shutdown::ShutdownBlockReasonCreate;
     use windows::Win32::UI::WindowsAndMessaging::{
         SPI_GETCLIENTAREAANIMATION, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW,
     };
-    use windows::core::{BOOL, w};
+    use windows::core::{BOOL, HSTRING, w};
 
     const KEY: windows::core::PCWSTR = w!(r"Software\Microsoft\Windows\CurrentVersion\Explorer\Accent");
 
@@ -74,6 +79,17 @@ mod windows_values {
         asked.is_err() || enabled.as_bool()
     }
 
+    pub fn hold_shutdown(window: &Window, reason: &str) {
+        let Ok(handle) = HasWindowHandle::window_handle(window) else { return };
+        let RawWindowHandle::Win32(handle) = handle.as_raw() else { return };
+        // SAFETY: the window is alive while it is borrowed, and this is the thread
+        // that made it. The text is copied.
+        let held = unsafe { ShutdownBlockReasonCreate(HWND(handle.hwnd.get() as *mut c_void), &HSTRING::from(reason)) };
+        if let Err(error) = held {
+            tracing::warn!(%error, "Windows may not wait for the tasks to stop");
+        }
+    }
+
     /// Blocks until the key changes, again and again, for as long as `changed`
     /// wants to hear of it.
     pub fn watch(mut changed: impl FnMut() -> bool) {
@@ -104,6 +120,16 @@ pub fn read() -> System {
     {
         System::default()
     }
+}
+
+/// Asks Windows, which is shutting down, to wait for this program: it ends one
+/// that takes longer than a few seconds, unless that has given a reason. Windows
+/// shows it with the choice to shut down anyway. Holds as long as the window.
+pub fn hold_shutdown(window: &Window, reason: &str) {
+    #[cfg(windows)]
+    windows_values::hold_shutdown(window, reason);
+    #[cfg(not(windows))]
+    let _ = (window, reason);
 }
 
 /// Calls `changed` on a thread of its own whenever the accent may have changed,

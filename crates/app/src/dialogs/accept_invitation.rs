@@ -55,7 +55,7 @@ pub struct AcceptInvitationDialog {
 
 impl AcceptInvitationDialog {
     pub fn new(text: Option<String>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder("udm-invite:…"));
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder("udm1…"));
         let _subscriptions = vec![cx.subscribe(&input, |dialog: &mut Self, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 dialog.inspect(cx);

@@ -104,6 +104,24 @@ async fn the_app_is_checked_for_updates_and_updated(cx: &mut TestAppContext) {
     assert!(matches!(state, AppUpdateState::ReadyToInstall { .. }));
 }
 
+/// The app looks for updates by itself, also just before somebody opens this.
+#[gpui_kit::test]
+async fn a_search_that_runs_already_is_not_called_a_download(cx: &mut TestAppContext) {
+    // Nothing else is running that would show how far it is.
+    let app = App::start(cx, DemoState::Calm, Start::default(), 1120.0, 1080.0).await;
+    app.backend.check_for_app_update().expect("started");
+    app.advance(cx, 0.5);
+    app.dialog(cx, Dialog::Settings(SettingsSection::About));
+    assert!(app.is_disabled(cx, "Check now"), "it is being done");
+    assert!(!app.shows(cx, "Progress"));
+    app.advance(cx, 2.0);
+    app.act(cx, |window, cx| window.close_all_dialogs(cx));
+    app.backend.install_app_update().expect("started");
+    app.advance(cx, 0.5);
+    app.dialog(cx, Dialog::Settings(SettingsSection::About));
+    assert!(app.shows(cx, "Progress"));
+}
+
 #[gpui_kit::test]
 async fn an_app_update_that_fails_says_so_in_its_place(cx: &mut TestAppContext) {
     let app = settings(cx, "about").await;

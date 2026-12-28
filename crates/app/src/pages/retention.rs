@@ -5,7 +5,11 @@ use udm_api::{RetentionPolicy, format};
 
 /// The choices of "Keep previous versions", with what each means.
 pub const RETENTION: [(RetentionPolicy, &str, &str); 7] = [
-    (RetentionPolicy::LatestOnly, "Only the installed one", "Uses no extra space. Going back needs a download."),
+    (
+        RetentionPolicy::LatestOnly,
+        "Only the installed one",
+        "Uses no extra space. Going back needs the old files from somewhere else.",
+    ),
     (RetentionPolicy::KeepPrevious, "Also the previous one", "You can undo the last change without downloading."),
     (RetentionPolicy::KeepLast(3), "The last 3", "Three earlier versions stay ready to switch to."),
     (RetentionPolicy::KeepAll, "All of them", "Nothing is removed. Needs the most space."),
@@ -13,7 +17,7 @@ pub const RETENTION: [(RetentionPolicy, &str, &str); 7] = [
     (
         RetentionPolicy::Budget { max_bytes: 20 << 30 },
         "Up to 20 GB",
-        "The newest versions stay until this much space is used.",
+        "The versions used last here stay, up to this much space.",
     ),
     (RetentionPolicy::ListOnly, "Only remember them", "Names and dates are kept, the old files are not."),
 ];
@@ -28,7 +32,7 @@ pub fn retention_words(policy: RetentionPolicy) -> (String, &'static str) {
             (format!("The last {count}"), "That many earlier versions stay ready to switch to.")
         }
         RetentionPolicy::Budget { max_bytes } => {
-            (format!("Up to {}", format::bytes(max_bytes)), "The newest versions stay until this much space is used.")
+            (format!("Up to {}", format::bytes(max_bytes)), "The versions used last here stay, up to this much space.")
         }
         // Every other policy is in the list.
         _ => (String::new(), ""),

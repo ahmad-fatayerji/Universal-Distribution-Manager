@@ -36,6 +36,11 @@ pub(super) fn not_found() -> Error {
     Error::new(ErrorKind::NotFound, "not in the sample library")
 }
 
+/// The rules of a group do not allow it.
+pub(super) fn may_not() -> Error {
+    Error::new(ErrorKind::Unauthorized, "your role in this group does not allow this")
+}
+
 impl State {
     pub(super) fn new(mode: DemoState) -> Self {
         let empty = mode == DemoState::Empty;
@@ -386,10 +391,10 @@ pub(super) fn name_of(text: &str) -> Result<String> {
     }
 }
 
-/// `udm-invite:friend…`, `udm-invite:group…` and `udm-invite:expired…` all work.
+/// `udm1-friend…`, `udm1-group…` and `udm1-expired…` all work.
 pub(super) fn read_invitation(text: &str) -> Result<InvitationInfo> {
-    let Some(rest) = text.trim().strip_prefix("udm-invite:") else {
-        return Err(Error::new(ErrorKind::Malformed, "an invitation starts with udm-invite:"));
+    let Some(rest) = text.trim().strip_prefix("udm1-") else {
+        return Err(Error::new(ErrorKind::Malformed, "an invitation starts with udm1"));
     };
     let is_expired = rest.starts_with("expired");
     Ok(InvitationInfo {

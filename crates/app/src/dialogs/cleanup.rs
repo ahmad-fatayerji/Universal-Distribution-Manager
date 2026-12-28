@@ -8,7 +8,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::scroll::{Scrollbar, ScrollbarHandle as _};
 use gpui_kit::component::{Icon, VirtualListScrollHandle, WindowExt as _, v_virtual_list};
 use gpui_kit::*;
-use udm_api::{Backend, CleanupPreview, CollectionId, Failure, JobInfo, JobState, UpdateSource, format};
+use udm_api::{Backend, CleanupPreview, CollectionId, Failure, JobInfo, JobState, UpdateSource, VersionInfo, format};
 use udm_core::Result;
 
 use super::{DialogView, close_button};
@@ -55,8 +55,14 @@ fn removes_wanted(backend: &dyn Backend, preview: &CleanupPreview, update: &Upda
     let UpdateSource::Version { item, build } = update else { return Ok(None) };
     let folder = backend.item(*item)?.item.name;
     let versions = backend.versions(*item)?;
-    let wanted = versions.iter().find(|version| version.build == *build).map(|version| version.title().to_string());
-    Ok(wanted.filter(|wanted| preview.removed_versions.iter().any(|(name, title)| *name == folder && title == wanted)))
+    let Some(wanted) = versions.iter().find(|version| version.build == *build).map(VersionInfo::label) else {
+        return Ok(None);
+    };
+    // Versions of the same name are listed with their date.
+    let dated = format!("{} ({})", wanted.title(), wanted.date);
+    let named = |title: &String| title == wanted.title() || *title == dated;
+    let goes = preview.removed_versions.iter().any(|(name, title)| *name == folder && named(title));
+    Ok(goes.then(|| wanted.title().to_string()))
 }
 
 pub struct CleanupDialog {

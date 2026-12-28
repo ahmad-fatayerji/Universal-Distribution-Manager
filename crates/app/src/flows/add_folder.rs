@@ -2,13 +2,16 @@
 //! moved or copied; everything else can be set later in the folder's tab.
 
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use udm_api::{AddFolder, CollectionId, DiscoveredGame, Failure, FolderSuggestion, JobId, JobOutcome};
+use udm_api::{
+    AddFolder, Backend, CollectionId, DiscoveredGame, ErrorKind, Failure, FolderSuggestion, JobId, JobOutcome,
+};
 
 use super::choose::{Choice, ChoiceList, Chosen};
 use super::parts::{muted, show_folder};
@@ -18,7 +21,7 @@ use crate::dialogs::{DialogView, close_button};
 use crate::store::{perform, run_in};
 use crate::theme::{TextRole as _, dp, tokens};
 use crate::ui::{
-    ButtonExt as _, DropZone, ErrorNotice, FormField, IconButton, answer_footer, dialog_body, link, text_input,
+    ButtonExt as _, DropZone, ErrorNotice, FormField, IconButton, advice, answer_footer, dialog_body, link, text_input,
 };
 
 enum Stage {
@@ -293,7 +296,7 @@ impl AddFolderDialog {
                 .into_any_element()
         };
         Some(match self.found.as_ref()? {
-            Err(failure) => problem(failure.advice.clone().into(), cx),
+            Err(failure) => problem(advice(failure), cx),
             Ok(found) if found.already_added.is_some() => {
                 muted("This is already in your library.", cx).into_any_element()
             }
@@ -326,6 +329,26 @@ impl AddFolderDialog {
             })
         });
         Some(div().flex().text_support().child(open).into_any_element())
+    }
+}
+
+/// How long a scan may take to notice that it was cancelled.
+const STOPPING: Duration = Duration::from_secs(10);
+
+/// Forgets a folder whose first scan may still be running: it has the folder
+/// until it has stopped. Waits for that, so not on the UI thread.
+pub(crate) fn stop_adding(backend: &dyn Backend, item: CollectionId, scan: Option<JobId>) -> udm_api::Result<()> {
+    if let Some(scan) = scan {
+        let _ = backend.cancel_job(scan);
+    }
+    let until = Instant::now() + STOPPING;
+    loop {
+        match backend.remove_item(item) {
+            Err(error) if error.kind() == ErrorKind::Busy && Instant::now() < until => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            removed => return removed,
+        }
     }
 }
 
@@ -380,10 +403,7 @@ impl DialogView for AddFolderDialog {
                         window.close_dialog(cx);
                         // Forgets the item; the files were only read.
                         perform(window, cx, Some("Stopped. Nothing was changed"), move |backend| {
-                            if let Some(scan) = scan.filter(|_| active) {
-                                let _ = backend.cancel_job(scan);
-                            }
-                            backend.remove_item(item)
+                            stop_adding(backend, item, scan.filter(|_| active))
                         });
                     }));
                 }

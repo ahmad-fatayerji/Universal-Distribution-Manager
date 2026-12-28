@@ -42,13 +42,18 @@ pub fn friend_menu(friend: &Friend, exchange: Option<String>) -> impl IntoElemen
             )
             .separator()
         })
-        .item(match blocked {
-            true => menu_item("Unblock").on_click(move |_, window, cx| {
+        // Somebody who is blocked stays in the list, so that it can be undone.
+        .map(|menu| match blocked {
+            true => menu.item(menu_item("Unblock").on_click(move |_, window, cx| {
                 perform(window, cx, Some("Unblocked"), move |b| b.set_blocked(id, false));
-            }),
-            false => menu_item("Block…").on_click(move |_, window, cx| ask_to_block(id, &to_block, window, cx)),
+            })),
+            false => menu
+                .item(menu_item("Block…").on_click(move |_, window, cx| ask_to_block(id, &to_block, window, cx)))
+                .item(
+                    menu_item("Remove friend…")
+                        .on_click(move |_, window, cx| ask_to_remove(id, &to_remove, window, cx)),
+                ),
         })
-        .item(menu_item("Remove friend…").on_click(move |_, window, cx| ask_to_remove(id, &to_remove, window, cx)))
     })
 }
 

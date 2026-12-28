@@ -154,7 +154,6 @@ fn installed_title(job: &JobInfo) -> Option<SharedString> {
 /// What cancelling costs at this moment, where it costs anything.
 fn cancel_warning(kind: JobKind, phase: Phase) -> Option<&'static str> {
     match kind {
-        JobKind::CleanUp => Some("What was already removed stays removed."),
         JobKind::Recovery => Some("Cancelling leaves the update unfinished."),
         JobKind::Download | JobKind::InstallPatch | JobKind::SwitchVersion | JobKind::SwitchProfile => {
             matches!(phase, Phase::Installing | Phase::KeepingHistory | Phase::CleaningUp)
@@ -262,8 +261,11 @@ impl JobRun {
             JobState::Failed(failure) => {
                 let notice = ErrorNotice::new("run-error", failure.clone());
                 column.child(notice.when(self.expected.retry, |notice| {
-                    let run = cx.entity().downgrade();
-                    notice.on_retry(move |_, cx| {
+                    let (run, failed) = (cx.entity().downgrade(), job.id);
+                    notice.on_retry(move |window, cx| {
+                        // The new attempt takes its place in the list of tasks, so
+                        // that it is not started a second time from there.
+                        perform(window, cx, None, move |b| b.dismiss_job(failed));
                         let _ = run.update(cx, |_, cx| cx.emit(RunEvent::Retry));
                     })
                 }))
@@ -297,8 +299,8 @@ mod tests {
     fn cancelling_is_explained_only_where_something_is_at_stake() {
         assert_eq!(cancel_warning(JobKind::Download, Phase::Downloading), None);
         assert!(cancel_warning(JobKind::Download, Phase::Installing).is_some_and(|text| text.contains("back")));
-        let cleaning = cancel_warning(JobKind::CleanUp, Phase::CleaningUp);
-        assert!(cleaning.is_some_and(|text| text.contains("stays removed")), "nothing comes back");
+        // As long as it can be cancelled, nothing was removed.
+        assert_eq!(cancel_warning(JobKind::CleanUp, Phase::CleaningUp), None);
     }
 
     #[test]

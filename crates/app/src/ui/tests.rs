@@ -192,3 +192,15 @@ async fn an_error_offers_another_try_only_where_one_can_help(cx: &mut TestAppCon
     let retries = stage.act(cx, |window, _| window.find_all_by_label("Try again").len());
     assert_eq!(retries, 0);
 }
+
+#[gpui_kit::test]
+async fn a_refusal_says_why_without_being_asked(cx: &mut TestAppContext) {
+    let stage = Stage::open(cx, |_, _| {
+        let refused = udm_core::Error::new(udm_core::ErrorKind::NotPossible, "this belongs to Windows");
+        ErrorNotice::new("error", udm_api::explain::failure(&refused)).into_any_element()
+    })
+    .await;
+    let count = |cx: &mut TestAppContext, label: &str| stage.act(cx, |window, _| window.find_all_by_label(label).len());
+    assert_eq!(count(cx, "This is not possible. This belongs to Windows."), 1);
+    assert_eq!(count(cx, "Details"), 0, "there is nothing more to say");
+}

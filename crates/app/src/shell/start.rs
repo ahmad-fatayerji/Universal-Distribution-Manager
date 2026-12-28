@@ -8,6 +8,7 @@ use udm_api::{Backend, CollectionId, TextScale, ThemeChoice, UpdateSource};
 
 use super::Shell;
 use super::session::Session;
+use crate::backend::Lifecycle;
 use crate::cli::{Cli, PageArg};
 use crate::nav::{Dialog, ItemTab, Panel, PatchSides, Place, SettingsSection};
 
@@ -23,8 +24,10 @@ pub struct Start {
     pub text_scale: Option<TextScale>,
     /// Asked instead of the app's backend, see [`crate::backend::directory`].
     pub directory: Option<Arc<dyn Backend>>,
-    /// The data is invented, see [`crate::backend::Engine::is_sample`].
+    /// The data is invented, see [`crate::backend::Data::is_sample`].
     pub is_sample: bool,
+    /// The real engine, which is closed before the window goes.
+    pub lifecycle: Option<Arc<Lifecycle>>,
     /// Where the tabs are kept, if they are.
     pub session: Option<PathBuf>,
     /// What was open the last time.
@@ -43,6 +46,7 @@ impl Start {
             text_scale: cli.text_scale.map(Into::into),
             directory: crate::backend::directory(cli),
             is_sample,
+            lifecycle: None,
             session: None,
             restored: Session::default(),
         }

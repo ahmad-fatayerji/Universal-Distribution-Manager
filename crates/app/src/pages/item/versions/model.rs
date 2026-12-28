@@ -2,10 +2,12 @@
 
 use std::ops::Range;
 
-use udm_api::{Availability, BuildId, Confidence, Presence, Relationship, VersionInfo, format, peer_names};
+use udm_api::{
+    Availability, BuildId, Confidence, DateKind, Presence, Relationship, UnixTime, VersionInfo, format, peer_names,
+};
 use udm_core::version::Field;
 
-use crate::ui::date_words;
+use crate::ui::{date_words, local_day, local_offset_seconds, time_at};
 
 /// One line of the page below its top.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -93,10 +95,34 @@ pub fn dispute(version: &VersionInfo) -> Option<&'static str> {
     })
 }
 
+/// The moment behind the date of a version. Somebody saw it happen, while a
+/// release has only the day that people state.
+fn moment(version: &VersionInfo) -> Option<UnixTime> {
+    match version.dates.headline().kind {
+        DateKind::Shared => version.dates.shared,
+        DateKind::FirstSeen => Some(version.dates.first_seen),
+        _ => None,
+    }
+}
+
 /// The date of a version and what it is, or that people disagree about it: a date
-/// that is disputed is not shown as if it were one.
-pub fn date_line(version: &VersionInfo) -> String {
-    dispute(version).map_or_else(|| date_words(&version.dates.headline()), String::from)
+/// that is disputed is not shown as if it were one. Where another one of `all` has
+/// the same name and the same day, as when a folder without version numbers is
+/// kept twice in an afternoon, the time tells them apart.
+pub fn date_line(version: &VersionInfo, all: &[VersionInfo]) -> String {
+    if let Some(dispute) = dispute(version) {
+        return dispute.into();
+    }
+    let date = version.dates.headline();
+    let Some(at) = moment(version) else { return date_words(&date) };
+    let day = local_day(at);
+    let is_twin = |other: &VersionInfo| {
+        other.build != version.build
+            && other.title() == version.title()
+            && moment(other).is_some_and(|other| at.abs_diff(other) < 86_400 && local_day(other) == day)
+    };
+    let time = all.iter().any(is_twin).then(|| format!(", {}", time_at(at, local_offset_seconds)));
+    format!("{} {day}{}", date.kind.label(), time.unwrap_or_default())
 }
 
 /// Whether a patch can be made from or to it: its files are on this PC.
@@ -177,7 +203,7 @@ mod tests {
     use udm_api::{Availability, BuildId, CalendarDate, Confidence, Relationship, VersionDates, VersionInfo};
     use udm_core::version::{MetadataSource, RelationBasis, Resolved};
 
-    use super::{Line, action_label, changed_range, lines, order, patch_order, value_words, version_before};
+    use super::{Line, action_label, changed_range, date_line, lines, order, patch_order, value_words, version_before};
 
     fn version(title: Option<&str>, released: Option<u8>, relationship: Relationship) -> VersionInfo {
         VersionInfo {
@@ -210,6 +236,30 @@ mod tests {
             kept_bytes: 0,
             download_bytes: None,
         }
+    }
+
+    #[test]
+    fn versions_that_would_read_the_same_are_told_apart_by_the_time() {
+        /// Noon in London, and the same day from Honolulu to Sydney.
+        const NOON: i64 = 1_798_459_200;
+        let kept = |build: u8, title: Option<&str>, first_seen| {
+            let mut version = version(title, None, Relationship::Unknown);
+            (version.build, version.dates.first_seen) = (BuildId([build; 32]), first_seen);
+            version
+        };
+        let mut all = vec![kept(1, None, NOON), kept(2, None, NOON + 600), kept(3, Some("V2"), NOON)];
+        all.push(kept(4, None, NOON - 5 * 86_400));
+        let lines: Vec<String> = all.iter().map(|version| date_line(version, &all)).collect();
+        assert!(lines[0].starts_with("First seen December 28, 2026, "), "{lines:?}");
+        assert_ne!(lines[0], lines[1]);
+        assert_eq!(lines[2], "First seen December 28, 2026", "its name says which one it is");
+        assert_eq!(lines[3], "First seen December 23, 2026");
+        // A release has no time of day.
+        let released = [1, 2].map(|build| VersionInfo {
+            build: BuildId([build; 32]),
+            ..version(Some("V1"), Some(3), Relationship::Unknown)
+        });
+        assert_eq!(date_line(&released[0], &released), "Released December 3, 2026");
     }
 
     #[test]

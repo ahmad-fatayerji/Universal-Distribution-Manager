@@ -194,11 +194,7 @@ async fn the_folder_to_save_to_stays_when_a_side_changes(cx: &mut TestAppContext
     let app = App::open(cx, 900.0).await;
     app.go(cx, both_versions(&app));
     let page = page(&app, cx);
-    page.update(cx, |page, cx| {
-        page.saved_as = Some("E:/Out/mine.udmpatch".into());
-        page.save_in = Some("E:/Out".into());
-        cx.notify();
-    });
+    app.act(cx, |window, cx| page.update(cx, |page, cx| page.save_as("E:/Out/mine".as_ref(), window, cx)));
     assert!(app.shows(cx, "Save to E:/Out/mine.udmpatch"));
     app.click(cx, "Swap From and To");
     assert!(app.shows(cx, "Save to E:/Out"), "the name was for the other direction");

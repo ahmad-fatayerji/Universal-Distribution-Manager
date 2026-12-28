@@ -14,6 +14,7 @@ use udm_api::{PackageFit, PackageId, PackageInfo, ProfileId, ProfileInfo};
 use super::ProfilesTab;
 use super::model::{self, Entries};
 use super::reveal::Reveal;
+use crate::flows::pick::safe_name;
 use crate::store::perform;
 use crate::theme::{TextRole as _, dp, tokens};
 use crate::ui::{ConfirmSpec, Tone, confirm, dot, icon, menu_item};
@@ -289,7 +290,7 @@ fn export_addon(id: PackageId, name: String, window: &mut Window, cx: &mut App) 
     let dialog = rfd::AsyncFileDialog::new()
         .set_parent(window)
         .add_filter("Add-on", &["udmaddon"])
-        .set_file_name(format!("{name}.udmaddon"));
+        .set_file_name(format!("{}.udmaddon", safe_name(&name)));
     window
         .spawn(cx, async move |cx| {
             if let Some(file) = dialog.save_file().await {

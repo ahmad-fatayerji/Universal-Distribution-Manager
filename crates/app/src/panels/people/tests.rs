@@ -200,7 +200,7 @@ async fn an_invitation_is_created_and_copied(cx: &mut TestAppContext) {
     app.press(cx, "enter");
     app.click(cx, "Copy invitation");
     let copied = cx.read_from_clipboard().and_then(|item| item.text()).expect("copied");
-    assert!(copied.starts_with("udm-invite:friend"), "{copied}");
+    assert!(copied.starts_with("udm1-friend"), "{copied}");
     assert!(app.shows(cx, "Copied"), "the button says so");
 }
 
@@ -222,7 +222,7 @@ async fn an_invitation_is_shown_before_it_is_accepted(cx: &mut TestAppContext) {
     let app = open(cx, DemoState::Full).await;
     let friends = app.friends().len();
     let toasts = app.toasts_from_before(cx);
-    app.dialog(cx, Dialog::AcceptInvitation { text: Some("udm-invite:expired".into()) });
+    app.dialog(cx, Dialog::AcceptInvitation { text: Some("udm1-expired".into()) });
     assert!(app.is_disabled(cx, "Accept invitation"), "it has expired");
     app.press(cx, "enter");
     app.finish_jobs(cx);
@@ -231,7 +231,7 @@ async fn an_invitation_is_shown_before_it_is_accepted(cx: &mut TestAppContext) {
     app.dialog(cx, Dialog::AcceptInvitation { text: None });
     app.input(cx, "hello");
     assert!(app.is_disabled(cx, "Accept invitation"), "nothing to accept");
-    cx.write_to_clipboard(ClipboardItem::new_string("  udm-invite:friend\n".into()));
+    cx.write_to_clipboard(ClipboardItem::new_string("  udm1-friend\n".into()));
     app.click(cx, "Paste");
     assert_eq!(app.friends().len(), friends, "pasting accepts nothing");
     app.click(cx, "Accept invitation");
@@ -258,12 +258,56 @@ async fn a_group_needs_a_name_and_leaving_it_asks_first(cx: &mut TestAppContext)
     assert_eq!(made.iter().find(|g| g.name == "Book club").expect("made").my_role, Role::Owner);
     assert!(app.shows(cx, "Invite someone…"), "goes on with the group");
 
+    assert!(!app.shows(cx, "Leave group…"), "a group needs an owner, and there is nobody else");
+
+    let theirs = made.iter().find(|group| group.my_role == Role::Member).expect("a member of one").id;
+    app.dialog(cx, Dialog::Group { id: Some(theirs) });
     app.click(cx, "Leave group…");
     app.press(cx, "enter");
     assert_eq!(groups(&app).len(), before + 1, "Enter goes back");
     app.click(cx, "Leave group…");
     app.click(cx, "Leave group");
     assert_eq!(groups(&app).len(), before);
+}
+
+#[gpui_kit::test]
+async fn an_owner_hands_a_group_on_before_leaving_it(cx: &mut TestAppContext) {
+    let app = open(cx, DemoState::Full).await;
+    let group = |app: &App| app.backend.groups().expect("groups").remove(0);
+    let id = group(&app).id;
+    app.dialog(cx, Dialog::Group { id: Some(id) });
+    app.click(cx, "Leave group…");
+    assert!(!app.shows(cx, "Leave group"), "not before there is another owner");
+    app.click(cx, "Back");
+    app.click(cx, "Role of Alex: Member");
+    app.click(cx, "Make owner…");
+    app.press(cx, "enter");
+    assert_eq!(group(&app).my_role, Role::Owner, "Enter goes back");
+    app.click(cx, "Role of Alex: Member");
+    app.click(cx, "Make owner…");
+    app.click(cx, "Make owner");
+    assert_eq!(group(&app).my_role, Role::Admin);
+    assert!(!app.shows(cx, "Role of Alex: Owner"), "nobody changes the owner");
+    app.click(cx, "Role of Robin: Publisher");
+    assert!(!app.shows(cx, "Administrator: Can also invite people, remove them and change roles."));
+    app.press(cx, "escape");
+    app.click(cx, "Leave group…");
+    app.click(cx, "Leave group");
+    assert!(app.backend.groups().expect("groups").iter().all(|group| group.id != id));
+}
+
+#[gpui_kit::test]
+async fn an_invitation_asks_for_a_role_only_in_a_group(cx: &mut TestAppContext) {
+    let app = open(cx, DemoState::Full).await;
+    app.dialog(cx, Dialog::Invite { group: None });
+    assert!(!app.shows(cx, "Details: what they may do"), "friends have no roles");
+    app.click(cx, "Into the group Friday Crew");
+    app.click(cx, "Details: what they may do");
+    app.click(cx, "Publisher");
+    app.click(cx, "Create invitation");
+    app.click(cx, "Copy invitation");
+    let copied = cx.read_from_clipboard().and_then(|item| item.text()).expect("copied");
+    assert!(copied.contains("Publisher"), "{copied}");
 }
 
 #[gpui_kit::test]

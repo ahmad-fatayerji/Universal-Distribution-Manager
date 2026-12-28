@@ -16,11 +16,12 @@ use udm_api::{
 
 use super::{DialogView, close_button};
 use crate::nav::{self, Dialog};
+use crate::pages::item::date_line;
 use crate::store::{StoreEvent, run_in};
 use crate::theme::{dp, tokens};
 use crate::ui::{
-    ButtonExt as _, Disclosure, ErrorNotice, FormField, PathChanged, PathField, VersionTitle, answer_footer,
-    date_words, dialog_footer, dialog_part, hint,
+    ButtonExt as _, Disclosure, ErrorNotice, FormField, PathChanged, PathField, VersionTitle, advice, answer_footer,
+    dialog_footer, dialog_part, hint,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -142,25 +143,25 @@ impl LinkItemDialog {
     }
 
     /// Why the chosen folder cannot be used.
-    fn unfit(&self, cx: &App) -> Option<&'static str> {
+    fn unfit(&self, cx: &App) -> Option<SharedString> {
         let found = self.found(cx)?;
         let missing = matches!(found, Err(error) if error.kind() == ErrorKind::NotFound);
         if let Err(error) = found
             && !missing
         {
-            return Some(udm_api::explain::describe(error.kind()).1);
+            return Some(advice(&udm_api::explain::failure(error)));
         }
         let found = found.as_ref().ok();
-        match self.place? {
-            Place::Suggested => None,
+        let why = match self.place? {
             Place::Existing if missing || found.is_some_and(|found| found.is_empty) => {
-                Some("There are no files there. To download everything, choose A new folder.")
+                "There are no files there. To download everything, choose A new folder."
             }
             Place::NewFolder if found.is_some_and(|found| !found.is_empty) => {
-                Some("This folder is not empty. Choose an empty one, or a folder you already have.")
+                "This folder is not empty. Choose an empty one, or a folder you already have."
             }
-            _ => None,
-        }
+            _ => return None,
+        };
+        Some(why.into())
     }
 
     /// Good to know about a new folder before going on.
@@ -264,7 +265,7 @@ impl LinkItemDialog {
                 Radio::new(SharedString::from(format!("version-{}", version.build)))
                     .label(version.title().to_string())
                     .py(dp(6.0))
-                    .child(hint(format!("{} · {}", date_words(&version.dates.headline()), about(version)), cx))
+                    .child(hint(format!("{} · {}", date_line(version, &offer.versions), about(version)), cx))
             }));
         dialog_part("Which version?", "Which version?").child(list)
     }

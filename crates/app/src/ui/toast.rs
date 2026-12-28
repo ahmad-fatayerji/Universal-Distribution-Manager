@@ -117,6 +117,5 @@ pub fn toast_warning(window: &mut Window, cx: &mut App, text: impl Into<SharedSt
 /// A failure that stays until the user dismisses it.
 pub fn toast_failure(window: &mut Window, cx: &mut App, failure: &Failure) {
     let title = Some(failure.title.clone().into());
-    Toast { tone: Tone::Danger, title, text: failure.advice.clone().into(), action: None, passes: false }
-        .show(window, cx);
+    Toast { tone: Tone::Danger, title, text: super::advice(failure), action: None, passes: false }.show(window, cx);
 }

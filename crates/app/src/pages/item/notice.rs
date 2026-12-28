@@ -8,6 +8,7 @@ use udm_api::{
 };
 
 use super::words::{self, Damage};
+use crate::flows::recovery::way_in;
 use crate::nav::{self, Dialog, ItemTab, Place};
 use crate::pages::actions::{locate, record_changes};
 use crate::ui::{ButtonExt as _, Notice};
@@ -22,11 +23,14 @@ pub(super) fn notice(data: &ItemDetail, packages: &[PackageInfo], tab: ItemTab, 
         ItemStatus::NeedsRecovery => {
             let notice = Notice::warning("recover", "Updating was interrupted").text("Nothing is lost.");
             let interrupted = crate::app::store(cx).read(cx).interrupted();
-            return Some(match interrupted.iter().find(|update| update.item == Some(id)).map(|update| update.id) {
-                Some(update) => notice.action(
-                    step("Resume or restore…")
-                        .on_click(move |_, window, cx| nav::open_dialog(Dialog::Recovery(update), window, cx)),
-                ),
+            return Some(match interrupted.iter().find(|update| update.item == Some(id)) {
+                Some(update) => {
+                    let (transaction, label) = (update.id, way_in(update));
+                    notice.action(
+                        step(label)
+                            .on_click(move |_, window, cx| nav::open_dialog(Dialog::Recovery(transaction), window, cx)),
+                    )
+                }
                 None => notice,
             });
         }

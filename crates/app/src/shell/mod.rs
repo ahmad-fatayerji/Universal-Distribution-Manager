@@ -1,6 +1,7 @@
 //! The window: tabs, the side panel, the status bar, global shortcuts, the one
 //! dialog, and what gets announced.
 
+mod closing;
 mod drop_hint;
 mod panel;
 pub mod session;
@@ -14,6 +15,7 @@ mod tests;
 mod window_controls;
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use gpui_kit::component::WindowExt as _;
@@ -24,12 +26,14 @@ use udm_api::{CollectionId, JobInfo, JobState, Settings, TextScale, ThemeChoice}
 pub use start::{DIALOG_NAMES, Start};
 pub use startup::{Ready, StartupScreen};
 
+use self::closing::Closing;
 use self::session::Session;
 use self::tabs::Tabs;
 #[cfg(test)]
 pub use self::tabs::View;
 #[cfg(not(test))]
 use self::tabs::View;
+use crate::backend::Lifecycle;
 use crate::instance::Request;
 use crate::nav::{self, Arrival, Dialog, Panel, PatchSides, Place, SettingsSection};
 use crate::pages::new_patch::LastPatchFolder;
@@ -75,6 +79,9 @@ pub struct Shell {
     announcement: SharedString,
     /// The tab that the system's title names.
     window_title: SharedString,
+    /// The real engine, which is closed before the window goes.
+    lifecycle: Option<Arc<Lifecycle>>,
+    closing: Option<Closing>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -121,8 +128,14 @@ impl Shell {
             settings_below: None,
             announcement: SharedString::default(),
             window_title: SharedString::default(),
+            lifecycle: start.lifecycle.clone(),
+            closing: None,
             _subscriptions,
         };
+        let this = cx.weak_entity();
+        window.on_window_should_close(cx, move |window, cx| {
+            this.update(cx, |shell, cx| shell.may_close(window, cx)).unwrap_or(true)
+        });
         shell.apply_appearance(window, cx);
         shell.restore(start.restored.clone(), window, cx);
         start.run(window, cx);
@@ -332,7 +345,7 @@ impl Shell {
                 previous.await;
             }
             if let Err(error) = Session::save(&path, &text) {
-                eprintln!("the open tabs could not be kept: {error}");
+                tracing::warn!(%error, "the open tabs could not be kept");
             }
         }));
     }
@@ -546,6 +559,7 @@ impl Render for Shell {
             )
             .child(self.status_bar(cx))
             .children(hint)
+            .children(self.closing_cover(cx))
             .child(
                 div()
                     .absolute()

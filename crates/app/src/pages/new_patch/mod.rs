@@ -16,7 +16,7 @@ use udm_api::{
     Preset, Relationship, VersionInfo,
 };
 
-use self::model::{chosen_path, file_name, free_path, version_line};
+use self::model::{file_name, free_file, free_path, version_line, with_extension};
 use self::picker::Picker;
 use crate::flows::pick::{Pick, pick};
 use crate::flows::request::JobRequest;
@@ -73,6 +73,14 @@ struct Side {
     _looking: Option<Task<()>>,
 }
 
+/// The file the user chose in the system's dialog.
+struct SavedAs {
+    file: PathBuf,
+    /// The chosen name was taken, so the file got a number.
+    numbered: bool,
+    _looking: Option<Task<()>>,
+}
+
 enum Stage {
     Form,
     Starting,
@@ -89,9 +97,7 @@ pub struct NewPatchPage {
     options: bool,
     name: Entity<InputState>,
     notes: Entity<TextareaState>,
-    /// The file the user chose in the system's dialog, which asked about
-    /// replacing it.
-    saved_as: Option<PathBuf>,
+    saved_as: Option<SavedAs>,
     /// The folder of that file, which stays when the sides change.
     save_in: Option<PathBuf>,
     stage: Stage,
@@ -229,7 +235,7 @@ impl NewPatchPage {
                     move |backend| backend.inspect_path(&path),
                     move |page, found, _, cx| {
                         let problem = match found {
-                            Err(failure) => Some(failure.advice.into()),
+                            Err(failure) => Some(crate::ui::advice(&failure)),
                             Ok(found) if found.is_file => Some("This is a file. Choose a folder.".into()),
                             Ok(found) if found.is_empty => Some("There is nothing in it.".into()),
                             Ok(_) => None,
@@ -366,7 +372,9 @@ impl NewPatchPage {
             Source::Folder(path) => (file_title(path), path.display().to_string()),
             Source::List(path) => (file_title(path), "Version information file".into()),
             Source::Version { item, build } => match self.version(*item, *build, cx) {
-                Some((folder, version)) => (version.title().into(), version_line(&folder.name, version)),
+                Some((folder, version)) => {
+                    (version.title().into(), version_line(&folder.name, version, &folder.versions))
+                }
                 None => match self.library.read(cx).value() {
                     Loadable::Loading => ("A version".into(), "Loading…".into()),
                     _ => ("A version".into(), "It could not be read".into()),
@@ -429,11 +437,28 @@ impl NewPatchPage {
     fn change_output(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let what = Pick::Save("Patch", &["udmpatch"], self.suggested_name(cx));
         let folder = self.output_folder(cx);
-        self._picking = Some(pick(what, Some(&folder), window, cx, |page, path, _, cx| {
-            page.save_in = path.parent().map(Path::to_path_buf);
-            page.saved_as = Some(path);
-            cx.notify();
-        }));
+        self._picking =
+            Some(pick(what, Some(&folder), window, cx, |page, path, window, cx| page.save_as(&path, window, cx)));
+    }
+
+    pub(crate) fn save_as(&mut self, chosen: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        let file = with_extension(chosen);
+        self.save_in = file.parent().map(Path::to_path_buf);
+        let wanted = file.clone();
+        let looking = run_in(
+            window,
+            cx,
+            move |_| Ok(free_file(&wanted)),
+            |page, free, _, cx| {
+                if let (Some(saved), Ok(free)) = (&mut page.saved_as, free) {
+                    saved.numbered = saved.file != free;
+                    saved.file = free;
+                    cx.notify();
+                }
+            },
+        );
+        self.saved_as = Some(SavedAs { file, numbered: false, _looking: Some(looking) });
+        cx.notify();
     }
 
     fn create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -454,7 +479,8 @@ impl NewPatchPage {
         let label = Some(self.name.read(cx).value().trim().to_string()).filter(|label| !label.is_empty());
         let notes = self.notes.read(cx).value().trim().to_string();
         let (preset, _) = PRESETS[self.preset(cx).min(PRESETS.len() - 1)];
-        let (chosen, folder, name) = (self.saved_as.clone(), self.output_folder(cx), self.suggested_name(cx));
+        let chosen = self.saved_as.as_ref().map(|saved| saved.file.clone());
+        let (folder, name) = (self.output_folder(cx), self.suggested_name(cx));
         let request = JobRequest::new(cx);
         let ticket = request.ticket();
         self.request = Some(request);
@@ -464,7 +490,7 @@ impl NewPatchPage {
             window,
             cx,
             move |backend| {
-                let output = chosen.map_or_else(|| free_path(&folder, &name), |chosen| chosen_path(&chosen));
+                let output = chosen.map_or_else(|| free_path(&folder, &name), |chosen| free_file(&chosen));
                 let into = output.parent().map(Path::to_path_buf);
                 let job = backend.create_patch(CreatePatch { new, base, output, preset, label, notes })?;
                 Ok((ticket.started(backend, job), into))

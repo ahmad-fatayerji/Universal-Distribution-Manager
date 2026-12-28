@@ -1,6 +1,5 @@
 //! One running app per data folder. A second start hands its file to the first,
-//! which comes to the front, and ends. Starts with `--demo` or `--background`
-//! do not take part.
+//! which comes to the front, and ends. Starts with `--demo` do not take part.
 //!
 //! What arrives from the other side is untrusted: it is bounded, decoded here,
 //! and only ever leads to the same dialogs as a file dropped on the window.
@@ -60,12 +59,21 @@ pub enum Request {
     Unknown,
 }
 
-pub fn start(instances: &dyn Instances, folder: &Path, file: Option<&Path>, patience: Duration) -> Startup {
+/// `quiet` is for a start in the background: it leaves a running instance alone
+/// instead of bringing it to the front.
+pub fn start(
+    instances: &dyn Instances,
+    folder: &Path,
+    file: Option<&Path>,
+    quiet: bool,
+    patience: Duration,
+) -> Startup {
     let message = encode(file);
     let until = Instant::now() + patience;
     loop {
         match instances.claim(folder) {
             Ok(Some(listener)) => return Startup::First(listener),
+            Ok(None) if quiet && file.is_none() => return Startup::HandedOver,
             Ok(None) => {}
             Err(error) => return Startup::Refused(error),
         }
@@ -176,7 +184,7 @@ mod tests {
     }
 
     fn start_at(memory: &Memory, folder: &str, file: Option<&Path>) -> Startup {
-        start(memory, Path::new(folder), file, Duration::from_millis(400))
+        start(memory, Path::new(folder), file, false, Duration::from_millis(400))
     }
 
     fn patch() -> (tempfile::TempDir, PathBuf) {
@@ -198,6 +206,15 @@ mod tests {
         assert_eq!(next_request(first.as_mut(), &|| true), None);
         // Another data folder is another app.
         assert!(matches!(start_at(&memory, "D:/other", None), Startup::First(_)));
+    }
+
+    #[test]
+    fn a_start_in_the_background_leaves_the_running_one_alone() {
+        let memory = Memory::default();
+        let Startup::First(mut first) = start_at(&memory, "D:/data", None) else { panic!("the first one goes on") };
+        let second = start(&memory, Path::new("D:/data"), None, true, Duration::ZERO);
+        assert!(matches!(second, Startup::HandedOver));
+        assert_eq!(next_request(first.as_mut(), &|| true), None, "nothing was asked of it");
     }
 
     #[test]

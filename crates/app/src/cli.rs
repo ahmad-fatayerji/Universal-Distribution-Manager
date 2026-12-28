@@ -1,10 +1,20 @@
 //! Command line: normal start, opening a file, and the switches used to put the
 //! app into a given state for design work and screenshots.
 
+use std::ffi::OsString;
 use std::path::PathBuf;
 
 use clap::{Parser, ValueEnum};
 use udm_api::{TextScale, ThemeChoice};
+
+/// Says the same as `--data` to an app that is started without arguments, as the
+/// updater does.
+pub const DATA_VARIABLE: &str = "UDM_DATA";
+
+/// The data folder that `value`, taken from the environment, asks for.
+pub fn data_from(value: Option<OsString>, demo: bool) -> Option<PathBuf> {
+    value.filter(|folder| !demo && !folder.is_empty()).map(PathBuf::from)
+}
 
 #[derive(Debug, Clone, Parser)]
 #[command(name = "udm", about = "Small patches for big folders")]
@@ -14,6 +24,10 @@ pub struct Cli {
     /// Use sample data and touch nothing on this computer.
     #[arg(long)]
     pub demo: bool,
+    /// Keep the app's data in this folder instead of this user's, for example on
+    /// a USB drive or to try something out.
+    #[arg(long, value_name = "FOLDER", conflicts_with = "demo")]
+    pub data: Option<PathBuf>,
     /// home, folder, new-patch, apply-patch, people, activity, settings
     #[arg(long)]
     pub page: Option<PageArg>,
@@ -117,5 +131,13 @@ mod tests {
         assert_eq!(parse_size("860x560"), Ok((860.0, 560.0)));
         assert!(parse_size("860").is_err());
         assert!(parse_size("0x0").is_err());
+    }
+
+    #[test]
+    fn sample_data_ignores_a_data_folder_from_the_environment() {
+        let folder = || Some(OsString::from("E:/UDM"));
+        assert_eq!(data_from(folder(), false), Some(PathBuf::from("E:/UDM")));
+        assert_eq!(data_from(folder(), true), None);
+        assert_eq!(data_from(Some(OsString::new()), false), None);
     }
 }

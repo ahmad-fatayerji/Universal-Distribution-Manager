@@ -1,5 +1,6 @@
-//! For the UI tests: the real shell over the sample backend with a manual clock,
-//! used as a person would, with keys and with clicks on what is on screen.
+//! For the UI tests: the real shell, mostly over the sample backend with a manual
+//! clock, used as a person would, with keys and with clicks on what is on screen.
+//! `real_tests.rs` runs the same shell over the engine.
 
 use std::sync::Arc;
 
@@ -17,17 +18,47 @@ use crate::nav::{Dialog, Panel, Place};
 use crate::shell::{Shell, Start};
 use crate::system::System;
 
-pub struct App {
+pub struct App<B = DemoBackend> {
     pub window: AnyWindowHandle,
     pub shell: Entity<Shell>,
-    pub backend: Arc<DemoBackend>,
+    pub backend: Arc<B>,
 }
 
 impl App {
     /// Pointer events end at the height of the test screen, 1080 pixels; what lies
     /// below in a taller window is reached with the keyboard.
     pub async fn start(cx: &mut TestAppContext, mode: DemoState, start: Start, width: f32, height: f32) -> Self {
-        let backend = Arc::new(DemoBackend::manual(mode));
+        Self::over(cx, Arc::new(DemoBackend::manual(mode)), start, width, height).await
+    }
+
+    /// The full sample world in a window of that height.
+    pub async fn open(cx: &mut TestAppContext, height: f32) -> Self {
+        Self::start(cx, DemoState::Full, Start::default(), 1120.0, height).await
+    }
+
+    /// Lets the sample backend work, then draws what came of it.
+    pub fn advance(&self, cx: &mut TestAppContext, seconds: f32) {
+        self.backend.advance(seconds);
+        cx.run_until_parked();
+        self.act(cx, |_, _| ());
+    }
+
+    /// The first folder of the sample world.
+    pub fn meridian(&self) -> udm_api::CollectionId {
+        self.backend.library().expect("sample library")[0].id
+    }
+
+    /// A version of it by name.
+    pub fn version(&self, title: &str) -> (udm_api::CollectionId, udm_api::BuildId) {
+        let item = self.meridian();
+        let versions = self.backend.versions(item).expect("sample versions");
+        let version = versions.iter().find(|v| v.title() == title).expect("a sample version");
+        (item, version.build)
+    }
+}
+
+impl<B: udm_api::Backend> App<B> {
+    pub async fn over(cx: &mut TestAppContext, backend: Arc<B>, start: Start, width: f32, height: f32) -> Self {
         cx.update(|cx| {
             crate::app::init(backend.clone(), None, cx);
             // Things are where they belong from the first frame on.
@@ -46,11 +77,6 @@ impl App {
         app
     }
 
-    /// The full sample world in a window of that height.
-    pub async fn open(cx: &mut TestAppContext, height: f32) -> Self {
-        Self::start(cx, DemoState::Full, Start::default(), 1120.0, height).await
-    }
-
     /// Acts on the window, then lets everything that follows happen.
     pub fn act<T>(&self, cx: &mut TestAppContext, act: impl FnOnce(&mut Window, &mut gpui_kit::App) -> T) -> T {
         let result = cx
@@ -63,13 +89,6 @@ impl App {
         cx.update_window(self.window, |_, window, cx| window.render_frame(cx)).expect("the window is open");
         cx.run_until_parked();
         result
-    }
-
-    /// Lets the sample backend work, then draws what came of it.
-    pub fn advance(&self, cx: &mut TestAppContext, seconds: f32) {
-        self.backend.advance(seconds);
-        cx.run_until_parked();
-        self.act(cx, |_, _| ());
     }
 
     /// The last of that name: a dialog is above the page, and its button is below
@@ -205,18 +224,5 @@ impl App {
 
     pub fn toasts(&self, cx: &mut TestAppContext) -> usize {
         cx.update_window(self.window, |_, window, cx| window.notifications(cx).len()).expect("the window is open")
-    }
-
-    /// The first folder of the sample world.
-    pub fn meridian(&self) -> udm_api::CollectionId {
-        self.backend.library().expect("sample library")[0].id
-    }
-
-    /// A version of it by name.
-    pub fn version(&self, title: &str) -> (udm_api::CollectionId, udm_api::BuildId) {
-        let item = self.meridian();
-        let versions = self.backend.versions(item).expect("sample versions");
-        let version = versions.iter().find(|v| v.title() == title).expect("a sample version");
-        (item, version.build)
     }
 }

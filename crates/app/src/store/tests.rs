@@ -4,6 +4,8 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 
 use gpui_kit::{Entity, TestAppContext};
 use udm_api::{Backend, JobState, LiveProgress, Phase, Progress, TextScale, ThemeChoice};
@@ -110,6 +112,35 @@ async fn loaded_data_follows_the_events_it_depends_on(cx: &mut TestAppContext) {
     cx.run_until_parked();
     let names = friends.read_with(cx, |friends, _| friends.ready().map(|friends| friends.len()));
     assert_eq!(names, Some(3));
+}
+
+#[gpui_kit::test]
+async fn a_burst_of_news_is_read_once_after_a_pause(cx: &mut TestAppContext) {
+    let (backend, _store) = open(cx, DemoState::Full);
+    let clock = cx.executor();
+    let loads = Arc::new(AtomicUsize::new(0));
+    let (counted, slow) = (loads.clone(), clock.clone());
+    let friends = cx.update(|cx| {
+        let load = move |backend: &dyn Backend| {
+            counted.fetch_add(1, Ordering::Relaxed);
+            slow.advance_clock(Duration::from_millis(50));
+            backend.friends()
+        };
+        Loaded::new(cx, load, |event| matches!(event, StoreEvent::Sharing))
+    });
+    cx.run_until_parked();
+    assert_eq!(loads.load(Ordering::Relaxed), 1);
+    for friend in backend.friends().expect("friends") {
+        backend.remove_friend(friend.id).expect("removed");
+        cx.run_until_parked();
+    }
+    assert_eq!(loads.load(Ordering::Relaxed), 1, "in the pause after the first load");
+    clock.advance_clock(Duration::from_millis(200));
+    cx.run_until_parked();
+    assert_eq!(loads.load(Ordering::Relaxed), 2);
+    let left = backend.friends().expect("friends").len();
+    assert!(left < 4, "all but the blocked one are gone");
+    assert_eq!(friends.read_with(cx, |friends, _| friends.ready().map(Vec::len)), Some(left));
 }
 
 #[test]

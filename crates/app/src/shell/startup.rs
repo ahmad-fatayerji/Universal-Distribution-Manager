@@ -258,7 +258,7 @@ mod tests {
     use udm_api::{Error, ErrorKind, Failure};
 
     use super::{Opened, Opener, Ready, StartupScreen, details, failure, write_details};
-    use crate::backend::Engine;
+    use crate::backend::Data;
     use crate::cli::DemoState;
     use crate::demo::DemoBackend;
 
@@ -301,7 +301,7 @@ mod tests {
                 Err(Error::new(ErrorKind::PermissionDenied, "still closed"))
             } else {
                 let backend = Arc::new(DemoBackend::manual(DemoState::Full));
-                Ok(Opened::Ready(Engine { backend, is_sample: true }))
+                Ok(Opened::Ready(Data { backend, is_sample: true, lifecycle: None }))
             }
         });
         let opened = Rc::new(Cell::new(false));

@@ -4,6 +4,7 @@
 
 mod calls;
 mod loaded;
+mod pace;
 #[cfg(test)]
 mod tests;
 mod watch;
@@ -21,6 +22,7 @@ use udm_api::{
 
 pub use calls::{perform, perform_then, run, run_in};
 pub use loaded::Loaded;
+use pace::Pace;
 pub use watch::JobWatch;
 
 /// How many opened folders are remembered.
@@ -121,6 +123,13 @@ fn fetch(part: Part, backend: &dyn Backend) -> Fetched {
     }
 }
 
+/// The usual case for what is asked again after every change of a folder: no page
+/// has to draw anything for it.
+fn still_nothing<T>(before: &Loadable<Arc<Vec<T>>>, now: &Loadable<Arc<Vec<T>>>) -> bool {
+    let is_empty = |list: &Loadable<Arc<Vec<T>>>| list.ready().is_some_and(|list| list.is_empty());
+    is_empty(before) && is_empty(now)
+}
+
 pub struct AppStore {
     backend: Arc<dyn Backend>,
     library: Loadable<Arc<Vec<LibraryItem>>>,
@@ -138,9 +147,8 @@ pub struct AppStore {
     unsaved_settings: bool,
     /// Jobs whose result an open dialog shows itself; see [`JobWatch`].
     watched: Rc<RefCell<Vec<JobId>>>,
-    /// One load per part at a time; a change during a load asks for one more.
-    loading: [bool; 5],
-    stale: [bool; 5],
+    /// For each part.
+    pace: [Pace; 5],
     _events: Task<()>,
 }
 
@@ -176,8 +184,7 @@ impl AppStore {
             recent: Vec::new(),
             unsaved_settings: false,
             watched: Rc::default(),
-            loading: [false; 5],
-            stale: [false; 5],
+            pace: Default::default(),
             _events,
         };
         store.reload(cx);
@@ -305,18 +312,23 @@ impl AppStore {
 
     fn refresh(&mut self, part: Part, cx: &mut Context<Self>) {
         let index = part as usize;
-        if self.loading[index] {
-            self.stale[index] = true;
+        if !self.pace[index].start() {
             return;
         }
-        self.loading[index] = true;
+        if let Part::Jobs = part {
+            // From before this load, which knows of them.
+            self.jobs_during_load.clear();
+        }
         let backend = self.backend.clone();
+        let executor = cx.background_executor().clone();
         cx.spawn(async move |store, cx| {
-            let fetched = cx.background_spawn(async move { fetch(part, backend.as_ref()) }).await;
+            let clock = executor.clone();
+            let load = async move { pace::timed(&clock, || fetch(part, backend.as_ref())) };
+            let (fetched, took) = cx.background_spawn(load).await;
+            let _ = store.update(cx, |store, cx| store.apply(fetched, cx));
+            pace::rest(&executor, took).await;
             let _ = store.update(cx, |store, cx| {
-                store.loading[index] = false;
-                store.apply(fetched, cx);
-                if std::mem::take(&mut store.stale[index]) {
+                if store.pace[index].end() {
                     store.refresh(part, cx);
                 }
             });
@@ -331,11 +343,15 @@ impl AppStore {
                 StoreEvent::Library
             }
             Fetched::Shared(value) => {
-                self.shared = value;
+                if still_nothing(&std::mem::replace(&mut self.shared, value), &self.shared) {
+                    return;
+                }
                 StoreEvent::Library
             }
             Fetched::Interrupted(value) => {
-                self.interrupted = value;
+                if still_nothing(&std::mem::replace(&mut self.interrupted, value), &self.interrupted) {
+                    return;
+                }
                 StoreEvent::Library
             }
             Fetched::Jobs(mut value) => {
@@ -390,8 +406,8 @@ impl AppStore {
     fn on_jobs_removed(&mut self, ids: &[JobId], cx: &mut Context<Self>) {
         self.jobs_during_load.retain(|job| !ids.contains(&job.id));
         // A list that is on its way may still hold them.
-        if self.loading[Part::Jobs as usize] {
-            self.stale[Part::Jobs as usize] = true;
+        if self.pace[Part::Jobs as usize].is_busy() {
+            self.refresh(Part::Jobs, cx);
         }
         let Loadable::Ready(jobs) = &mut self.jobs else { return };
         jobs.retain(|job| !ids.contains(&job.id));
@@ -400,7 +416,7 @@ impl AppStore {
     }
 
     fn on_job(&mut self, mut job: JobInfo, cx: &mut Context<Self>) {
-        if self.loading[Part::Jobs as usize] {
+        if self.pace[Part::Jobs as usize].is_busy() {
             self.jobs_during_load.push(job.clone());
         }
         let Loadable::Ready(jobs) = &mut self.jobs else { return };

@@ -1,22 +1,26 @@
 # udm-app
 
 The desktop app. It knows the engine only as `udm_api::Backend`. `src/backend.rs`
-chooses the implementation; today both a normal start and `--demo` use the
-in-memory one in `src/demo/`, and the title bar says "Sample data".
+chooses the implementation: a normal start opens `udm_engine::Engine`; `--demo`
+uses the in-memory one in `src/demo/`, touches nothing, and the title bar says
+"Sample data".
 
 ## Starting
 
 - `backend::create` returns `Result`. It runs in the background; a failure is
   shown by `shell::StartupScreen` with `udm_api::explain`'s words, except where
   those speak of folders or pages that are not there yet, *Try again* and *Save
-  details…* (without the user's own folder names).
-- `instance.rs`: one instance per data folder (`backend::data_folder`, which is
-  `%APPDATA%\UDM`). A second start hands its file to the first, which comes to the
-  front, and ends. It ends only when the first has confirmed; otherwise it says
-  after a few seconds that UDM is already running. `--demo` and `--background`
-  starts are independent of it. The mutex and pipe are for the same user only,
-  and a message is opened only if it names an existing folder or one of our
-  files; anything else is answered with what the app can open.
+  details…* (without the user's own folder names). A damaged database, no
+  permission and another program that holds the data end there.
+- The data is in `%APPDATA%\UDM` with the cache in `%LOCALAPPDATA%\UDM`.
+  `--data <folder>` keeps everything in that folder instead, cache included.
+- `instance.rs`: one instance per data folder (`backend::data_folder`). A second
+  start hands its file to the first, which comes to the front, and ends. It ends
+  only when the first has confirmed; otherwise it says after a few seconds that
+  UDM is already running. A `--background` start without a file leaves the running
+  one alone and ends. `--demo` starts are independent of it. The mutex and pipe are
+  for the same user only, and a message is opened only if it names an existing
+  folder or one of our files; anything else is answered with what the app can open.
 - Files and folders from the command line, a drop or another start all go
   through `Shell::open_paths` and `nav::arrival`, which only ever show them: a
   patch opens an *Apply a patch* tab, an add-on or folder its dialog, a file list
@@ -28,6 +32,19 @@ in-memory one in `src/demo/`, and the title bar says "Sample data".
 - `system.rs` reads the Windows accent colour and animation setting. Changes are
   taken over when Windows tells of a new accent and whenever the window becomes the
   active one. `build.rs` draws the brand mark of `ui/brand.rs` into the icon.
+
+## Start and end
+
+- Once the window is there, the updater is told that this version started
+  (`app_update::confirm_started`); what it did instead is said, or the previous
+  version is restored.
+- Closing the window asks first if work would be lost (`shell/closing.rs` says
+  what happens to each kind), then closes the engine off the UI thread and only
+  then the window. A staged app update is handed to the updater after the engine
+  has closed and the app has ended.
+- When Windows shuts down or logs off, gpui runs its quit callbacks and ends the
+  process; `app.rs` closes the engine there, at once, and meanwhile asks Windows to
+  wait (`system::hold_shutdown`). A panic is written to the log.
 
 ## The window
 
@@ -61,7 +78,7 @@ that is not wanted.
 | `nav.rs`, `shell/`, `app.rs`, `instance.rs` | Routing, the window, starting |
 | `store/` | Library, shared items, interrupted updates, jobs, settings |
 | `theme.rs`, `motion.rs`, `system.rs` | Tokens (the only literal colours), motion, what Windows says |
-| `demo/` | The sample backend |
+| `backend.rs`, `demo/` | Opening the engine and ending it; the sample backend |
 
 **New patch** suggests the second side when the first is a version of a library
 folder: `complete` in `pages/new_patch/mod.rs`, with `pages::item::version_before`,
@@ -214,7 +231,9 @@ finished, and a toast only if it failed or finished badly where nobody was looki
   The technical text alone, folded away: `ui::FailureDetails`.
 
 A `Failure` comes in plain words from the helpers above (`udm_api::explain`). Do
-not write your own wording for engine errors. Something worth knowing that is not
+not write your own wording for engine errors. Where you show one without these
+helpers, take the advice from `ui::advice`: for something that UDM refuses, it is
+the engine's reason and not only the general sentence. Something worth knowing that is not
 a failure is a `ui::Notice`.
 
 ## Conventions
@@ -244,6 +263,8 @@ a failure is a `ui::Notice`.
 - A version's date is written with `ui::date_words` ("Released December 28, 2026"),
   never without its word. Channels are named by `ui::CHANNELS`. Never compare dates
   or sizes to call something newer: only `Relationship` says so.
+- In a list of versions the date is `pages::item::date_line`, which adds the time
+  where two versions would otherwise read the same.
 - Files are *kept* as a version, not recorded, and people *get* versions, they do not
   receive them.
 - Motion from `motion.rs`; gpui stops it when motion is reduced.
@@ -263,7 +284,8 @@ powershell -NoProfile -File tools/screenshot.ps1 -Exe "$PWD/target/debug-ui/debu
 `-Do` operates the app before the picture is taken: `click`, `key`, `type`,
 `scroll 600 500 0 -400`, `move`, `drag`, `wait`, `resize`, and `find`, which lists
 roles, names, sizes and the focus. It needs the `driver` feature; without `-Do`
-an ordinary build will do. The window opens without taking the focus. Choose the
+an ordinary build will do. The window opens without taking the focus. With
+`--data <folder>` instead of `--demo` it is the real engine on data of its own. Choose the
 theme with `--theme`: the driver's own `appearance` command loads the component
 library's colours instead of ours.
 
@@ -284,7 +306,7 @@ What the sample world offers, unless said otherwise in every state with folders:
 - Nebula Cinematic Asset Library (`--item 3`, or 2 with `full`) has a hundred versions.
 - Add-ons of Project Meridian: two that overlap, `Old HUD` no longer fits, `Unlocker` touches
   protected files. Profiles: `HD textures` (active), `Photo mode`.
-- Invitations: `udm-invite:friend`, `udm-invite:group`, `udm-invite:expired`;
+- Invitations: `udm1-friend`, `udm1-group`, `udm1-expired`;
   anything else is not an invitation.
 - `.udmpatch` files of any name lead to `V1.4.2`. On a folder that is not in the
   library they work too.
@@ -294,7 +316,7 @@ What the sample world offers, unless said otherwise in every state with folders:
 - A version that was not kept is offered again only by who has it; otherwise its
   preview says that data is missing.
 - Sharing Brand Design Kit fails halfway, once. An invitation starting
-  `udm-invite:lost` fails after a few seconds.
+  `udm1-lost` fails after a few seconds.
 - Paths: a name containing `missing` or `nowhere` is not there; `new` or `empty`
   is an empty folder. A patch with `unsigned` in its name has no publisher, one
   with `stranger` a publisher without a name, one with `damaged` cannot be read, and
@@ -313,5 +335,9 @@ another history. `src/testing.rs` has the one `App` all of them use: `go`, `pane
 component or calls `.test_support()`. Motion is reduced in tests, except for
 toasts: they slide in by the test's own clock, so advance that. `src/ui/tests.rs`
 tries the shared pieces in a window of their own, `src/shell/tests.rs` the window.
+`src/real_tests.rs` runs the same shell over the real engine in temporary folders
+(`udm_engine::testing`) and checks what is on disk afterwards; below it, `ends.rs`
+is about starting and closing, `sharing.rs` about two devices, and `space.rs` about
+freeing space and moving kept versions.
 `cargo test -p udm-app -- --ignored frame_times --nocapture` prints how long a
 frame takes with 5,000 folders; add `--release` for real numbers.

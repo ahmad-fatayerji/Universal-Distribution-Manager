@@ -71,7 +71,11 @@ fn sections(which: Which, folders: &[Folder], other: Option<&Source>) -> Vec<Sec
                 let source = Source::Version { item: folder.id, build: version.build };
                 (files_here(version) && other != Some(&source)).then(|| Entry {
                     words: version.title().to_string().into(),
-                    value: if version.is_current { "Installed".into() } else { date_line(version).into() },
+                    value: if version.is_current {
+                        "Installed".into()
+                    } else {
+                        date_line(version, &folder.versions).into()
+                    },
                     choice: Choice::Version(source),
                 })
             };

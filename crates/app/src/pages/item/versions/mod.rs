@@ -262,8 +262,7 @@ impl VersionsTab {
             )),
             Line::Version { at: position, .. } => match data.versions.get(position) {
                 Some(version) => {
-                    let edges =
-                        row::Edges { first: at == 0, last: at + 1 == self.lines.len(), pairs: data.versions.len() > 1 };
+                    let edges = row::Edges { first: at == 0, last: at + 1 == self.lines.len(), all: &data.versions };
                     let row = self.version_row(version, &edges, window, cx);
                     div().when(at == 0, |first| first.pt(dp(16.0))).child(row)
                 }

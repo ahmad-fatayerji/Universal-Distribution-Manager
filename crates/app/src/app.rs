@@ -14,9 +14,10 @@ use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, Bounds, Entity, Global, Task, WindowBounds, WindowOptions, px, size,
 };
 use udm_api::{Backend, Error, Settings};
+use udm_engine::AppStart;
 
-use crate::backend::{Engine, Opened, Opener};
-use crate::cli::Cli;
+use crate::backend::{Data, Lifecycle, Opened, Opener};
+use crate::cli::{Cli, DATA_VARIABLE};
 use crate::instance::{self, Listener, PipeInstances, Request, Startup};
 use crate::shell::session::{self, Session};
 use crate::shell::{Ready, Shell, Start, StartupScreen};
@@ -93,8 +94,8 @@ enum Claim {
 }
 
 fn claim_data(cli: &Cli) -> Startup {
-    match crate::backend::data_folder() {
-        Ok(folder) => instance::start(&PipeInstances, &folder, cli.file.as_deref(), instance::PATIENCE),
+    match crate::backend::data_folder(cli) {
+        Ok(folder) => instance::start(&PipeInstances, &folder, cli.file.as_deref(), cli.background, instance::PATIENCE),
         Err(error) => Startup::Refused(error),
     }
 }
@@ -130,6 +131,8 @@ struct Running {
     /// Takes in the requests of other starts. Dropped when the app closes, so that
     /// they stop handing over what nobody would open.
     receiving: Option<Task<()>>,
+    /// The engine, once it is open: it is owed an end.
+    lifecycle: Option<Arc<Lifecycle>>,
 }
 
 type Main = Rc<RefCell<Running>>;
@@ -158,9 +161,11 @@ fn deliver(main: &Main, request: Request, cx: &mut App) {
 
 pub fn run(mut cli: Cli) {
     // Made absolute here: the running instance was started somewhere else.
-    cli.file = cli.file.map(|file| std::path::absolute(&file).unwrap_or(file));
+    let absolute = |path: std::path::PathBuf| std::path::absolute(&path).unwrap_or(path);
+    cli.file = cli.file.map(absolute);
+    cli.data = cli.data.or_else(|| crate::cli::data_from(std::env::var_os(DATA_VARIABLE), cli.demo)).map(absolute);
     let (sender, mut requests) = mpsc::channel(WAITING_REQUESTS);
-    let claim = if cli.demo || cli.background {
+    let claim = if cli.demo {
         Claim::Settled
     } else {
         // Before anything is shown, so that a second start ends without a trace.
@@ -174,8 +179,9 @@ pub fn run(mut cli: Cli) {
         }
     };
     let open = opener(cli.clone(), claim, sender);
+    let main = Main::default();
+    let ended = main.clone();
     gpui_kit::application().with_assets(gpui_kit::assets::AllAssets).run(move |cx| {
-        let main = Main::default();
         let closing = main.clone();
         cx.on_window_closed(move |cx, _| {
             if cx.windows().is_empty() {
@@ -194,6 +200,47 @@ pub fn run(mut cli: Cli) {
         main.borrow_mut().receiving = Some(receiving);
         start(cli, open, main, cx);
     });
+    finish(ended.borrow().lifecycle.as_deref());
+}
+
+/// After the last window: nothing of the engine keeps running, and what replaces
+/// the app's own files gets its turn.
+fn finish(lifecycle: Option<&Lifecycle>) {
+    let Some(lifecycle) = lifecycle else { return };
+    lifecycle.close();
+    if let Some(mut updater) = lifecycle.successor()
+        && let Err(error) = updater.spawn()
+    {
+        tracing::error!(%error, "the updater could not be started");
+    }
+}
+
+/// Tells the updater that this version works, once there is a window to show.
+fn confirm_started(lifecycle: Arc<Lifecycle>, window: AnyWindowHandle, shell: Entity<Shell>, cx: &mut App) {
+    let confirming = lifecycle.clone();
+    let confirmed = cx.background_spawn(async move { confirming.confirm_started() });
+    cx.spawn(async move |cx| match confirmed.await {
+        Ok(AppStart::Normal) => {}
+        Ok(AppStart::Updated) => {
+            let text = format!("UDM was updated to version {}", env!("CARGO_PKG_VERSION"));
+            let _ = window.update(cx, |_, window, cx| {
+                shell.update(cx, |shell, cx| shell.report(text.into(), window, cx));
+            });
+        }
+        Ok(AppStart::RolledBack { version }) => {
+            let text = format!("Version {version} of UDM did not start, so the previous version is back.");
+            let _ = window.update(cx, |_, window, cx| crate::ui::toast_warning(window, cx, text));
+        }
+        // Half of an update is in place: the updater restores the previous version
+        // while the app is closed, and starts it again.
+        Ok(AppStart::Repair(updater)) => {
+            lifecycle.repair_at_end(updater);
+            cx.background_spawn(async move { lifecycle.close() }).await;
+            cx.update(|cx| cx.quit());
+        }
+        Err(error) => tracing::error!(%error, "the updater could not be told that the app works"),
+    })
+    .detach();
 }
 
 /// Opens the data in the background, then the window that fits the outcome.
@@ -206,7 +253,7 @@ fn start(cli: Cli, open: Opener, main: Main, cx: &mut App) {
             // Before any window, so that none changes its colours.
             crate::theme::set_system(system, cx);
             match opened {
-                Ok(Opened::Ready(engine)) => show_app(cli, engine, main, cx).detach(),
+                Ok(Opened::Ready(data)) => show_app(cli, data, main, cx).detach(),
                 Ok(Opened::HandedOver) => cx.quit(),
                 Err(error) => show_startup_screen(cli, error, open, main, cx),
             }
@@ -219,8 +266,8 @@ fn show_startup_screen(cli: Cli, error: Error, open: Opener, main: Main, cx: &mu
     let (options, theme, text_scale) = (window_options(&cli, cx), cli.theme, cli.text_scale);
     let shown = main.clone();
     let ready: Ready = Rc::new(move |opened, window, cx| match opened {
-        Opened::Ready(engine) => {
-            let shown = show_app(cli.clone(), engine, main.clone(), cx);
+        Opened::Ready(data) => {
+            let shown = show_app(cli.clone(), data, main.clone(), cx);
             // Only closed once the other window is there, so that the app does not
             // end in between.
             window
@@ -247,15 +294,34 @@ fn show_startup_screen(cli: Cli, error: Error, open: Opener, main: Main, cx: &mu
     .detach();
 }
 
-fn show_app(cli: Cli, engine: Engine, main: Main, cx: &mut App) -> Task<()> {
-    let source = engine.backend.clone();
+fn show_app(cli: Cli, data: Data, main: Main, cx: &mut App) -> Task<()> {
+    if let Some(lifecycle) = data.lifecycle.clone() {
+        main.borrow_mut().lifecycle = Some(lifecycle.clone());
+        // Also when Windows shuts down or signs out, which ends the process
+        // without coming back to `run`. Waited for here: Windows may end it as
+        // soon as this returns. Otherwise the window has gone by now, and the
+        // engine is closed.
+        let running = main.clone();
+        cx.on_app_quit(move |cx| {
+            let window = running.borrow().window;
+            if let Some(window) = window {
+                let reason = "Tasks are being stopped safely, so that your folders stay in order.";
+                let _ = window.update(cx, |_, window, _| system::hold_shutdown(window, reason));
+            }
+            lifecycle.close();
+            async {}
+        })
+        .detach();
+    }
+    let source = data.backend.clone();
     // Sample data leaves nothing behind.
     let demo = cli.demo;
     let settings = cx.background_spawn(async move { source.settings().ok() });
     // A small file of our own: waited for however long the engine takes, so that
     // the tabs are never dropped because it is slow.
+    let kept = cli.clone();
     let session = cx.background_spawn(async move {
-        (!demo).then(crate::backend::data_folder).and_then(Result::ok).map(|folder| {
+        (!demo).then(|| crate::backend::data_folder(&kept)).and_then(Result::ok).map(|folder| {
             let path = folder.join(session::FILE_NAME);
             let restored = Session::load(&path);
             (path, restored)
@@ -271,11 +337,12 @@ fn show_app(cli: Cli, engine: Engine, main: Main, cx: &mut App) -> Task<()> {
         };
         let session = session.await;
         let window = cx.update(|cx| {
-            let mut start = Start::new(&cli, engine.is_sample);
+            let mut start = Start::new(&cli, data.is_sample);
+            start.lifecycle = data.lifecycle.clone();
             if let Some((path, restored)) = session {
                 (start.session, start.restored) = (Some(path), restored);
             }
-            init_services(engine.backend, settings, cx);
+            init_services(data.backend, settings, cx);
             let options = window_options(&cli, cx);
             gpui_kit::open_window(options, cx, move |window, cx| {
                 window.set_window_title("UDM");
@@ -285,6 +352,9 @@ fn show_app(cli: Cli, engine: Engine, main: Main, cx: &mut App) -> Task<()> {
         match window.await {
             Ok((window, shell)) => {
                 cx.update(|cx| follow_system(window, shell.clone(), cx));
+                if let Some(lifecycle) = data.lifecycle {
+                    cx.update(|cx| confirm_started(lifecycle, window, shell.clone(), cx));
+                }
                 let waiting = {
                     let mut main = main.borrow_mut();
                     (main.window, main.shell) = (Some(window), Some(shell));
@@ -339,6 +409,7 @@ fn follow_system(window: AnyWindowHandle, shell: Entity<Shell>, cx: &mut App) {
 /// Without a window there is nothing to run, and nobody could end it.
 fn end_without_window(error: impl std::fmt::Display, cx: &mut App) {
     eprintln!("the window could not be opened: {error}");
+    tracing::error!(%error, "the window could not be opened");
     cx.quit();
 }
 

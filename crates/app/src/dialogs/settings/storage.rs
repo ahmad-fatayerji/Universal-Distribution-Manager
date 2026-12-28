@@ -20,7 +20,9 @@ use crate::nav::{self, Dialog};
 use crate::pages::retention::{RETENTION, retention_words};
 use crate::store::{Loadable, Loaded, StoreEvent};
 use crate::theme::{TextRole as _, dp};
-use crate::ui::{ButtonExt as _, DataBar, Disclosure, ErrorNotice, Segment, SkeletonRows, menu_item, text_input};
+use crate::ui::{
+    ButtonExt as _, DataBar, Disclosure, ErrorNotice, Segment, SkeletonRows, menu_item, moves_kept_versions, text_input,
+};
 
 /// Folders listed before "Show more".
 const PAGE: usize = 20;
@@ -52,11 +54,14 @@ impl StorageSettings {
                 page.space = overview.read(cx).ready().map(|overview| Rc::new(model::space(overview)));
                 cx.notify();
             }),
-            cx.subscribe_in(&store, window, |page, _, event: &StoreEvent, window, cx| {
-                if matches!(event, StoreEvent::Settings) {
+            cx.subscribe_in(&store, window, |page, _, event: &StoreEvent, window, cx| match event {
+                StoreEvent::Settings => {
                     page.fill(window, cx);
                     cx.notify();
                 }
+                // The kept versions may be on their way to another folder.
+                StoreEvent::Jobs => cx.notify(),
+                _ => {}
             }),
             cx.subscribe_in(&budget, window, |page, _, event: &InputEvent, _, cx| match event {
                 InputEvent::Blur | InputEvent::PressEnter { .. } => page.save_budget(cx),
@@ -245,6 +250,12 @@ impl StorageSettings {
     }
 
     fn location(&self, settings: &Settings, cx: &mut Context<Self>) -> AnyElement {
+        // The setting changes when everything is there.
+        let jobs = crate::app::store(cx).read(cx).jobs();
+        if jobs.ready().is_some_and(|jobs| jobs.iter().any(|job| job.state.is_active() && moves_kept_versions(job))) {
+            let moving = "They are being moved to the folder you chose. Activity shows how far it is.";
+            return row("Where they are stored", Some(moving.into()), div(), cx).into_any_element();
+        }
         let place = match &settings.history_folder {
             Some(folder) => folder.display().to_string(),
             None => "In the app's own folder".into(),

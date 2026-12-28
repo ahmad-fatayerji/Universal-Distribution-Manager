@@ -22,11 +22,11 @@ pub(super) fn key(build: BuildId) -> u64 {
 }
 
 /// Where a row is on its surface.
-pub(super) struct Edges {
+pub(super) struct Edges<'a> {
     pub first: bool,
     pub last: bool,
-    /// There is another version to make a patch with.
-    pub pairs: bool,
+    /// Every version there is, to make a patch with and to be told apart from.
+    pub all: &'a [VersionInfo],
 }
 
 /// Below this width the date goes under the name.
@@ -36,7 +36,7 @@ impl VersionsTab {
     pub(super) fn version_row(
         &self,
         version: &VersionInfo,
-        edges: &Edges,
+        edges: &Edges<'_>,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Div {
@@ -46,7 +46,8 @@ impl VersionsTab {
         let open = self.expanded.contains(&build);
         let title = version.title().to_string();
         let value = value_words(version);
-        let date = date_line(version);
+        let date = date_line(version, edges.all);
+        let pairs = edges.all.len() > 1;
         let spoken: SharedString = format!("{title}, {date}, {value}").into();
         let group = SharedString::from(format!("version-{}", key(build)));
         let cursor = self.cursor() == Some(build);
@@ -65,7 +66,7 @@ impl VersionsTab {
             .border_color(t.fg_muted)
             .when(installed, |bullet| bullet.bg(t.fg).border_color(t.fg));
         // The dot becomes a checkbox under the pointer and the keyboard.
-        let shows_box = edges.pairs && (ticked || reached);
+        let shows_box = pairs && (ticked || reached);
         let mark = div()
             .relative()
             .flex_none()
@@ -78,10 +79,10 @@ impl VersionsTab {
                     .items_center()
                     .justify_center()
                     .when(shows_box, |dot| dot.opacity(0.))
-                    .when(edges.pairs, |dot| dot.group_hover(group.clone(), |s| s.opacity(0.)))
+                    .when(pairs, |dot| dot.group_hover(group.clone(), |s| s.opacity(0.)))
                     .child(bullet),
             )
-            .when(edges.pairs, |mark| {
+            .when(pairs, |mark| {
                 let tick = Checkbox::new(("pick", key(build)))
                     .checked(ticked)
                     .tab_stop(cursor)
@@ -186,7 +187,7 @@ impl VersionsTab {
             }))
             .child(mark)
             .child(name)
-            .children(date.map(|date| date.flex_none().w(dp(210.0))))
+            .children(date.map(|date| date.flex_none().w(dp(240.0))))
             .child(trailing)
             .test_support()
             // Only the line has the focus, not the details below it, which can

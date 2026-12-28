@@ -19,16 +19,12 @@ use crate::ui::{
     ButtonExt as _, Disclosure, ErrorNotice, Notice, SkeletonRows, answer_footer, dialog_body, dialog_part, hint,
 };
 
-/// What a role can be given by invitation. Ownership is not handed out.
-const GROUP_ROLES: [Role; 3] = [Role::Member, Role::Publisher, Role::Admin];
-const FRIEND_ROLES: [Role; 2] = [Role::Member, Role::Publisher];
-
 pub struct InviteDialog {
     groups: Entity<Loaded<Arc<Vec<GroupInfo>>>>,
     /// `None` invites a friend.
     group: Option<GroupId>,
     role: Role,
-    /// The role is rarely changed, so it is behind *Details*.
+    /// The role is rarely changed, so it is behind *Details*. Friends have none.
     details: bool,
     invitation: Option<Invitation>,
     failure: Option<Failure>,
@@ -93,33 +89,32 @@ impl InviteDialog {
     }
 
     fn form(&self, groups: &[GroupInfo], cx: &mut Context<Self>) -> Div {
-        let manageable: Vec<(GroupId, String)> =
-            groups.iter().filter(|g| words::can_manage(g.my_role)).map(|g| (g.id, g.name.clone())).collect();
+        let manageable: Vec<&GroupInfo> = groups.iter().filter(|g| !words::below(g.my_role).is_empty()).collect();
         let selected = match self.group {
             None => Some(0),
-            Some(id) => manageable.iter().position(|(group, _)| *group == id).map(|at| at + 1),
+            Some(id) => manageable.iter().position(|group| group.id == id).map(|at| at + 1),
         };
         // Without a group of their own there is nothing to ask.
         let only_friends = manageable.is_empty();
         let targets: Vec<Option<GroupId>> =
-            std::iter::once(None).chain(manageable.iter().map(|(id, _)| Some(*id))).collect();
+            std::iter::once(None).chain(manageable.iter().map(|group| Some(group.id))).collect();
         let who = RadioGroup::vertical("who")
             .gap(dp(0.0))
             .selected_index(selected)
             .on_change(cx.listener(move |dialog, at: &usize, _, cx| {
                 dialog.group = targets.get(*at).copied().flatten();
-                if dialog.group.is_none() && !FRIEND_ROLES.contains(&dialog.role) {
-                    dialog.role = Role::Member;
-                }
+                // What may be given is not the same in every group.
+                dialog.role = Role::Member;
                 cx.notify();
             }))
             .child(Radio::new("friend").label("A friend").py(dp(8.0)))
-            .children(manageable.iter().map(|(id, name)| {
-                Radio::new(SharedString::from(format!("group-{id}")))
-                    .label(format!("Into the group {name}"))
+            .children(manageable.iter().map(|group| {
+                Radio::new(SharedString::from(format!("group-{}", group.id)))
+                    .label(format!("Into the group {}", group.name))
                     .py(dp(8.0))
             }));
-        let roles: &[Role] = if self.group.is_some() { &GROUP_ROLES } else { &FRIEND_ROLES };
+        let group = manageable.iter().find(|group| Some(group.id) == self.group);
+        let roles = group.map_or(&[][..], |group| words::below(group.my_role));
         let may = RadioGroup::vertical("role")
             .gap(dp(4.0))
             .selected_index(roles.iter().position(|role| *role == self.role))
@@ -150,8 +145,10 @@ impl InviteDialog {
                 true => form.child(hint("You get a text to send to a friend. No account is needed.", cx)),
                 false => form.child(dialog_part("Who are you inviting?", "Who are you inviting?").child(who)),
             })
-            .child(details)
-            .when(open, |form| form.child(dialog_part("What may they do?", "What may they do?").child(may)))
+            .when(!roles.is_empty(), |form| {
+                form.child(details)
+                    .when(open, |form| form.child(dialog_part("What may they do?", "What may they do?").child(may)))
+            })
     }
 
     fn result(&self, invitation: &Invitation, cx: &mut Context<Self>) -> Div {

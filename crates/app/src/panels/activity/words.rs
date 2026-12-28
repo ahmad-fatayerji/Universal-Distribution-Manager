@@ -2,7 +2,7 @@
 
 use udm_api::{JobInfo, JobKind, JobOutcome, JobState, LiveProgress, Phase, format};
 
-use crate::ui::{finished_news, job_title, percent, phase_amounts, phase_label};
+use crate::ui::{finished_news, job_title, moves_kept_versions, percent, phase_amounts, phase_label};
 
 /// What it does, did, or could not do: "Downloading Orbital Sandbox",
 /// "Downloaded Orbital Sandbox", "Could not download Orbital Sandbox".
@@ -20,6 +20,7 @@ pub fn title(job: &JobInfo) -> String {
         JobKind::CreatePatch => format!("create the patch for {what}"),
         JobKind::ImportPackage => format!("add the add-on {what}"),
         JobKind::Share => format!("share {what}"),
+        JobKind::CleanUp if moves_kept_versions(job) => "move the kept versions".into(),
         JobKind::CleanUp => "free up space".into(),
         JobKind::Recovery => format!("recover {what}"),
         JobKind::Invitation => format!("accept the invitation {what}"),
@@ -93,9 +94,12 @@ pub fn ending(job: &JobInfo) -> String {
             format!("{} instead of {}", format::bytes(patch.patch_bytes), format::bytes(patch.full_size))
         }
         JobState::Completed(_) => "Finished".into(),
-        JobState::Failed(failure) => format!("{}. {}", failure.title, failure.advice),
-        JobState::Cancelled if job.kind == JobKind::Upload => "Cancelled".into(),
-        JobState::Cancelled => "Cancelled. Nothing was changed".into(),
+        JobState::Failed(failure) => format!("{}. {}", failure.title, crate::ui::advice(failure)),
+        JobState::Cancelled => match job.kind {
+            JobKind::Upload | JobKind::Share => "Cancelled".into(),
+            JobKind::Recovery => "Cancelled. The update is still unfinished".into(),
+            _ => "Cancelled. Nothing was changed".into(),
+        },
         _ => step(job),
     }
 }
@@ -161,6 +165,14 @@ mod tests {
     }
 
     #[test]
+    fn moving_what_is_kept_is_not_called_freeing_up_space() {
+        let cleaning = job(JobKind::CleanUp, JobState::Cancelled);
+        assert_eq!(title(&cleaning), "Did not free up space");
+        let moving = JobInfo { subject: "Moving kept versions".into(), ..cleaning };
+        assert_eq!(title(&moving), "Did not move the kept versions");
+    }
+
+    #[test]
     fn sending_is_never_called_downloading() {
         let step = |kind, state| step(&job(kind, state));
         let sent = "512 MB of 2.0 GB";
@@ -189,6 +201,14 @@ mod tests {
         assert_eq!(line(&job(JobKind::Scan, JobState::Running(unknown))), phase_label(Phase::Planning));
         assert_eq!(line(&job(JobKind::Download, JobState::Running(live(1)))), "25% · 10 MB/s · 3 min left");
         assert_eq!(line(&job(JobKind::Download, JobState::Paused(live(1)))), "25% · Paused");
+    }
+
+    #[test]
+    fn a_cancelled_recovery_does_not_say_that_all_is_well() {
+        let cancelled = |kind| ending(&job(kind, JobState::Cancelled));
+        assert_eq!(cancelled(JobKind::Download), "Cancelled. Nothing was changed");
+        assert_eq!(cancelled(JobKind::Recovery), "Cancelled. The update is still unfinished");
+        assert_eq!(cancelled(JobKind::Upload), "Cancelled");
     }
 
     #[test]

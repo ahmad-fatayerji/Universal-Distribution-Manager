@@ -13,6 +13,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use udm_api::{CollectionId, InterruptedUpdate, JobState, LibraryItem, format};
 
+use crate::flows::recovery::{first_to_mention, way_in};
 use crate::nav::{self, Dialog, PatchSides};
 use crate::pages::actions::is_single_file;
 use crate::store::{Loadable, StoreEvent};
@@ -219,11 +220,11 @@ impl HomePage {
                 |_, window, cx| nav::open_dialog(Dialog::AddFolder { path: None }, window, cx),
             ),
         ];
-        let notice = self.interrupted.first().map(|update| {
+        let notice = first_to_mention(&self.interrupted).map(|update| {
             let id = update.id;
             Notice::warning("interrupted", format!("Updating {} was interrupted", update.item_name)).action(
                 Button::new("recover")
-                    .label("Resume or restore…")
+                    .label(way_in(update))
                     .slim()
                     .on_click(move |_, window, cx| nav::open_dialog(Dialog::Recovery(id), window, cx)),
             )

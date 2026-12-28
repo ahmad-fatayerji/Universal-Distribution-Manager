@@ -9,7 +9,7 @@ use udm_core::version::{MetadataSource, Resolved};
 use super::DemoBackend;
 use super::jobs::Effect;
 use super::seed::{self, DAY, GB, Item, MB, NOW, Trouble};
-use super::state::{name_of, not_found, read_invitation, title_of};
+use super::state::{may_not, name_of, not_found, read_invitation, title_of};
 use super::updates::for_nobody;
 
 impl Backend for DemoBackend {
@@ -117,12 +117,16 @@ impl Backend for DemoBackend {
 
     fn remove_item(&self, id: CollectionId) -> Result<()> {
         self.change(|s, events| {
-            let at = s.index(id)?;
+            s.idle_item(id)?;
+            if s.interrupted.iter().any(|update| update.item == Some(id)) {
+                let message = "finish or undo the interrupted update before removing this item";
+                return Err(Error::new(ErrorKind::RecoveryRequired, message));
+            }
             for job in s.jobs.iter_mut().filter(|j| j.info.collection == Some(id) && j.info.state.is_active()) {
                 job.cancel(events);
             }
+            let at = s.index(id)?;
             s.items.remove(at);
-            s.interrupted.retain(|u| u.item != Some(id));
             events.push(Event::LibraryChanged);
             Ok(())
         })
@@ -292,9 +296,9 @@ impl Backend for DemoBackend {
 
     fn edit_version(&self, id: CollectionId, build: BuildId, edit: VersionEdit) -> Result<()> {
         self.change(|s, events| {
-            s.edit_version(id, build, &edit)?;
+            let edited = s.edit_version(id, build, &edit);
             events.push(Event::ItemChanged(id));
-            Ok(())
+            edited
         })
     }
 
@@ -372,7 +376,11 @@ impl Backend for DemoBackend {
         self.change(|s, events| {
             let effect = Effect::CleanUp(id);
             let bytes = s.cleanup(id).freed_bytes;
-            Ok(s.start(JobKind::CleanUp, id, "kept versions".into(), 3.0, bytes, effect, events))
+            let subject = match id {
+                Some(id) => s.item_mut(id)?.info.name.clone(),
+                None => "All folders".into(),
+            };
+            Ok(s.start(JobKind::CleanUp, id, subject, 3.0, bytes, effect, events))
         })
     }
 
@@ -520,7 +528,7 @@ impl Backend for DemoBackend {
     fn create_invitation(&self, group: Option<GroupId>, role: Role) -> Result<Invitation> {
         self.read(|_| {
             let kind = group.map_or_else(|| "friend".to_string(), |group| format!("group-{group}"));
-            Ok(Invitation { text: format!("udm-invite:{kind}:{role:?}:4f9c2b7d81e6"), expires: NOW + DAY })
+            Ok(Invitation { text: format!("udm1-{kind}:{role:?}:4f9c2b7d81e6"), expires: NOW + DAY })
         })
     }
 
@@ -531,10 +539,10 @@ impl Backend for DemoBackend {
     fn accept_invitation(&self, text: &str) -> Result<JobId> {
         self.change(|s, events| {
             let invitation = read_invitation(text)?;
-            let subject = format!("from {}", invitation.from);
+            let subject = invitation.group.clone().unwrap_or_else(|| invitation.from.clone());
             // An invitation that starts with "lost" is accepted here and then
             // never answered.
-            let lost = text.trim().starts_with("udm-invite:lost");
+            let lost = text.trim().starts_with("udm1-lost");
             let effect = Effect::Invitation(invitation);
             let job = s.start(JobKind::Invitation, None, subject, 2.0, 0, effect, events);
             if lost {
@@ -548,9 +556,17 @@ impl Backend for DemoBackend {
     fn set_role(&self, group: GroupId, device: DeviceId, role: Role) -> Result<()> {
         self.change(|s, events| {
             let group = s.group_mut(group)?;
-            group.members.iter_mut().find(|m| m.device == device).ok_or_else(not_found)?.role = role;
-            if let Some(me) = group.members.iter().find(|m| m.is_me) {
-                group.my_role = me.role;
+            let mine = group.my_role;
+            let member = group.members.iter_mut().find(|m| m.device == device).ok_or_else(not_found)?;
+            let gives = if role == Role::Owner { mine == Role::Owner } else { role < mine };
+            if mine < Role::Admin || member.role >= mine || !gives {
+                return Err(may_not());
+            }
+            member.role = role;
+            // There is one owner, who hands the group on.
+            if role == Role::Owner {
+                group.my_role = Role::Admin;
+                group.members.iter_mut().filter(|m| m.is_me).for_each(|me| me.role = Role::Admin);
             }
             events.push(Event::SharingChanged);
             Ok(())
@@ -559,7 +575,12 @@ impl Backend for DemoBackend {
 
     fn remove_member(&self, group: GroupId, device: DeviceId) -> Result<()> {
         self.change(|s, events| {
-            s.group_mut(group)?.members.retain(|m| m.device != device);
+            let group = s.group_mut(group)?;
+            let member = group.members.iter().find(|m| m.device == device).ok_or_else(not_found)?;
+            if group.my_role < Role::Admin || member.role >= group.my_role {
+                return Err(may_not());
+            }
+            group.members.retain(|m| m.device != device);
             events.push(Event::SharingChanged);
             Ok(())
         })
@@ -567,6 +588,9 @@ impl Backend for DemoBackend {
 
     fn leave_group(&self, group: GroupId) -> Result<()> {
         self.change(|s, events| {
+            if s.group_mut(group)?.my_role == Role::Owner {
+                return Err(may_not());
+            }
             s.groups.retain(|g| g.id != group);
             events.push(Event::SharingChanged);
             Ok(())
@@ -575,7 +599,8 @@ impl Backend for DemoBackend {
 
     fn remove_friend(&self, device: DeviceId) -> Result<()> {
         self.change(|s, events| {
-            s.friends.retain(|f| f.id != device);
+            // A block outlives the friendship.
+            s.friends.retain(|f| f.id != device || f.blocked);
             events.push(Event::SharingChanged);
             Ok(())
         })
@@ -634,7 +659,11 @@ impl Backend for DemoBackend {
             let item = s.item_mut(request.item)?;
             let (name, size) = (item.info.name.clone(), item.info.size);
             let installed = item.current().map(|v| v.build).ok_or_else(not_found)?;
-            s.edit_version(request.item, installed, &request.version)?;
+            // What is official stays in use; sharing goes on with it.
+            match s.edit_version(request.item, installed, &request.version) {
+                Err(error) if error.kind() != ErrorKind::NotPossible => return Err(error),
+                _ => {}
+            }
             for version in s.item_mut(request.item)?.versions.iter_mut().filter(|v| v.build == installed) {
                 version.channel = Some(request.channel);
             }

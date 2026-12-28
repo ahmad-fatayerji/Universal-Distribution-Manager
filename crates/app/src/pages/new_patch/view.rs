@@ -10,7 +10,6 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use udm_api::{JobOutcome, JobState, PatchSummary, format};
 
-use super::model::with_extension;
 use super::picker::has_versions;
 use super::{NewPatchPage, PRESETS, Source, Stage, Which};
 use crate::flows::parts::{button_row, headline, muted, outcome, say};
@@ -88,7 +87,7 @@ impl NewPatchPage {
     /// Where the patch goes, the one button, and what hardly anybody changes.
     fn form(&mut self, cx: &mut Context<Self>) -> Div {
         let output = match &self.saved_as {
-            Some(file) => with_extension(file).display().to_string(),
+            Some(saved) => saved.file.display().to_string(),
             None => self.output_folder(cx).display().to_string(),
         };
         let output: SharedString = format!("Save to {output}").into();
@@ -138,6 +137,10 @@ impl NewPatchPage {
             .flex_col()
             .gap(dp(12.0))
             .child(div().flex().flex_wrap().items_center().gap(dp(12.0)).child(destination).child(create))
+            .children(self.saved_as.as_ref().filter(|saved| saved.numbered).map(|_| {
+                say("patch-numbered", "That name is taken, and a patch never replaces a file. This one gets a number.")
+                    .test_support()
+            }))
             .children(self.failure.clone().map(|failure| {
                 let page = cx.entity();
                 ErrorNotice::new("patch-create-error", failure)

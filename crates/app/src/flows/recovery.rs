@@ -63,7 +63,7 @@ impl RecoveryDialog {
 
     /// The update, while there is something to choose about it.
     fn undecided(&self) -> Option<&InterruptedUpdate> {
-        self.update.as_ref().filter(|update| update.can_restore || update.can_continue)
+        self.update.as_ref().filter(|update| can_be_decided(update))
     }
 
     fn resolve(&mut self, action: RecoveryAction, window: &mut Window, cx: &mut Context<Self>) {
@@ -114,6 +114,22 @@ impl RecoveryDialog {
         ));
         cx.notify();
     }
+}
+
+/// Whether there is anything to choose. There is not when UDM's own record of
+/// the update cannot be read.
+fn can_be_decided(update: &InterruptedUpdate) -> bool {
+    update.can_restore || update.can_continue
+}
+
+/// What the button that leads to this dialog says.
+pub fn way_in(update: &InterruptedUpdate) -> &'static str {
+    if can_be_decided(update) { "Resume or restore…" } else { "See details" }
+}
+
+/// The one to say where there is room for one: what can be decided goes first.
+pub fn first_to_mention(updates: &[InterruptedUpdate]) -> Option<&InterruptedUpdate> {
+    updates.iter().find(|update| can_be_decided(update)).or(updates.first())
 }
 
 /// The headline once it has worked.
@@ -198,7 +214,8 @@ impl Render for RecoveryDialog {
         let started = crate::ui::local_day(update.started).to_string();
         let what = match (update.can_continue, update.can_restore) {
             (false, false) => format!(
-                "Neither way is possible right now. Keep the folder of {} where it is and try again later.",
+                "UDM cannot read its own record of the update of {}, so it can neither finish nor undo it. \
+                 The files are left as they are.",
                 update.item_name
             ),
             _ => format!("Updating {} stopped halfway. Your files are safe.", update.item_name),

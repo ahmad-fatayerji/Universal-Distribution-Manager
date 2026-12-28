@@ -54,8 +54,8 @@ pub(super) fn menu(mut menu: PopupMenu, id: CollectionId, kept: Kept) -> PopupMe
                 let spec = ConfirmSpec {
                     title: "Keep fewer versions?".into(),
                     message: format!(
-                        "You chose \u{201c}{name}\u{201d}. Files of other versions can then be removed from this PC, \
-                         and you may not be able to get them back. Your folder does not change."
+                        "You chose \u{201c}{name}\u{201d}. Nothing is removed now. What it no longer keeps goes with the \
+                         next update of this folder, or when you free up space, and you may not be able to get it back."
                     )
                     .into(),
                     action: "Keep fewer".into(),

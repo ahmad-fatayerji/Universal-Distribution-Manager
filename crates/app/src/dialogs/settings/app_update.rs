@@ -6,8 +6,8 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::live_region::LiveRegion;
 use gpui_kit::*;
 use udm_api::{
-    AppUpdatePolicy, AppUpdateState, AppUpdateStatus, Channel, Failure, JobId, JobInfo, JobKind, JobState, Settings,
-    format,
+    AppUpdatePolicy, AppUpdateState, AppUpdateStatus, Channel, Failure, JobId, JobInfo, JobKind, JobState, Phase,
+    Settings, format,
 };
 
 use super::choices::choices;
@@ -43,6 +43,15 @@ fn share(job: Option<&JobInfo>) -> f32 {
     }
 }
 
+/// Which of the two a job is at: one that was asked to look may go on to
+/// download, if the settings say so.
+fn work_of(job: &JobInfo, asked: Work) -> Work {
+    match &job.state {
+        JobState::Running(live) | JobState::Paused(live) if live.progress.phase == Phase::Downloading => Work::Install,
+        _ => asked,
+    }
+}
+
 impl AppUpdate {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let status = Loaded::new(cx, |b| b.app_update(), |event| matches!(event, StoreEvent::AppUpdate));
@@ -56,11 +65,12 @@ impl AppUpdate {
             }),
         ];
         let running = store.read(cx).jobs().ready().and_then(|jobs| {
-            jobs.iter().find(|job| job.kind == JobKind::AppUpdate && job.state.is_active()).map(|job| job.id)
+            let job = jobs.iter().find(|job| job.kind == JobKind::AppUpdate && job.state.is_active())?;
+            Some((job.id, work_of(job, Work::Check)))
         });
         let mut update = Self { status, working: None, starting: None, job: None, failure: None, _subscriptions };
-        if let Some(job) = running {
-            update.follow(job, Work::Install, window, cx);
+        if let Some((job, work)) = running {
+            update.follow(job, work, window, cx);
         }
         update
     }
@@ -125,15 +135,17 @@ impl AppUpdate {
                 Some(notes),
             ),
         };
-        let busy = self.working.is_some();
+        let store = crate::app::store(cx);
+        let job = self.job.as_ref().and_then(|watch| store.read(cx).job(watch.id()));
+        let working = self.working.map(|asked| job.map_or(asked, |job| work_of(job, asked)));
+        let busy = working.is_some();
         let described = format!("{headline}. {text}");
-        let line = match self.working {
+        let line = match working {
             // A check takes a moment: this is said where the result will be.
             Some(Work::Check) => LiveRegion::new("app-update-checking", "Checking for updates…").into_any_element(),
             _ => text.into_any_element(),
         };
-        let download = (self.working == Some(Work::Install)).then(|| {
-            let job = self.job.as_ref().and_then(|watch| crate::app::store(cx).read(cx).job(watch.id()));
+        let download = (working == Some(Work::Install)).then(|| {
             let done = share(job);
             div()
                 .flex()

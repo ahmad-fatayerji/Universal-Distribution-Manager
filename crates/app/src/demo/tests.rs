@@ -222,11 +222,11 @@ fn invitations_lead_to_a_friend_or_a_group_unless_they_expired() {
         let job = backend.accept_invitation(text).unwrap();
         finished(&backend, job)
     };
-    assert!(matches!(accept("udm-invite:friend"), JobState::Completed(_)));
+    assert!(matches!(accept("udm1-friend"), JobState::Completed(_)));
     assert!(backend.friends().unwrap().iter().any(|f| f.name == "Morgan"));
-    assert!(matches!(accept("udm-invite:group"), JobState::Completed(_)));
+    assert!(matches!(accept("udm1-group"), JobState::Completed(_)));
     assert!(backend.groups().unwrap().iter().any(|g| g.name == "Weekend Builders"));
-    assert!(matches!(accept("udm-invite:expired"), JobState::Failed(_)));
+    assert!(matches!(accept("udm1-expired"), JobState::Failed(_)));
     assert!(backend.accept_invitation("hello").is_err());
 }
 

@@ -4,8 +4,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use udm_api::{
-    Audience, Backend, CollectionId, DeviceId, FollowMode, Following, Friend, GroupInfo, ItemDetail, Result, Role,
-    SharedItem, format,
+    Audience, Backend, CollectionId, DeviceId, ErrorKind, FollowMode, Following, Friend, GroupInfo, ItemDetail, Result,
+    Role, SharedItem, format,
 };
 
 use super::words;
@@ -34,7 +34,12 @@ pub fn load_folders(backend: &dyn Backend) -> Result<Arc<Vec<SharedFolder>>> {
     let mut folders = Vec::new();
     // The library only counts who a folder is shared with; the names are in its details.
     for item in backend.library()?.into_iter().filter(|item| item.shared_with > 0) {
-        folders.push(shared_folder(backend.item(item.id)?, &friends, &groups));
+        match backend.item(item.id) {
+            Ok(detail) => folders.push(shared_folder(detail, &friends, &groups)),
+            // Taken out of the library since it was listed.
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
     }
     Ok(Arc::new(folders))
 }

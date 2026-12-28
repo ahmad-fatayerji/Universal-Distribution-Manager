@@ -3,6 +3,7 @@ use std::sync::Arc;
 use gpui_kit::{App, AppContext as _, Context, Entity, Subscription};
 use udm_api::Backend;
 
+use super::pace::{self, Pace};
 use super::{Loadable, StoreEvent, calls};
 
 type Load<T> = Arc<dyn Fn(&dyn Backend) -> udm_api::Result<T> + Send + Sync>;
@@ -14,9 +15,7 @@ type Load<T> = Arc<dyn Fn(&dyn Backend) -> udm_api::Result<T> + Send + Sync>;
 pub struct Loaded<T> {
     value: Loadable<T>,
     load: Load<T>,
-    loading: bool,
-    /// Something changed during a load, which may have missed it.
-    stale: bool,
+    pace: Pace,
     _store: Subscription,
 }
 
@@ -34,8 +33,7 @@ impl<T: Send + 'static> Loaded<T> {
                     loaded.reload(cx);
                 }
             });
-            let mut loaded =
-                Self { value: Loadable::Loading, load: Arc::new(load), loading: false, stale: false, _store };
+            let mut loaded = Self { value: Loadable::Loading, load: Arc::new(load), pace: Pace::default(), _store };
             loaded.reload(cx);
             loaded
         })
@@ -51,26 +49,29 @@ impl<T: Send + 'static> Loaded<T> {
 
     /// Reads the data again, e.g. from a "Try again" button.
     pub fn reload(&mut self, cx: &mut Context<Self>) {
-        if self.loading {
-            self.stale = true;
+        if !self.pace.start() {
             return;
         }
-        self.loading = true;
         if self.value.failure().is_some() {
             self.value.retry();
             cx.notify();
         }
         let backend = crate::app::backend(cx);
         let load = self.load.clone();
+        let executor = cx.background_executor().clone();
         cx.spawn(async move |loaded, cx| {
-            let result = cx.background_spawn(async move { calls::call(backend.as_ref(), |b| load(b)) }).await;
+            let clock = executor.clone();
+            let load = async move { pace::timed(&clock, || calls::call(backend.as_ref(), |b| load(b))) };
+            let (result, took) = cx.background_spawn(load).await;
             let _ = loaded.update(cx, |loaded, cx| {
                 loaded.value = Loadable::from_result(result);
-                loaded.loading = false;
-                if std::mem::take(&mut loaded.stale) {
+                cx.notify();
+            });
+            pace::rest(&executor, took).await;
+            let _ = loaded.update(cx, |loaded, cx| {
+                if loaded.pace.end() {
                     loaded.reload(cx);
                 }
-                cx.notify();
             });
         })
         .detach();

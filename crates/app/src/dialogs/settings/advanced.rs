@@ -114,8 +114,8 @@ impl AdvancedSettings {
     fn export(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let dialog = rfd::AsyncFileDialog::new()
             .set_parent(window)
-            .set_file_name("udm-diagnostics.zip")
-            .add_filter("Diagnostics", &["zip"]);
+            .set_file_name("udm-diagnostics.txt")
+            .add_filter("Text", &["txt"]);
         self._picking = Some(cx.spawn_in(window, async move |_, cx| {
             if let Some(picked) = dialog.save_file().await {
                 let path: PathBuf = picked.path().to_path_buf();

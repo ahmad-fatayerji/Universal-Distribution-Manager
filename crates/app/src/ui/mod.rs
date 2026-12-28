@@ -37,14 +37,15 @@ pub use drop_zone::DropZone;
 pub use form::{FormField, PathChanged, PathField, text_input};
 pub use icon::{IconButton, icon};
 pub use job::{
-    JobProgressBar, cancelled_words, finished_news, job_title, percent, phase_amounts, phase_label, step_label,
+    JobProgressBar, cancelled_words, finished_news, job_title, moves_kept_versions, percent, phase_amounts,
+    phase_label, step_label,
 };
 pub use layout::{KeyValueList, card, page_body};
 pub use list::{OpenSelected, Row, SelectNext, SelectPrevious, surface};
 pub use long_page::{assume_heights, long_page, reveal_line};
 pub use reveal::{fade_when_more, reveal_by};
 pub use segmented::Segmented;
-pub use states::{EmptyState, ErrorNotice, FailureDetails, Notice, SkeletonRows};
+pub use states::{EmptyState, ErrorNotice, FailureDetails, Notice, SkeletonRows, advice};
 pub use status::Tone;
 pub use time::{date_words, day_label, local_day, local_offset_seconds, time_at};
 pub use toast::{toast_failure, toast_info, toast_news, toast_open, toast_warning};

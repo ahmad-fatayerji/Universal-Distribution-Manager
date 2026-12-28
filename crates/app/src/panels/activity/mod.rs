@@ -19,6 +19,7 @@ use gpui_kit::*;
 use udm_api::{Backend, CollectionId, ErrorKind, InterruptedUpdate, JobId, JobInfo, JobKind, JobState, UnixTime};
 
 use self::model::HISTORY_SHOWN;
+use crate::flows::recovery::way_in;
 use crate::nav::{self, Dialog, ItemTab, Place};
 use crate::store::{Loadable, StoreEvent, run_in};
 use crate::theme::{TextRole as _, dp, tokens};
@@ -166,6 +167,7 @@ impl ActivityPanel {
             .accessibility_label(format!("Cancel: {}", job.subject))
             .tooltip(match job.kind {
                 JobKind::Upload | JobKind::Share => "Cancel. Your files stay as they are.",
+                JobKind::Recovery => "Cancel. The update stays unfinished.",
                 _ => "Cancel. Everything is put back as it was.",
             })
             .disabled(busy || !job.can_cancel)
@@ -307,8 +309,8 @@ impl ActivityPanel {
         let id = update.id;
         let title = format!("Updating {} was interrupted", update.item_name);
         let resume = Button::new(("decide", id.0.as_u128() as u64))
-            .label("Resume or restore…")
-            .accessibility_label(format!("Resume or restore: {}", update.item_name))
+            .label(way_in(update))
+            .accessibility_label(format!("{}: {}", way_in(update).trim_end_matches('…'), update.item_name))
             .slim()
             .on_click(move |_, window, cx| nav::open_dialog(Dialog::Recovery(id), window, cx));
         div()

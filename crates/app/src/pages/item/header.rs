@@ -11,6 +11,7 @@ use gpui_kit::*;
 use udm_api::{ItemDetail, ItemStatus, JobState, LibraryItem, PatchBase, PatchTarget, format};
 
 use super::{ItemPage, keep, version_before, words};
+use crate::flows::pick::safe_name;
 use crate::nav::{self, Dialog, ItemTab, PatchSides};
 use crate::pages::actions::record_changes;
 use crate::panels::people::sharing_is_on;
@@ -125,7 +126,7 @@ impl ItemPage {
         let dialog = rfd::AsyncFileDialog::new()
             .set_parent(window)
             .add_filter("Version information", &["udmlist"])
-            .set_file_name(format!("{name}.udmlist"));
+            .set_file_name(format!("{}.udmlist", safe_name(name)));
         self.picking = Some(cx.spawn_in(window, async move |_, cx| {
             if let Some(file) = dialog.save_file().await {
                 let output = file.path().to_path_buf();

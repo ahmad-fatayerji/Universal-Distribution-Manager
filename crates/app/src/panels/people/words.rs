@@ -18,7 +18,7 @@ pub fn role_ability(role: Role) -> &'static str {
         Role::Member => "Can get what is shared.",
         Role::Publisher => "Can get and share versions.",
         Role::Admin => "Can also invite people, remove them and change roles.",
-        Role::Owner => "Created the group and can do everything.",
+        Role::Owner => "Can do everything. A group has one owner.",
     }
 }
 
@@ -26,9 +26,14 @@ pub fn member_name(member: &GroupMember) -> &str {
     if member.is_me { "You" } else { &member.name }
 }
 
-/// Inviting, removing and changing roles.
-pub fn can_manage(role: Role) -> bool {
-    role >= Role::Admin
+/// The roles that somebody with the role `mine` can give and take: nobody
+/// changes their equals. Empty for those who manage nobody.
+pub fn below(mine: Role) -> &'static [Role] {
+    match mine {
+        Role::Owner => &[Role::Member, Role::Publisher, Role::Admin],
+        Role::Admin => &[Role::Member, Role::Publisher],
+        Role::Member | Role::Publisher => &[],
+    }
 }
 
 /// Whether friends can reach this PC.

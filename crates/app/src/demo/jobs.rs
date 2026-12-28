@@ -87,7 +87,10 @@ impl Job {
 
     pub fn progress(&self) -> LiveProgress {
         let fraction = (self.elapsed / self.duration).clamp(0.0, 1.0);
-        let (phase, from, to) = phase(self.info.kind, fraction);
+        let (phase, from, to) = match self.effect {
+            Effect::AppCheck => (Phase::Discovering, 0.0, 1.0),
+            _ => phase(self.info.kind, fraction),
+        };
         let mut progress = Progress::new(phase);
         progress.total_bytes = Some(self.total_bytes);
         // Each phase starts again at zero; `overall` is what never goes back.

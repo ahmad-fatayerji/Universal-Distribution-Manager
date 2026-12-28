@@ -6,6 +6,14 @@ use udm_api::{CheckReport, JobInfo, JobKind, JobOutcome, JobState, Phase, Progre
 use crate::theme::{dp, tokens};
 use crate::ui::Tone;
 
+/// The engine's name for the task that moves what is kept to another folder.
+const MOVING: &str = "Moving kept versions";
+
+/// It is of the same kind as freeing up space, which it is not.
+pub fn moves_kept_versions(job: &JobInfo) -> bool {
+    job.kind == JobKind::CleanUp && job.subject == MOVING
+}
+
 /// What a job does, with its subject: "Checking the files of Hollow Reach".
 pub fn job_title(job: &JobInfo) -> String {
     let what = &job.subject;
@@ -21,9 +29,10 @@ pub fn job_title(job: &JobInfo) -> String {
         JobKind::CreatePatch => format!("Creating a patch for {what}"),
         JobKind::ImportPackage => format!("Adding the add-on {what}"),
         JobKind::Share => format!("Sharing {what}"),
+        JobKind::CleanUp if moves_kept_versions(job) => MOVING.into(),
         JobKind::CleanUp => "Freeing up space".into(),
         JobKind::Recovery => format!("Recovering {what}"),
-        JobKind::Invitation => format!("Accepting the invitation {what}"),
+        JobKind::Invitation => format!("Accepting the invitation: {what}"),
         JobKind::Export => format!("Saving {what}"),
         JobKind::AppUpdate => "Updating this app".into(),
     }
@@ -78,6 +87,7 @@ impl RenderOnce for JobProgressBar {
             .rounded_full()
             .bg(t.border)
             .child(div().h_full().w(relative(fraction)).rounded_full().bg(color))
+            .test_support()
     }
 }
 
@@ -120,7 +130,6 @@ fn damage(report: &CheckReport) -> String {
 pub fn cancelled_words(kind: JobKind) -> &'static str {
     match kind {
         JobKind::Upload | JobKind::Share => "Sending has stopped. Your files stay as they are.",
-        JobKind::CleanUp => "What was already removed stays removed.",
         JobKind::Recovery => "The update is still unfinished. You can choose again at any time.",
         _ => "Nothing was changed.",
     }
@@ -154,9 +163,10 @@ pub fn finished_news(job: &JobInfo) -> Option<(String, bool)> {
         (JobKind::ImportPackage, _) => format!("Added the add-on {what}"),
         (JobKind::Share, _) => format!("Shared {what}"),
         (JobKind::CleanUp, JobOutcome::CleanedUp { freed_bytes }) => format!("Freed {}", format::bytes(*freed_bytes)),
+        (JobKind::CleanUp, _) if moves_kept_versions(job) => "Moved the kept versions".into(),
         (JobKind::CleanUp, _) => "Freed up space".into(),
         (JobKind::Recovery, _) => format!("{what} is in order again"),
-        (JobKind::Invitation, _) => format!("Accepted the invitation {what}"),
+        (JobKind::Invitation, _) => format!("Accepted the invitation: {what}"),
         (JobKind::Export, _) => format!("Saved {what}"),
     };
     Some((text, true))

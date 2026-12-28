@@ -10,11 +10,11 @@ use udm_api::{BuildId, CollectionId, ErrorKind, Failure, RelationChoice, Relatio
 use udm_core::version::RelationBasis;
 
 use super::{DialogView, close_button};
+use crate::pages::item::date_line;
 use crate::store;
 use crate::theme::{TextRole as _, tokens};
 use crate::ui::{
-    ButtonExt as _, ErrorNotice, FormField, Notice, SkeletonRows, date_words, dialog_body, dialog_footer, dialog_part,
-    menu_item,
+    ButtonExt as _, ErrorNotice, FormField, Notice, SkeletonRows, dialog_body, dialog_footer, dialog_part, menu_item,
 };
 
 const CHOICES: [(RelationChoice, &str); 5] = [
@@ -159,7 +159,7 @@ impl RelateDialog {
         let field = FormField::new("Compared with");
         let words = |v: &VersionInfo| {
             let installed = if v.is_current { " (installed)" } else { "" };
-            format!("{}{installed} · {}", v.title(), date_words(&v.dates.headline()))
+            format!("{}{installed} · {}", v.title(), date_line(v, &self.versions))
         };
         let others: Vec<(BuildId, String)> =
             self.versions.iter().filter(|v| v.build != self.subject).map(|v| (v.build, words(v))).collect();

@@ -5,7 +5,7 @@ use gpui_kit::component::button::Button;
 use gpui_kit::component::skeleton::Skeleton;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use udm_api::Failure;
+use udm_api::{ErrorKind, Failure};
 
 use crate::theme::{FONT_MONO, TextRole as _, Tokens, dp, tokens};
 use crate::ui::list::surface;
@@ -160,6 +160,18 @@ impl RenderOnce for Notice {
     }
 }
 
+/// What to do about a failure. Where a request was refused, only the engine's own
+/// words say why, and nobody can choose something better without them: they are
+/// said openly, not only under *Details*.
+pub fn advice(failure: &Failure) -> SharedString {
+    if failure.kind != ErrorKind::NotPossible {
+        return failure.advice.clone().into();
+    }
+    let mut letters = failure.detail.chars();
+    let first = letters.next().map(char::to_uppercase).into_iter().flatten();
+    format!("{}.", first.chain(letters).collect::<String>()).into()
+}
+
 type Retry = Box<dyn Fn(&mut Window, &mut App)>;
 
 /// A failure next to what caused it: title, advice, *Try again* when that can
@@ -194,10 +206,16 @@ impl RenderOnce for ErrorNotice {
                 .on_click(move |_, window, cx| retry(window, cx))
                 .into_any_element()
         });
-        let described = format!("{}. {}", failure.title, failure.advice);
-        let said = message(failure.title.into(), Some(failure.advice.into()), retry.into_iter().collect(), &t);
-        let details = FailureDetails { id: self.id.clone(), text: failure.detail.into(), about: None };
-        let body = div().flex().flex_col().gap(dp(4.0)).child(said).child(details);
+        let advice = advice(&failure);
+        let described = format!("{}. {advice}", failure.title);
+        // A refusal has said everything already.
+        let details = (failure.kind != ErrorKind::NotPossible).then(|| FailureDetails {
+            id: self.id.clone(),
+            text: failure.detail.into(),
+            about: None,
+        });
+        let said = message(failure.title.into(), Some(advice), retry.into_iter().collect(), &t);
+        let body = div().flex().flex_col().gap(dp(4.0)).child(said).children(details);
         callout(self.id, described, Icons::CircleAlert, t.danger, body, &t).role(Role::Alert).test_support()
     }
 }

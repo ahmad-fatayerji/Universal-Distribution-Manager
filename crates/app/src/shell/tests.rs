@@ -85,7 +85,7 @@ async fn work_that_fails_leaves_a_line_that_leads_to_it(cx: &mut TestAppContext)
     for job in app.backend.jobs().expect("jobs").iter().filter(|job| job.state.is_active()) {
         app.backend.cancel_job(job.id).expect("cancelled");
     }
-    app.backend.accept_invitation("udm-invite:expired").expect("started");
+    app.backend.accept_invitation("udm1-expired").expect("started");
     app.advance(cx, 60.0);
     let line = last_result(&app, cx).expect("a line");
     assert!(line.ends_with(" failed"), "{line}");
