@@ -14,6 +14,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use udm_core::codec::{decode_framed, encode_framed};
@@ -231,8 +232,8 @@ impl WorkDir {
                 Ok(file) => break file,
                 // Whoever tidies up is removing it at this moment. Windows calls
                 // what is just going either missing or refused.
-                Err(e) if attempt < 20 && matches!(e.kind(), ErrorKind::NotFound | ErrorKind::PermissionDenied) => {
-                    std::thread::yield_now();
+                Err(e) if attempt < 10 && matches!(e.kind(), ErrorKind::NotFound | ErrorKind::PermissionDenied) => {
+                    std::thread::sleep(Duration::from_millis(5));
                 }
                 Err(e) if e.kind() == ErrorKind::FileInUse => {
                     return Err(Error::new(ErrorKind::Busy, "another operation is already working on this folder"));
