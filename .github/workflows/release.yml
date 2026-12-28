@@ -1,0 +1,74 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    # The newest image that still includes NSIS, which builds the setup program.
+    runs-on: windows-2022
+    timeout-minutes: 90
+    env:
+      # The public key is not secret; it is compiled into the program.
+      UDM_RELEASE_PUBLIC_KEY: ${{ vars.UDM_RELEASE_PUBLIC_KEY }}
+      HAS_SIGNING_KEY: ${{ secrets.UDM_RELEASE_PRIVATE_KEY != '' }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Install the pinned toolchain
+        run: rustup toolchain install
+      - name: Check that the tag matches the version
+        shell: pwsh
+        run: |
+          $version = (cargo metadata --format-version 1 --no-deps | ConvertFrom-Json).packages |
+            Where-Object name -eq 'udm-updater' | ForEach-Object version
+          if ($env:GITHUB_REF_NAME -ne "v$version") { throw "tag $env:GITHUB_REF_NAME, version $version" }
+          "VERSION=$version" >> $env:GITHUB_ENV
+      # No cache here: nothing from other workflow runs goes into a release.
+      - name: Build and package
+        shell: pwsh
+        run: ./installer/build.ps1 -OutDir dist -RequireSetup
+      - name: Sign the update manifest
+        if: env.HAS_SIGNING_KEY == 'true'
+        shell: pwsh
+        env:
+          UDM_RELEASE_PRIVATE_KEY: ${{ secrets.UDM_RELEASE_PRIVATE_KEY }}
+        run: |
+          if (-not $env:UDM_RELEASE_PUBLIC_KEY) { throw 'set the UDM_RELEASE_PUBLIC_KEY repository variable' }
+          $sign = './target/release/udm-release-sign.exe'
+          $public = & $sign public-key
+          if ($LASTEXITCODE -ne 0) { throw 'the private key could not be read' }
+          # There are several public keys while a key is being replaced.
+          $trusted = $env:UDM_RELEASE_PUBLIC_KEY.Split(',').Trim()
+          if ($trusted -notcontains $public) { throw 'the private key does not match a public key' }
+          & $sign sign "dist/udm-$env:VERSION-windows-x64.udmapp" --version $env:VERSION --channel stable --out dist
+          if ($LASTEXITCODE -ne 0) { throw 'signing failed' }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release
+          path: dist/*
+          if-no-files-found: error
+
+  draft:
+    needs: build
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: release
+          path: dist
+      - name: Create a draft release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $files = Get-ChildItem dist -File | ForEach-Object FullName
+          gh release create $env:GITHUB_REF_NAME @files --repo $env:GITHUB_REPOSITORY --draft --verify-tag --title $env:GITHUB_REF_NAME --generate-notes
+          if ($LASTEXITCODE -ne 0) { throw 'could not create the release' }

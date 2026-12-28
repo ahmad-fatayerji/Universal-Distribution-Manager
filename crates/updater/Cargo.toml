@@ -8,18 +8,20 @@ publish.workspace = true
 
 [dependencies]
 udm-core.workspace = true
+udm-platform.workspace = true
 ed25519-dalek.workspace = true
 semver.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2 = "0.11.3"
 tracing.workspace = true
 ureq.workspace = true
 zstd.workspace = true
+rand.workspace = true
 
 [dev-dependencies]
 udm-core = { workspace = true, features = ["testkit"] }
 tempfile.workspace = true
-rand.workspace = true
 
 [lints]
 workspace = true
