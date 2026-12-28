@@ -1,7 +1,6 @@
 //! Say how two versions relate: newer, earlier, an alternative, or a separate
 //! line. Order is never guessed, so this is how it becomes known.
 
-use gpui_kit::component::Disableable as _;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::DropdownMenu as _;
@@ -11,19 +10,19 @@ use udm_api::{BuildId, CollectionId, ErrorKind, Failure, RelationChoice, Relatio
 use udm_core::version::RelationBasis;
 
 use super::{DialogView, close_button};
+use crate::pages::item::date_line;
 use crate::store;
 use crate::theme::{TextRole as _, tokens};
 use crate::ui::{
-    ErrorNotice, FormField, Notice, SkeletonRows, VersionTitle, dialog_body, dialog_footer, dialog_part, menu_item,
-    toast,
+    ButtonExt as _, ErrorNotice, FormField, Notice, SkeletonRows, dialog_body, dialog_footer, dialog_part, menu_item,
 };
 
-const CHOICES: [(RelationChoice, &str, &str); 5] = [
-    (RelationChoice::Newer, "Newer", "It was made after the other one."),
-    (RelationChoice::Older, "Older", "It was made before the other one."),
-    (RelationChoice::Alternative, "An alternative", "The same release, built differently."),
-    (RelationChoice::Divergent, "On a separate line", "It branched off and continues on its own."),
-    (RelationChoice::Clear, "Not known", "Takes back what you said before."),
+const CHOICES: [(RelationChoice, &str); 5] = [
+    (RelationChoice::Newer, "Newer"),
+    (RelationChoice::Older, "Older"),
+    (RelationChoice::Alternative, "An alternative"),
+    (RelationChoice::Divergent, "On a separate line"),
+    (RelationChoice::Clear, "Not known"),
 ];
 
 pub struct RelateDialog {
@@ -143,7 +142,7 @@ impl RelateDialog {
             |dialog, result, window, cx| match result {
                 Ok(()) => {
                     window.close_dialog(cx);
-                    toast(window, cx, "Saved");
+                    crate::nav::report("Saved", window, cx);
                 }
                 Err(failure) => {
                     dialog.saving = None;
@@ -160,7 +159,7 @@ impl RelateDialog {
         let field = FormField::new("Compared with");
         let words = |v: &VersionInfo| {
             let installed = if v.is_current { " (installed)" } else { "" };
-            format!("{}{installed} · {}", v.title(), v.dates.headline())
+            format!("{}{installed} · {}", v.title(), date_line(v, &self.versions))
         };
         let others: Vec<(BuildId, String)> =
             self.versions.iter().filter(|v| v.build != self.subject).map(|v| (v.build, words(v))).collect();
@@ -169,9 +168,10 @@ impl RelateDialog {
         }
         let (dialog, chosen) = (cx.weak_entity(), other.build);
         field.child(
-            div().flex().child(
+            div().child(
                 Button::new("compared-with")
-                    .max_w_full()
+                    .w_full()
+                    .justify_between()
                     .label(words(other))
                     .accessibility_label(format!("Compared with: {}", other.title()))
                     .dropdown_caret(true)
@@ -214,7 +214,7 @@ impl RelateDialog {
 
 impl DialogView for RelateDialog {
     fn title(&self, _cx: &App) -> SharedString {
-        "How versions relate".into()
+        "Newer or older".into()
     }
 
     fn footer(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -222,7 +222,7 @@ impl DialogView for RelateDialog {
             .primary()
             .label("Save")
             .loading(self.saving.is_some())
-            .disabled(self.ready().is_none())
+            .off(self.ready().is_none(), &tokens(cx))
             .on_click(cx.listener(|dialog, _, window, cx| dialog.save(window, cx)));
         dialog_footer(None, [close_button("Cancel"), save])
     }
@@ -238,7 +238,6 @@ impl DialogView for RelateDialog {
 
 impl Render for RelateDialog {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = tokens(cx);
         let body = dialog_body().track_focus(&self.body);
         if self.loading.is_some() {
             return body.child(SkeletonRows::new(3));
@@ -259,21 +258,21 @@ impl Render for RelateDialog {
             };
         };
         let group = RadioGroup::new("relation")
-            .selected_index(self.choice.and_then(|choice| CHOICES.iter().position(|(c, ..)| *c == choice)))
+            .selected_index(self.choice.and_then(|choice| CHOICES.iter().position(|(c, _)| *c == choice)))
             .on_change(cx.listener(|dialog, at: &usize, _, cx| {
-                dialog.choice = CHOICES.get(*at).map(|(choice, ..)| *choice);
+                dialog.choice = CHOICES.get(*at).map(|(choice, _)| *choice);
                 dialog.failure = None;
                 cx.notify();
             }))
-            .children(CHOICES.iter().enumerate().map(|(at, (_, label, meaning))| {
-                Radio::new(("relation", at))
-                    .label(*label)
-                    .child(div().text_support().text_color(t.secondary).child(*meaning))
-            }));
-        body.child(VersionTitle::new(subject.label()).wrap())
-            .child(self.compared_with(other, cx).help(known_sentence(subject, other).unwrap_or_default()))
-            .child(dialog_part("relation-part", format!("{} is", subject.title())).child(group))
-            .children(self.problem(subject, other))
+            .children(CHOICES.iter().enumerate().map(|(at, (_, label))| Radio::new(("relation", at)).label(*label)));
+        let known = known_sentence(subject, other).filter(|_| known(subject, other) != Some(Relationship::Unknown));
+        let compared = self.compared_with(other, cx);
+        body.child(match known {
+            Some(known) => compared.help(known),
+            None => compared,
+        })
+        .child(dialog_part("relation-part", format!("{} is", subject.title())).child(group))
+        .children(self.problem(subject, other))
     }
 }
 

@@ -109,6 +109,10 @@ pub struct SharePreview {
     pub sensitive: Vec<RelPath>,
     /// Friends and groups that may receive this item.
     pub audiences: Vec<Audience>,
+    /// Those of them that have access already.
+    pub shared_with: Vec<Audience>,
+    /// The user has agreed to uploads of this item before.
+    pub uploads_allowed: bool,
 }
 
 /// "Share my version". Any member with permission can do this; there is no
@@ -121,7 +125,8 @@ pub struct ShareRequest {
     /// Confirmed predecessors. Leave empty when not known.
     pub follows: Vec<BuildId>,
     pub channel: Channel,
-    /// The user confirmed that others may download from this device.
+    /// The user confirmed that others may download from this device. Also turns
+    /// on [`Settings::sharing_enabled`]. Without it nothing is shared.
     pub allow_uploads: bool,
 }
 

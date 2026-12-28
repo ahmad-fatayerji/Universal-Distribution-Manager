@@ -12,7 +12,7 @@ use udm_delta::Effort;
 
 use crate::container::{Container, Opened};
 use crate::layout::{ADDON_MAGIC, Table};
-use crate::write::ContainerWriter;
+use crate::write::{ContainerWriter, Existing};
 
 const META_MAGIC: [u8; 8] = *b"UDMAMETA";
 const META_VERSION: u16 = 1;
@@ -39,7 +39,7 @@ pub fn export_package(package: &Package, blobs: &dyn BlobSource, output: &Path, 
     let mut seen = HashSet::new();
     let needed: Vec<BlobRef> = chunks(package).filter(|blob| seen.insert(blob.hash)).collect();
     blobs.prepare(&needed, ctx)?;
-    let mut writer = ContainerWriter::new(output)?;
+    let mut writer = ContainerWriter::new(output, Existing::Replace)?;
     let wanted = needed.clone();
     // Where the source keeps its data is not known, so it is read in order, as
     // even a hard disk can do well.

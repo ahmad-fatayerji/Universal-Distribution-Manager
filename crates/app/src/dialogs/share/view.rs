@@ -1,29 +1,30 @@
-//! How the share form looks. What decides whether to share at all comes first:
-//! the version, files that look private, and the people. The rest is optional.
+//! How the share form looks: with whom, what the version is called and when it
+//! was released. Only files that look private and the consent that is asked once
+//! come between; the rest waits in *Details*.
 
-use gpui_kit::assets::IconName as Icons;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::TestSupportExt as _;
+use gpui_kit::component::button::Button;
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::date_picker::DatePicker;
-use gpui_kit::component::input::{Input, Textarea};
-use gpui_kit::component::radio::{Radio, RadioGroup};
+use gpui_kit::component::input::Textarea;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use udm_api::{Audience, FileScope, confidence_label, format};
+use udm_api::{Audience, FileScope, SharePreview, format};
 
 use super::ShareDialog;
-use super::form::{DateChoice, Form, is_estimate};
-use crate::nav::{self, Dialog, ItemTab, Page};
-use crate::pages::friends::sharing_is_off;
-use crate::pages::friends::{audience_name, words};
+use super::form::Form;
+use crate::nav::{self, Dialog};
+use crate::panels::people::sharing_is_off;
+use crate::panels::people::{audience_name, words};
 use crate::theme::{TextRole as _, dp, tokens};
-use crate::ui::{FormField, IconTile, Notice, VersionTitle, card, dialog_part, hint, text_input};
+use crate::ui::{CHANNELS, Disclosure, FormField, Notice, Segmented, date_words, dialog_part, hint, link, text_input};
 
 /// More friends and groups than this scroll in a list of their own.
 const PEOPLE_SHOWN: usize = 10;
 /// How many private-looking files are named.
 const PRIVATE_SHOWN: usize = 3;
+const UPLOADS: &str = "Uploading uses your connection while this app is open.";
 
 /// `1,204 files, 48 GB. 63 files are left out, and 1 link or special file cannot be shared.`
 fn contents(scope: &FileScope) -> String {
@@ -44,24 +45,41 @@ fn contents(scope: &FileScope) -> String {
     text
 }
 
+/// ` Since you last shared it: 312 changed files, 1.9 GB.`
+fn changes(preview: &SharePreview) -> String {
+    let changed = preview.changed_files.zip(preview.changed_bytes).map(|(files, bytes)| {
+        let files = format::plural(files, "changed file", "changed files");
+        format!(" Since you last shared it: {files}, {}.", format::bytes(bytes))
+    });
+    changed.unwrap_or_default()
+}
+
 impl ShareDialog {
     pub(super) fn editing(&self, form: &Form, cx: &mut Context<Self>) -> Div {
         div()
             .flex()
             .flex_col()
             .gap(dp(16.0))
-            .child(what(form, cx))
-            .children(private_files(form))
+            .children(private_files(form, &self.review, cx))
             .child(self.people(form, cx))
-            .child(self.date(form, cx))
-            .children(self.follows(form, cx))
+            .child(
+                div()
+                    .flex()
+                    .gap(dp(16.0))
+                    .child(div().flex_1().min_w_0().child(FormField::new("Version name").child(text_input(
+                        &form.name,
+                        "Version name",
+                        cx,
+                    ))))
+                    .child(div().flex_1().min_w_0().child(self.date(form, cx))),
+            )
             .child(self.details(form, cx))
     }
 
     fn people(&self, form: &Form, cx: &mut Context<Self>) -> Stateful<Div> {
-        let section = dialog_part("Who can receive it?", "Who can receive it?");
+        let has: Vec<&Audience> = form.preview.shared_with.iter().collect();
         if form.preview.audiences.is_empty() {
-            return section.child(
+            return div().id("people").child(
                 Notice::info("nobody", "No friends or groups yet")
                     .text("Invite someone first. No account is needed.")
                     .action(
@@ -71,94 +89,93 @@ impl ShareDialog {
                     ),
             );
         }
-        let boxes = form.preview.audiences.iter().zip(&form.chosen).enumerate().map(|(at, (audience, chosen))| {
+        let already = (!has.is_empty()).then(|| {
+            let names = words::name_list(has.iter().map(|audience| audience_name(audience)));
+            let text = format!("Already shared with {names}");
+            hint(text.clone(), cx).id("has-access").role(Role::Label).aria_label(text).test_support()
+        });
+        let others = form.preview.audiences.iter().zip(&form.chosen).enumerate();
+        let others: Vec<_> = others.filter(|(_, (audience, _))| !form.has_access(audience)).collect();
+        let count = others.len();
+        let boxes = others.into_iter().map(|(at, (audience, chosen))| {
             let (id, label) = match audience {
                 Audience::Group { id, name } => (format!("group-{id}"), format!("{name} (group)")),
                 Audience::Friend { id, name } => (format!("friend-{id}"), name.clone()),
             };
-            div().w(dp(250.0)).child(
-                Checkbox::new(SharedString::from(id)).label(label).checked(*chosen).py(dp(8.0)).on_change(
+            div().w(dp(232.0)).child(
+                Checkbox::new(SharedString::from(id)).label(label).checked(*chosen).py(dp(6.0)).on_change(
                     cx.listener(move |dialog, on: &bool, _, cx| dialog.edit(cx, |form| form.chosen[at] = *on)),
                 ),
             )
         });
-        let people = div().flex().flex_wrap().gap_x(dp(12.0)).children(boxes);
-        let people = if form.preview.audiences.len() > PEOPLE_SHOWN {
+        let people = div().flex().flex_wrap().gap_x(dp(16.0)).children(boxes);
+        let people = if count > PEOPLE_SHOWN {
             div().h(dp(172.0)).child(div().size_full().overflow_y_scrollbar().child(people))
         } else {
             people
         };
-        let consent = if sharing_is_off(cx) {
-            "Sharing is off now and is turned on with this. Uploading uses your connection while this app is open."
-        } else {
-            "Uploading uses your connection while this app is open."
-        };
-        section.child(people).children(still_receiving(form).map(|text| hint(text, cx))).child(
-            div().mt(dp(4.0)).pt(dp(4.0)).border_t_1().border_color(tokens(cx).border).child(
-                Checkbox::new("consent")
-                    .label("Let them download from this PC")
-                    .checked(form.consent)
-                    .py(dp(8.0))
-                    .on_change(cx.listener(|dialog, on: &bool, _, cx| {
-                        dialog.edit(cx, |form| form.consent = *on);
-                    }))
-                    .child(hint(consent, cx)),
-            ),
+        let title = if has.is_empty() { "Share with" } else { "Also share with" };
+        let section = dialog_part("people", title).gap(dp(4.0)).children(already).when(count > 0, |s| s.child(people));
+        let off = sharing_is_off(cx).then_some("This turns sharing on.");
+        // Asked once; after that the switch is only mentioned when it is off.
+        if form.preview.uploads_allowed {
+            return section.children(off.map(|off| hint(off, cx)));
+        }
+        let consent = [off, Some(UPLOADS)].into_iter().flatten().collect::<Vec<_>>().join(" ");
+        section.child(
+            Checkbox::new("consent")
+                .label("Let them download from this PC")
+                .checked(form.consent)
+                .pt(dp(12.0))
+                .on_change(cx.listener(|dialog, on: &bool, _, cx| {
+                    dialog.edit(cx, |form| form.consent = *on);
+                }))
+                .child(hint(consent, cx)),
         )
     }
 
-    fn date(&self, form: &Form, cx: &mut Context<Self>) -> Stateful<Div> {
-        let suggested = form.preview.suggested_date.as_ref();
-        let estimate = suggested.filter(|_| is_estimate(&form.preview));
-        let mut options: Vec<(DateChoice, String)> = Vec::new();
-        match suggested {
-            Some(date) if estimate.is_some() => {
-                options.push((DateChoice::Unknown, "Leave it unknown".into()));
-                options.push((DateChoice::Suggested, format!("Yes, it was released on {}", date.value)));
-            }
-            Some(date) => {
-                let source = confidence_label(Some(date.confidence)).to_lowercase();
-                options.push((DateChoice::Suggested, format!("{} ({source})", date.value)));
-            }
-            None => options.push((DateChoice::Unknown, "Leave it unknown".into())),
-        }
-        options.push((DateChoice::Other, "Choose another date".into()));
-        let choices: Vec<DateChoice> = options.iter().map(|(choice, _)| *choice).collect();
-        let selected = choices.iter().position(|choice| *choice == form.date);
-        let radios =
-            RadioGroup::vertical("release-date")
-                .gap(dp(0.0))
-                .selected_index(selected)
-                .on_change(cx.listener(move |dialog, at: &usize, _, cx| {
-                    if let Some(choice) = choices.get(*at).copied() {
-                        dialog.edit(cx, |form| form.date = choice);
+    /// Unknown is a good answer. A guess is only shared when somebody takes it over.
+    fn date(&self, form: &Form, cx: &mut Context<Self>) -> Div {
+        let picker = DatePicker::new(&form.picker)
+            .accessibility_label("Release date")
+            .placeholder("Unknown")
+            .cleanable(form.recorded().is_none());
+        let t = tokens(cx);
+        let guess = form.guess().map(|date| {
+            let take = link(
+                "use-guess",
+                "Use this date",
+                &t,
+                cx.listener(move |dialog, _, window, cx| {
+                    if let Some(form) = &mut dialog.form {
+                        form.release(Some(date), window, cx);
+                        cx.notify();
                     }
-                }))
-                .children(options.into_iter().map(|(choice, label)| {
-                    Radio::new(SharedString::from(format!("{choice:?}"))).label(label).py(dp(8.0))
-                }));
-        dialog_part("Release date", "Release date")
-            .children(
-                estimate.map(|date| {
-                    hint(format!("Our guess is {}. Others only see it if you confirm it.", date.value), cx)
                 }),
-            )
-            .child(radios)
-            .when(form.date == DateChoice::Other, |section| {
-                let picker = DatePicker::new(&form.picker).accessibility_label("Release date");
-                section.child(div().pl(dp(24.0)).child(div().w(dp(240.0)).child(picker)))
-            })
+            );
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_x(dp(8.0))
+                .text_support()
+                .child(hint(format!("Our guess: {date}."), cx))
+                .child(take)
+        });
+        div().child(FormField::new("Release date").child(picker)).children(guess.map(|guess| guess.pt(dp(4.0))))
     }
 
     fn follows(&self, form: &Form, cx: &mut Context<Self>) -> Option<Checkbox> {
         let before = form.preview.suggested_predecessor.as_ref()?;
         let name = before.title.as_deref().unwrap_or("the version from before");
-        let help = format!("{}. Tick this if you are sure: it tells others which one is newer.", before.date);
+        let help = format!(
+            "{}. It tells others which one is newer, so tick it only if you are sure.",
+            date_words(&before.date)
+        );
         Some(
             Checkbox::new("follows")
                 .label(format!("This version follows {name}"))
                 .checked(form.follows)
-                .py(dp(8.0))
                 .on_change(cx.listener(|dialog, on: &bool, _, cx| {
                     dialog.edit(cx, |form| form.follows = *on);
                 }))
@@ -166,53 +183,45 @@ impl ShareDialog {
         )
     }
 
+    fn channel(&self, form: &Form, cx: &mut Context<Self>) -> Segmented {
+        let dialog = cx.entity();
+        let at = CHANNELS.iter().position(|(channel, _)| *channel == form.channel).unwrap_or(0);
+        Segmented::new("channel", CHANNELS.map(|(_, name)| name), at, move |at, _, cx| {
+            dialog.update(cx, |dialog, cx| dialog.edit(cx, |form| form.channel = CHANNELS[at].0));
+        })
+        .name("Channel")
+    }
+
+    /// What is rarely said or asked: the number, channel, notes, which version it follows,
+    /// what exactly is in it and how access ends.
     fn details(&self, form: &Form, cx: &mut Context<Self>) -> Div {
         let open = form.details;
-        let label = "Name, number and notes";
-        let toggle = Button::new("details")
-            .ghost()
-            .label(label)
-            .icon(if open { Icons::ChevronDown } else { Icons::ChevronRight })
-            .accessibility_label(format!("{} {}", if open { "Hide" } else { "Show" }, label.to_lowercase()))
-            .on_click(cx.listener(|dialog, _, _, cx| dialog.edit(cx, |form| form.details = !form.details)));
-        let half = |label: &'static str, input: Input| {
-            div().flex_1().min_w(dp(200.0)).child(FormField::new(label).child(input))
-        };
-        // The button's own padding lines its icon up with the checkboxes above.
-        div().flex().flex_col().gap(dp(12.0)).child(div().flex().ml(dp(-8.0)).child(toggle)).when(open, |body| {
-            body.child(
+        let toggle = Disclosure::new("details", "Details", open)
+            .on_toggle(cx.listener(|dialog, _, _, cx| dialog.edit(cx, |form| form.details = !form.details)));
+        let body = div().flex().flex_col().gap(dp(12.0)).child(toggle);
+        if !open {
+            return body;
+        }
+        let access = (!form.preview.shared_with.is_empty())
+            .then(|| hint("Everybody keeps their access. To end it, choose Stop sharing in People.", cx));
+        let uploads = form.preview.uploads_allowed.then(|| hint(UPLOADS, cx));
+        body.child(FormField::new("Version number").child(text_input(&form.number, "Version number", cx)))
+            .child(FormField::new("Channel").child(div().flex().child(self.channel(form, cx))))
+            .child(FormField::new("Notes").child(Textarea::new(&form.notes).aria_label("Notes").bg(tokens(cx).surface)))
+            .children(self.follows(form, cx))
+            .child(
                 div()
                     .flex()
-                    .flex_wrap()
-                    .gap(dp(12.0))
-                    .child(half("Version name", text_input(&form.name, "Version name", cx)))
-                    .child(half("Version number", text_input(&form.number, "Version number", cx))),
+                    .flex_col()
+                    .gap(dp(4.0))
+                    .child(hint(contents(&form.preview.scope) + &changes(&form.preview), cx))
+                    .children(access)
+                    .children(uploads),
             )
-            .child(FormField::new("Notes").child(Textarea::new(&form.notes).aria_label("Notes").bg(tokens(cx).surface)))
-        })
     }
 }
 
-/// The version, and what is in it.
-fn what(form: &Form, cx: &App) -> Div {
-    let preview = &form.preview;
-    let changed = preview.changed_files.zip(preview.changed_bytes).map(|(files, bytes)| {
-        let files = format::plural(files, "changed file", "changed files");
-        hint(format!("Since you last shared it: {files}, {}.", format::bytes(bytes)), cx)
-    });
-    card(cx).p(dp(12.0)).child(
-        div().flex().gap(dp(12.0)).child(IconTile::of(preview.item, &preview.name, cx)).child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .child(div().text_badge().text_color(tokens(cx).secondary).truncate().child(preview.name.clone()))
-                .child(VersionTitle::new(preview.version.label()).wrap())
-                .child(div().pt(dp(4.0)).child(hint(contents(&preview.scope), cx)).children(changed)),
-        ),
-    )
-}
-
-fn private_files(form: &Form) -> Option<Notice> {
+fn private_files(form: &Form, review: &FocusHandle, cx: &mut Context<ShareDialog>) -> Option<Notice> {
     let files = &form.preview.sensitive;
     if files.is_empty() {
         return None;
@@ -225,27 +234,16 @@ fn private_files(form: &Form) -> Option<Notice> {
     } else {
         format!("{} files look private", format::count(files.len() as u64))
     };
-    let item = form.preview.item;
     Some(
         Notice::warning("private", title)
-            .text(format!("{shown}{more}. The people you choose receive them too, unless you leave them out."))
+            .text(format!("{shown}{more}. They are shared too, unless you leave them out."))
             .action(
                 Button::new("review-files")
                     .label("Review files")
-                    .on_click(move |_, window, cx| nav::go(Page::Item { id: item, tab: ItemTab::Files }, window, cx)),
+                    .track_focus(review)
+                    .on_click(cx.listener(|dialog, _, window, cx| dialog.review_files(window, cx))),
             ),
     )
-}
-
-/// Unticking somebody does not take anything away from them; say where that is done.
-fn still_receiving(form: &Form) -> Option<String> {
-    let left = form.left_out();
-    let names = words::name_list(left.iter().map(|audience| audience_name(audience)));
-    (!left.is_empty()).then(|| {
-        format!(
-            "{names} can still receive what you shared before. To end that, choose Stop sharing in Friends & groups."
-        )
-    })
 }
 
 #[cfg(test)]

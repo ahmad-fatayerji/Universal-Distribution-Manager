@@ -10,6 +10,7 @@ mod intent;
 mod preview;
 mod recovery;
 mod sources;
+mod speeds;
 #[cfg(test)]
 mod tests;
 
@@ -21,14 +22,14 @@ use parking_lot::Mutex;
 use udm_api::{
     ConflictChoice, InstallRequest, InterruptedUpdate, JobKind, JobOutcome, PreviewId, RecoveryAction, UpdateSource,
 };
-use udm_core::{BuildId, CollectionId, Error, ErrorKind, JobId, ProfileId, Result, TransactionId};
+use udm_core::{BuildId, CollectionId, Error, ErrorKind, JobId, Phase, ProfileId, Result, TransactionId};
 
-use crate::jobs::{self, JobContext, JobSpec};
+use crate::jobs::{self, JobContext, JobSpec, Step};
 use crate::{Inner, items, versions};
 
 pub(crate) use following::{follow, release_arrived};
 use preview::{Computed, Prepared};
-pub(crate) use recovery::settle_pending;
+pub(crate) use recovery::{is_beyond_recovery, settle_pending};
 
 /// Previews hold file lists and a plan, so only the newest are kept.
 const MAX_PREVIEWS: usize = 8;
@@ -39,6 +40,9 @@ pub(crate) struct State {
     previews: Mutex<Previews>,
     /// Transactions that hold data in the chunk store without an intent.
     busy: Mutex<HashSet<TransactionId>>,
+    /// Held while the measured speeds are read and written again. A leaf lock:
+    /// only that small file is touched under it.
+    speeds: Mutex<()>,
 }
 
 #[derive(Default)]
@@ -138,7 +142,14 @@ pub(crate) fn preview(engine: &Arc<Inner>, source: UpdateSource) -> Result<JobId
             None => JobSpec::new(JobKind::Preview, folder.display().to_string()).folder(folder),
         },
     };
-    Ok(jobs::start(engine, spec, move |engine, job| Ok(JobOutcome::Preview(Box::new(make(engine, &source, job)?)))))
+    let spec = spec.retry({
+        let source = source.clone();
+        move |engine| preview(engine, source.clone())
+    });
+    Ok(jobs::start(engine, spec, move |engine, job| {
+        job.plan(vec![Step::one(1.0, Phase::Scanning)]);
+        Ok(JobOutcome::Preview(Box::new(make(engine, &source, job)?)))
+    }))
 }
 
 pub(crate) fn install(engine: &Arc<Inner>, request: InstallRequest) -> Result<JobId> {
@@ -206,6 +217,7 @@ pub(crate) fn leave_download(engine: &Inner, id: CollectionId, transaction: Tran
         claims: Vec::new(),
         release: None,
         dropped: Vec::new(),
+        made_folder: None,
     };
     intent::save(engine, id, transaction, target, &intent).unwrap();
 }

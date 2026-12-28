@@ -12,6 +12,8 @@ pub enum Event {
     ItemChanged(CollectionId),
     /// At most about ten per second and job while running.
     JobChanged(Box<JobInfo>),
+    /// Finished jobs are no longer in the list.
+    JobsRemoved(Vec<JobId>),
     SharingChanged,
     /// A followed publisher shared something new.
     VersionOffered {

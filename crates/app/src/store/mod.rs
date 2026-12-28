@@ -4,6 +4,7 @@
 
 mod calls;
 mod loaded;
+mod pace;
 #[cfg(test)]
 mod tests;
 mod watch;
@@ -21,7 +22,11 @@ use udm_api::{
 
 pub use calls::{perform, perform_then, run, run_in};
 pub use loaded::Loaded;
+use pace::Pace;
 pub use watch::JobWatch;
+
+/// How many opened folders are remembered.
+pub const RECENT_LIMIT: usize = 200;
 
 /// Data that arrives later.
 #[derive(Debug, Clone, Default)]
@@ -118,6 +123,13 @@ fn fetch(part: Part, backend: &dyn Backend) -> Fetched {
     }
 }
 
+/// The usual case for what is asked again after every change of a folder: no page
+/// has to draw anything for it.
+fn still_nothing<T>(before: &Loadable<Arc<Vec<T>>>, now: &Loadable<Arc<Vec<T>>>) -> bool {
+    let is_empty = |list: &Loadable<Arc<Vec<T>>>| list.ready().is_some_and(|list| list.is_empty());
+    is_empty(before) && is_empty(now)
+}
+
 pub struct AppStore {
     backend: Arc<dyn Backend>,
     library: Loadable<Arc<Vec<LibraryItem>>>,
@@ -129,13 +141,14 @@ pub struct AppStore {
     jobs_during_load: Vec<JobInfo>,
     settings: Loadable<Settings>,
     saving_settings: bool,
+    /// Folders that were opened, the latest first. Home lists them in this order.
+    recent: Vec<CollectionId>,
     /// Changed again while the previous change was being saved.
     unsaved_settings: bool,
     /// Jobs whose result an open dialog shows itself; see [`JobWatch`].
     watched: Rc<RefCell<Vec<JobId>>>,
-    /// One load per part at a time; a change during a load asks for one more.
-    loading: [bool; 5],
-    stale: [bool; 5],
+    /// For each part.
+    pace: [Pace; 5],
     _events: Task<()>,
 }
 
@@ -168,10 +181,10 @@ impl AppStore {
             jobs_during_load: Vec::new(),
             settings: settings.map_or(Loadable::Loading, Loadable::Ready),
             saving_settings: false,
+            recent: Vec::new(),
             unsaved_settings: false,
             watched: Rc::default(),
-            loading: [false; 5],
-            stale: [false; 5],
+            pace: Default::default(),
             _events,
         };
         store.reload(cx);
@@ -190,6 +203,31 @@ impl AppStore {
         for part in [Part::Library, Part::Shared, Part::Interrupted, Part::Jobs, Part::Settings] {
             self.refresh(part, cx);
         }
+    }
+
+    pub fn recent(&self) -> &[CollectionId] {
+        &self.recent
+    }
+
+    pub fn mark_opened(&mut self, id: CollectionId, cx: &mut Context<Self>) {
+        if self.recent.first() == Some(&id) {
+            return;
+        }
+        self.recent.retain(|known| *known != id);
+        self.recent.insert(0, id);
+        self.recent.truncate(RECENT_LIMIT);
+        cx.emit(StoreEvent::Library);
+    }
+
+    /// The order from the last time; what was opened since stays in front.
+    pub fn restore_recent(&mut self, saved: Vec<CollectionId>, cx: &mut Context<Self>) {
+        for id in saved {
+            if !self.recent.contains(&id) {
+                self.recent.push(id);
+            }
+        }
+        self.recent.truncate(RECENT_LIMIT);
+        cx.emit(StoreEvent::Library);
     }
 
     pub fn library(&self) -> &Loadable<Arc<Vec<LibraryItem>>> {
@@ -223,13 +261,6 @@ impl AppStore {
         self.jobs.ready()?.iter().find(|job| job.id == id)
     }
 
-    /// What the sidebar counts next to Transfers.
-    pub fn active_transfers(&self) -> usize {
-        self.jobs
-            .ready()
-            .map_or(0, |jobs| jobs.iter().filter(|job| job.kind.is_transfer() && job.state.is_active()).count())
-    }
-
     /// Whether a dialog shows this job's result, so that nobody else needs to.
     pub fn is_watched(&self, id: JobId) -> bool {
         self.watched.borrow().contains(&id)
@@ -237,12 +268,6 @@ impl AppStore {
 
     pub fn settings(&self) -> &Loadable<Settings> {
         &self.settings
-    }
-
-    /// Whether a change made with [`Self::change_settings`] is still on its way
-    /// to disk.
-    pub fn saving_settings(&self) -> bool {
-        self.saving_settings
     }
 
     /// Changes settings at once on screen and saves them in the background.
@@ -287,18 +312,23 @@ impl AppStore {
 
     fn refresh(&mut self, part: Part, cx: &mut Context<Self>) {
         let index = part as usize;
-        if self.loading[index] {
-            self.stale[index] = true;
+        if !self.pace[index].start() {
             return;
         }
-        self.loading[index] = true;
+        if let Part::Jobs = part {
+            // From before this load, which knows of them.
+            self.jobs_during_load.clear();
+        }
         let backend = self.backend.clone();
+        let executor = cx.background_executor().clone();
         cx.spawn(async move |store, cx| {
-            let fetched = cx.background_spawn(async move { fetch(part, backend.as_ref()) }).await;
+            let clock = executor.clone();
+            let load = async move { pace::timed(&clock, || fetch(part, backend.as_ref())) };
+            let (fetched, took) = cx.background_spawn(load).await;
+            let _ = store.update(cx, |store, cx| store.apply(fetched, cx));
+            pace::rest(&executor, took).await;
             let _ = store.update(cx, |store, cx| {
-                store.loading[index] = false;
-                store.apply(fetched, cx);
-                if std::mem::take(&mut store.stale[index]) {
+                if store.pace[index].end() {
                     store.refresh(part, cx);
                 }
             });
@@ -313,11 +343,15 @@ impl AppStore {
                 StoreEvent::Library
             }
             Fetched::Shared(value) => {
-                self.shared = value;
+                if still_nothing(&std::mem::replace(&mut self.shared, value), &self.shared) {
+                    return;
+                }
                 StoreEvent::Library
             }
             Fetched::Interrupted(value) => {
-                self.interrupted = value;
+                if still_nothing(&std::mem::replace(&mut self.interrupted, value), &self.interrupted) {
+                    return;
+                }
                 StoreEvent::Library
             }
             Fetched::Jobs(mut value) => {
@@ -355,6 +389,7 @@ impl AppStore {
                 cx.emit(StoreEvent::Item(id));
             }
             Event::JobChanged(job) => self.on_job(*job, cx),
+            Event::JobsRemoved(ids) => self.on_jobs_removed(&ids, cx),
             Event::SharingChanged => {
                 self.refresh(Part::Shared, cx);
                 cx.emit(StoreEvent::Sharing);
@@ -368,13 +403,30 @@ impl AppStore {
         }
     }
 
+    fn on_jobs_removed(&mut self, ids: &[JobId], cx: &mut Context<Self>) {
+        self.jobs_during_load.retain(|job| !ids.contains(&job.id));
+        // A list that is on its way may still hold them.
+        if self.pace[Part::Jobs as usize].is_busy() {
+            self.refresh(Part::Jobs, cx);
+        }
+        let Loadable::Ready(jobs) = &mut self.jobs else { return };
+        jobs.retain(|job| !ids.contains(&job.id));
+        cx.emit(StoreEvent::Jobs);
+        cx.notify();
+    }
+
     fn on_job(&mut self, mut job: JobInfo, cx: &mut Context<Self>) {
-        if self.loading[Part::Jobs as usize] {
+        if self.pace[Part::Jobs as usize].is_busy() {
             self.jobs_during_load.push(job.clone());
         }
         let Loadable::Ready(jobs) = &mut self.jobs else { return };
         let id = job.id;
         let previous = jobs.iter().position(|known| known.id == id);
+        // Trying again makes a new job, so a finished one that seems to run is
+        // news that comes late.
+        if previous.is_some_and(|at| !jobs[at].state.is_active()) && job.state.is_active() {
+            return;
+        }
         if let Some(at) = previous
             && std::mem::discriminant(&jobs[at].state) == std::mem::discriminant(&job.state)
         {
@@ -407,13 +459,14 @@ fn sort_jobs(jobs: &mut [JobInfo]) {
     jobs.sort_by_key(|job| (!job.state.is_active(), std::cmp::Reverse(job.started)));
 }
 
-/// Worker threads may report out of order. Within one phase, progress never
-/// goes backwards on screen.
+/// Worker threads may report out of order. The whole job, and the amounts within
+/// one phase, never go backwards on screen.
 fn keep_progress(shown: &JobState, new: &mut JobState) {
-    if let (JobState::Running(shown), JobState::Running(new)) = (shown, new)
-        && shown.progress.phase == new.progress.phase
-        && shown.progress.total_bytes == new.progress.total_bytes
-    {
+    let (JobState::Running(shown), JobState::Running(new)) = (shown, new) else { return };
+    if let (Some(before), Some(now)) = (shown.overall, &mut new.overall) {
+        *now = now.max(before);
+    }
+    if shown.progress.phase == new.progress.phase && shown.progress.total_bytes == new.progress.total_bytes {
         new.progress.done_bytes = new.progress.done_bytes.max(shown.progress.done_bytes);
         new.progress.done_items = new.progress.done_items.max(shown.progress.done_items);
     }

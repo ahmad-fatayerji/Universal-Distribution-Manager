@@ -4,7 +4,9 @@
 
 mod addons;
 mod backend;
+mod effects;
 mod history;
+mod imports;
 mod jobs;
 mod seed;
 mod state;
@@ -12,6 +14,8 @@ mod updates;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_additions;
 
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Duration;
@@ -76,6 +80,21 @@ impl DemoBackend {
     #[cfg(test)]
     pub fn set_mode(&self, mode: DemoState) {
         self.state().mode = mode;
+    }
+
+    /// The task that was started last goes wrong halfway.
+    #[cfg(test)]
+    pub fn break_latest(&self) {
+        self.state().jobs[0].fails = Some((ErrorKind::Io, "the drive was unplugged"));
+    }
+
+    /// Gives a folder another history, for lists that the sample world does not have.
+    #[cfg(test)]
+    pub fn edit_versions(&self, id: CollectionId, edit: impl FnOnce(&mut Vec<VersionInfo>)) {
+        self.apply(|state, events| {
+            edit(&mut state.item_mut(id).expect("in the sample library").versions);
+            events.push(Event::ItemChanged(id));
+        });
     }
 
     pub fn advance(&self, seconds: f32) {

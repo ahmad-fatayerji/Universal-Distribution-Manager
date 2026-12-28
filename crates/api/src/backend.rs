@@ -39,12 +39,25 @@ pub trait Backend: Send + Sync + 'static {
     /// Installs exactly what was previewed. Fails with
     /// [`ErrorKind::SourceChanged`] if the folder changed since then.
     fn install(&self, request: InstallRequest) -> Result<JobId>;
+    /// Updates that stopped halfway, except where a job is at work on the folder
+    /// right now. Also those with a damaged record:
+    ///
+    /// * The folder's journal cannot be read: neither
+    ///   [`InterruptedUpdate::can_continue`] nor
+    ///   [`InterruptedUpdate::can_restore`]. The item can still be removed from
+    ///   the library, which leaves the folder as it is.
+    /// * The app's own record cannot be read and the folder is halfway: only
+    ///   [`InterruptedUpdate::can_restore`].
+    /// * The same, but the folder is whole: only
+    ///   [`InterruptedUpdate::can_continue`], which takes what the folder holds
+    ///   as the version of the item.
     fn interrupted_updates(&self) -> Result<Vec<InterruptedUpdate>>;
     fn resolve_interrupted(&self, id: TransactionId, action: RecoveryAction) -> Result<JobId>;
 
     // --- Offline patches ---------------------------------------------------
 
-    /// Completes with [`JobOutcome::PatchCreated`].
+    /// Completes with [`JobOutcome::PatchCreated`]. The file appears once it is
+    /// finished, and never in place of one that exists.
     fn create_patch(&self, request: CreatePatch) -> Result<JobId>;
     fn inspect_patch(&self, path: &Path) -> Result<PatchInfo>;
     /// Writes the item's version information to a file for a publisher.
@@ -58,6 +71,11 @@ pub trait Backend: Send + Sync + 'static {
     fn versions(&self, id: CollectionId) -> Result<Vec<VersionInfo>>;
     /// Names, dates and notes describe a version; they never change its content
     /// or identity. Also used to correct values and to settle conflicts.
+    ///
+    /// A value signed by another publisher of the item stays in use over what
+    /// the user enters. The entry is stored all the same, and the call fails with
+    /// [`ErrorKind::NotPossible`] and a message that says so. What the user
+    /// published is corrected here at once, and for others with the next share.
     fn edit_version(&self, id: CollectionId, build: BuildId, edit: VersionEdit) -> Result<()>;
     /// States that `subject` is newer, older, ... than `object`. Fails with
     /// [`ErrorKind::Conflict`] if that contradicts what is already known.
@@ -70,8 +88,16 @@ pub trait Backend: Send + Sync + 'static {
     ) -> Result<()>;
     /// Follow a publisher's future versions, or stop with [`FollowMode::Off`].
     fn follow(&self, id: CollectionId, following: Following) -> Result<()>;
+    /// Which earlier versions to keep. Removes nothing by itself: what the
+    /// policy no longer asks for goes with the next update of the item, or when
+    /// the user frees up space after [`Self::preview_cleanup`] has named it.
+    /// Pinned versions stay.
     fn set_retention(&self, id: CollectionId, policy: RetentionPolicy) -> Result<()>;
     fn set_version_pinned(&self, id: CollectionId, build: BuildId, pinned: bool) -> Result<()>;
+    /// Deletes the kept files of one version, pinned or not. Its description
+    /// stays in the history. Fails with [`ErrorKind::Busy`] for the installed
+    /// version. Completes with [`JobOutcome::CleanedUp`].
+    fn remove_kept_version(&self, id: CollectionId, build: BuildId) -> Result<JobId>;
     fn storage_overview(&self) -> Result<StorageOverview>;
     /// "Free up space", for one item or for everything.
     fn preview_cleanup(&self, id: Option<CollectionId>) -> Result<CleanupPreview>;
@@ -80,6 +106,9 @@ pub trait Backend: Send + Sync + 'static {
     // --- Profiles and add-ons ---------------------------------------------
 
     fn packages(&self, id: CollectionId) -> Result<Vec<PackageInfo>>;
+    /// Works out which files an add-on would consist of, for the user to review.
+    /// Stores nothing. Completes with [`JobOutcome::ImportPreview`].
+    fn preview_import(&self, item: CollectionId, from: PackageSource) -> Result<JobId>;
     /// Stores an add-on without enabling it. Completes with
     /// [`JobOutcome::PackageImported`].
     fn import_package(&self, request: ImportPackage) -> Result<JobId>;
@@ -110,14 +139,18 @@ pub trait Backend: Send + Sync + 'static {
     fn inspect_invitation(&self, text: &str) -> Result<InvitationInfo>;
     /// Completes with [`JobOutcome::Done`] once the other side confirmed.
     fn accept_invitation(&self, text: &str) -> Result<JobId>;
+    /// Only for members with a lower role than one's own, up to the one below it.
+    /// The owner can make somebody else the owner and is an administrator then.
     fn set_role(&self, group: GroupId, device: DeviceId, role: Role) -> Result<()>;
     fn remove_member(&self, group: GroupId, device: DeviceId) -> Result<()>;
+    /// The owner has to make somebody else the owner first.
     fn leave_group(&self, group: GroupId) -> Result<()>;
     fn remove_friend(&self, device: DeviceId) -> Result<()>;
     fn set_blocked(&self, device: DeviceId, blocked: bool) -> Result<()>;
     /// Exactly what would become visible to whom, before anything is shared.
     fn preview_share(&self, id: CollectionId) -> Result<SharePreview>;
-    /// "Share my version".
+    /// "Share my version". Adds to those who have access already; only
+    /// [`Self::stop_sharing`] takes access away.
     fn share(&self, request: ShareRequest) -> Result<JobId>;
     fn stop_sharing(&self, id: CollectionId, audience: Audience) -> Result<()>;
     /// Items offered by friends and groups that have no local folder yet.
@@ -132,6 +165,13 @@ pub trait Backend: Send + Sync + 'static {
     fn pause_job(&self, id: JobId) -> Result<()>;
     fn resume_job(&self, id: JobId) -> Result<()>;
     fn cancel_job(&self, id: JobId) -> Result<()>;
+    /// Does the work of a failed or cancelled job again as a new job, which
+    /// replaces it in the list. An install is worked out afresh and goes on by
+    /// itself only if it would do the same as before and download no more than
+    /// was shown; otherwise it fails with [`ErrorKind::SourceChanged`].
+    fn retry_job(&self, id: JobId) -> Result<JobId>;
+    /// Removes one finished job from the list.
+    fn dismiss_job(&self, id: JobId) -> Result<()>;
     fn clear_finished_jobs(&self) -> Result<()>;
 
     // --- Settings, app updates, diagnostics -------------------------------

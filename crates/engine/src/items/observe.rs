@@ -45,7 +45,7 @@ pub(crate) fn start(engine: &Arc<Inner>) -> Result<()> {
 
 /// Whether there is anything to scan. A shared item that waits for its first
 /// install has an empty folder or none.
-pub(super) fn has_content(item: &ItemRecord) -> bool {
+pub(crate) fn has_content(item: &ItemRecord) -> bool {
     item.is_present()
         && (item.single_file().is_some()
             || std::fs::read_dir(item.root()).is_ok_and(|mut entries| entries.next().is_some()))

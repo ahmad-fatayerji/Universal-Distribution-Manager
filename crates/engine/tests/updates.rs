@@ -21,11 +21,11 @@ fn versions_directly_and_back_again_from_what_was_kept() {
     let id = item(&t, &one);
 
     let shown = preview(&t, from_patch(&t, "direct", &one, &five));
-    assert_eq!((shown.from.build, shown.to.build), (build(&one), build(&five)));
+    assert_eq!((shown.from.as_ref().unwrap().build, shown.to.build), (build(&one), build(&five)));
     assert_eq!(shown.relationship, Relationship::Unknown, "nobody said which is newer");
     assert_eq!((shown.download_bytes, shown.unavailable_bytes), (0, 0), "a patch brings everything");
     assert_eq!(shown.full_size, five.0.values().map(|bytes| bytes.len() as u64).sum::<u64>());
-    assert!(shown.can_install() && shown.disk.kept_history > 0 && shown.keep_previous_default);
+    assert!(shown.can_install(true) && shown.disk.kept_history > 0 && shown.keep_previous_default);
     let done = install(&t, &shown);
     assert!(done.kept_previous && done.downloaded_bytes == 0 && done.reused_bytes > 0);
     assert_folder(&t.path("App"), &five);
@@ -184,7 +184,7 @@ fn restoring_undoes_changes_to_tracked_files_only() {
     fs::remove_file(folder.join("common.dat")).unwrap();
     let shown = preview(&t, UpdateSource::Restore { item: id });
     assert_eq!((shown.added.count, shown.unavailable_bytes), (1, 20_000));
-    assert!(!shown.can_install());
+    assert!(!shown.can_install(true));
 }
 
 #[test]
@@ -211,7 +211,7 @@ fn a_patch_updates_a_folder_outside_the_library_and_registers_nothing() {
     let folder = t.folder("Elsewhere", &one.clone().file("own.txt", "kept"));
     let shown = preview(&t, UpdateSource::Patch { file, folder: folder.clone() });
     assert!(shown.conflicts.is_empty(), "{:?}", shown.conflicts);
-    assert_eq!(shown.from.build, build(&one));
+    assert_eq!(shown.from.as_ref().unwrap().build, build(&one));
     install(&t, &shown);
     assert_folder(&folder, &two.clone().file("own.txt", "kept"));
     assert!(t.engine.library().unwrap().is_empty());
@@ -253,7 +253,7 @@ fn a_patch_for_another_base_is_completed_from_what_was_kept() {
     install(&t, &preview(&t, from_patch(&t, "first", &b, &a)));
     let source = from_patch(&t, "second", &b, &c);
     let shown = preview(&t, source);
-    assert_eq!((shown.download_bytes, shown.from.build), (0, build(&a)));
+    assert_eq!((shown.download_bytes, shown.from.as_ref().unwrap().build), (0, build(&a)));
     install(&t, &shown);
     assert_folder(&t.path("App"), &c);
     for tree in [&a, &b, &c] {
@@ -275,7 +275,7 @@ fn a_file_that_a_program_has_open_blocks_the_update_until_it_is_closed() {
     let open = |path: &str| fs::OpenOptions::new().read(true).share_mode(1).open(t.path("App").join(path)).unwrap();
     let held = open("app.exe");
     let shown = preview(&t, source.clone());
-    assert!(!shown.blocked_by.is_empty() && !shown.can_install());
+    assert!(!shown.blocked_by.is_empty() && !shown.can_install(true));
     let job = t.engine.install(request(&shown, true, ConflictChoice::Stop));
     let kind = match job {
         Ok(job) => failure(t.finish(job)),
@@ -285,7 +285,7 @@ fn a_file_that_a_program_has_open_blocks_the_update_until_it_is_closed() {
     assert_folder(&t.path("App"), &one);
     drop(held);
     let shown = preview(&t, source);
-    assert!(shown.can_install(), "{:?}", shown.blocked_by);
+    assert!(shown.can_install(true), "{:?}", shown.blocked_by);
     install(&t, &shown);
     assert_folder(&t.path("App"), &two);
 }
@@ -358,7 +358,7 @@ fn an_update_that_keeps_nothing_leaves_no_way_back() {
     assert!(!install_with(&t, &shown, false, ConflictChoice::Stop).kept_previous);
     // Version 1 is still known, but its changed blocks are gone.
     let back = preview(&t, kept_version(id, &one));
-    assert!(back.unavailable_bytes > 0 && !back.can_install());
+    assert!(back.unavailable_bytes > 0 && !back.can_install(true));
     let job = t.engine.install(request(&back, true, ConflictChoice::Stop)).unwrap();
     assert_eq!(failure(t.finish(job)), ErrorKind::MissingData);
     assert_folder(&t.path("App"), &two);

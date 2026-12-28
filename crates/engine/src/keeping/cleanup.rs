@@ -14,13 +14,13 @@ use std::sync::Arc;
 
 use parking_lot::Mutex;
 use udm_api::{CleanupPreview, Event, JobKind, JobOutcome};
-use udm_core::{BuildId, CollectionId, Error, ErrorKind, JobId, OpContext, Result, TransactionId};
+use udm_core::{BuildId, CollectionId, Error, ErrorKind, JobId, OpContext, Phase, Result, TransactionId};
 use udm_storage::retention::decide;
 use udm_storage::{ChunkStore, Owner};
 
 use super::{candidates, forget_unpinned};
 use crate::items::{self, ItemRecord};
-use crate::jobs::{self, JobSpec};
+use crate::jobs::{self, JobSpec, Step};
 use crate::{Inner, update, versions};
 
 type Versions = Vec<(CollectionId, BuildId)>;
@@ -200,6 +200,14 @@ pub(crate) fn clean_up(engine: &Arc<Inner>, id: Option<CollectionId>) -> Result<
     if let Some(id) = id {
         spec = spec.about(id);
     }
+    // The same list as shown the first time.
+    spec = spec.retry({
+        let shown = shown.clone();
+        move |engine| {
+            engine.keeping.previewed.0.lock().insert(id, shown.clone());
+            clean_up(engine, id)
+        }
+    });
     // No update of these folders may run meanwhile: it counts on what is kept.
     for item in &items {
         spec = spec.folder(item.root());
@@ -218,6 +226,7 @@ pub(crate) fn clean_up(engine: &Arc<Inner>, id: Option<CollectionId>) -> Result<
         job.set_cancellable(false);
         job.ctx.check()?;
         engine.keeping.previewed.0.lock().remove(&id);
+        job.plan(vec![Step::one(1.0, Phase::CleaningUp)]);
         let before = store.total_bytes()?;
         for versions in removal.versions.chunk_by(|a, b| a.0 == b.0) {
             let builds: Vec<BuildId> = versions.iter().map(|version| version.1).collect();
@@ -251,6 +260,53 @@ pub(crate) fn clean_up(engine: &Arc<Inner>, id: Option<CollectionId>) -> Result<
         };
         Ok(JobOutcome::CleanedUp { freed_bytes })
     }))
+}
+
+/// Deletes the kept files of one version the user names, pinned or not. Its
+/// description stays in the history.
+pub(crate) fn remove_kept_version(engine: &Arc<Inner>, id: CollectionId, build: BuildId) -> Result<JobId> {
+    let item = items::find(engine, id)?;
+    check_removable(engine, &item, build)?;
+    let spec = JobSpec::new(JobKind::CleanUp, &item.collection.name).about(id).folder(item.root());
+    let spec = spec.retry(move |engine| remove_kept_version(engine, id, build));
+    Ok(jobs::start(engine, spec, move |engine, job| {
+        // An interrupted update may still need the version.
+        update::settle_pending(engine, id, job)?;
+        let item = items::find(engine, id)?;
+        items::check_usable(engine, &item)?;
+        check_removable(engine, &item, build)?;
+        let store = engine.store()?;
+        let _disk = job.disk()?;
+        job.set_cancellable(false);
+        job.ctx.check()?;
+        job.plan(vec![Step::one(1.0, Phase::CleaningUp)]);
+        let before = store.total_bytes()?;
+        engine.db.forget_kept_version(id, build)?;
+        store.release_owner(Owner::Version { collection: id, build })?;
+        // Previews may count on blocks that go now.
+        update::drop_previews(engine, id);
+        let collected = store.collect_garbage(false, &job.ctx);
+        // Also after a failure: the version is gone.
+        engine.emit(Event::StorageChanged);
+        items::content_changed(engine, id);
+        let freed_bytes = match collected {
+            Ok(report) => report.freed_bytes,
+            Err(Error::Cancelled) => before.saturating_sub(store.total_bytes()?),
+            Err(error) => return Err(error),
+        };
+        Ok(JobOutcome::CleanedUp { freed_bytes })
+    }))
+}
+
+/// The installed version is in the folder and cannot be removed here.
+fn check_removable(engine: &Inner, item: &ItemRecord, build: BuildId) -> Result<()> {
+    if item.installation.base_build == Some(build) {
+        return Err(Error::new(ErrorKind::Busy, "this version is installed; install another one first"));
+    }
+    if engine.db.kept_versions(item.id())?.iter().any(|kept| kept.build == build) {
+        return Ok(());
+    }
+    Err(Error::new(ErrorKind::NotFound, "this version is not kept on this device"))
 }
 
 /// Forgets cached file contents of folders that left the library.

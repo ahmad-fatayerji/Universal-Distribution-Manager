@@ -49,7 +49,11 @@ fn a_shared_version_is_received_updated_and_answered() {
 
     let dialog = alex.engine.preview_share(item).unwrap();
     assert_eq!((dialog.changed_files, dialog.audiences.len()), (None, 1));
+    assert!(dialog.shared_with.is_empty() && !dialog.uploads_allowed);
     share(&alex, item, vec![friend(&sam)], "1.0", &[]);
+    let dialog = alex.engine.preview_share(item).unwrap();
+    assert_eq!(dialog.shared_with.len(), 1, "who has it already");
+    assert!(dialog.uploads_allowed);
     let shared = offered(&sam, "Game");
     assert_eq!(sam.engine.shared_items().unwrap().len(), 1, "what is not shared cannot be seen");
     assert_eq!(shared.collection, item);
@@ -271,6 +275,31 @@ fn a_download_goes_on_where_it_stopped_and_shows_as_upload() {
 }
 
 #[test]
+fn a_first_install_that_is_undone_leaves_no_folder_behind() {
+    let (alex, mut sam) = (person("Alex"), person("Sam"));
+    let item = alex.add(&alex.folder("Game", &game(85)));
+    befriend(&alex, &sam);
+    share(&alex, item, vec![friend(&sam)], "1", &[]);
+    let build = offered(&sam, "Game").versions[0].build;
+    let target = sam.path("deep").join("er").join("Game");
+    sam.engine.link_shared_item(item, LinkTarget::NewFolder(target.clone())).unwrap();
+    let made = preview(&sam, item, build);
+    assert!(made.from.is_none(), "a folder that is not there holds no version");
+
+    sam.crash_in(udm_core::Phase::Rebuilding);
+    let request =
+        udm_api::InstallRequest { preview: made.id, keep_previous: false, conflicts: udm_api::ConflictChoice::Stop };
+    let job = sam.engine.install(request).unwrap();
+    assert!(matches!(sam.finish(job), JobState::Failed(_)));
+    assert!(target.is_dir(), "the crash left it");
+    sam.reopen();
+    let waiting = wait_for("the update to be listed", || sam.engine.interrupted_updates().unwrap().pop());
+    let restore = sam.engine.resolve_interrupted(waiting.id, udm_api::RecoveryAction::Restore).unwrap();
+    sam.done(restore);
+    assert!(!sam.path("deep").exists(), "nothing of the folders it made is left");
+}
+
+#[test]
 fn sharing_needs_somebody_and_consent() {
     let alex = person("Alex");
     let item = alex.add(&alex.folder("Game", &game(95)));
@@ -293,8 +322,12 @@ fn an_add_on_stays_with_whoever_added_it() {
     let folder = alex.folder("Game", &content);
     let item = alex.add(&folder);
     let overlay = Tree::new().file("mods/extra.dat", random_bytes(131, 20_000));
-    let request =
-        ImportPackage { item, name: "Extra".into(), from: PackageSource::Folder(alex.folder("overlay", &overlay)) };
+    let request = ImportPackage {
+        item,
+        name: "Extra".into(),
+        from: PackageSource::Folder(alex.folder("overlay", &overlay)),
+        leave_out: Vec::new(),
+    };
     let JobOutcome::PackageImported(package) = alex.done(alex.engine.import_package(request).unwrap()) else {
         panic!("no add-on")
     };

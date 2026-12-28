@@ -291,11 +291,20 @@ impl VersionDescription {
 }
 
 /// Picks the best claim per field: highest confidence, then this device over
-/// others, then the most recent. Deterministic for any input order.
+/// others, then the most recent. What this device signed once does not count
+/// against what its user has said since, or nobody could correct a release of
+/// their own. Deterministic for any input order.
 pub fn describe(build: BuildId, claims: &[VersionClaim]) -> VersionDescription {
     let mut fields: BTreeMap<Field, Vec<&VersionClaim>> = BTreeMap::new();
     for claim in claims.iter().filter(|c| c.build == build) {
         fields.entry(claim.fact.field()).or_default().push(claim);
+    }
+    for claims in fields.values_mut() {
+        let own = |claim: &VersionClaim, source| claim.contributor.is_none() && claim.source == source;
+        let said = claims.iter().copied().filter(|c| own(c, MetadataSource::Person)).max_by_key(|c| c.recorded_unix);
+        let Some(said) = said else { continue };
+        let corrected = |c: &VersionClaim| c.fact != said.fact && c.recorded_unix <= said.recorded_unix;
+        claims.retain(|c| !(own(c, MetadataSource::Release) && corrected(c)));
     }
     let mut out = VersionDescription::default();
     for (field, mut ranked) in fields {

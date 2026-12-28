@@ -166,7 +166,12 @@ fn change_group(engine: &Inner, group: GroupId, action: Action) -> Result<()> {
 }
 
 pub(super) fn set_role(engine: &Inner, group: GroupId, device: DeviceId, role: Role) -> Result<()> {
-    change_group(engine, group, Action::SetRole { member: device, role: role_in(role) })
+    // There is one owner, who becomes an administrator by this.
+    let action = match role {
+        Role::Owner => Action::TransferOwnership { to: device },
+        role => Action::SetRole { member: device, role: role_in(role) },
+    };
+    change_group(engine, group, action)
 }
 
 pub(super) fn remove_member(engine: &Inner, group: GroupId, device: DeviceId) -> Result<()> {
@@ -323,6 +328,8 @@ pub(super) fn accept_invitation(engine: &Arc<Inner>, text: &str) -> Result<JobId
         InviteScope::Friend => name,
     };
     let spec = JobSpec::new(JobKind::Invitation, subject.unwrap_or_else(|| "Invitation".into()));
+    let text = text.to_owned();
+    let spec = spec.retry(move |engine| accept_invitation(engine, &text));
     Ok(jobs::start(engine, spec, move |engine, job| {
         accept(engine, &identity, &invitation, job)?;
         Ok(JobOutcome::Done)

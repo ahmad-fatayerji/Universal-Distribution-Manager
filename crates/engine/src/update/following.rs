@@ -7,7 +7,7 @@ use udm_api::{
     ConflictChoice, Event, FollowMode, Following, InstallRequest, InstallSummary, JobKind, JobOutcome, Relationship,
     UpdateSource,
 };
-use udm_core::{BuildId, CollectionId, DeviceId, Error, ErrorKind, Result};
+use udm_core::{BuildId, CollectionId, DeviceId, Error, ErrorKind, JobId, Result};
 
 use super::install;
 use super::preview::{self, Computed};
@@ -79,6 +79,23 @@ pub(crate) fn release_arrived(
     }
     let item = items::find(engine, id)?;
     let spec = JobSpec::new(JobKind::Download, &item.collection.name).about(id).folder(item.root());
+    // Working it out again is all a retry has to do: nothing was shown.
+    let spec = spec.retry(move |engine| release_arrived_again(engine, id, build, publisher));
+    start(engine, spec, id, build, publisher);
+    Ok(())
+}
+
+fn release_arrived_again(engine: &Arc<Inner>, id: CollectionId, build: BuildId, publisher: DeviceId) -> Result<JobId> {
+    if !following_still(engine, id, build, publisher)? {
+        return Err(Error::new(ErrorKind::NotPossible, "you no longer follow this publisher for this version"));
+    }
+    let item = items::find(engine, id)?;
+    let spec = JobSpec::new(JobKind::Download, &item.collection.name).about(id).folder(item.root());
+    let spec = spec.retry(move |engine| release_arrived_again(engine, id, build, publisher));
+    Ok(start(engine, spec, id, build, publisher))
+}
+
+fn start(engine: &Arc<Inner>, spec: JobSpec, id: CollectionId, build: BuildId, publisher: DeviceId) -> JobId {
     jobs::start(engine, spec, move |engine, job| {
         // The job may have waited for others that changed all of this.
         if !following_still(engine, id, build, publisher)? {
@@ -99,8 +116,7 @@ pub(crate) fn release_arrived(
                 Err(error)
             }
         }
-    });
-    Ok(())
+    })
 }
 
 fn following_still(engine: &Inner, id: CollectionId, build: BuildId, publisher: DeviceId) -> Result<bool> {
@@ -125,7 +141,7 @@ fn install_unasked(engine: &Arc<Inner>, id: CollectionId, build: BuildId, job: &
     let is_clear = matches!(preview.relationship, Relationship::Newer(_))
         && preview.conflicts.is_empty()
         && preview.dropped_packages.is_empty()
-        && preview.can_install();
+        && preview.can_install(preview.keep_previous_default);
     if !is_clear {
         return Ok(Unasked::AskFirst);
     }

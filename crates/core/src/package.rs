@@ -76,6 +76,17 @@ impl Package {
     /// Captures what turns `base` into `modified`. Both manifests must have been
     /// restricted to the files the user chose to include.
     pub fn from_difference(name: String, base: &Manifest, modified: &Manifest) -> Result<Self> {
+        Self::from_changes(name, base, modified.chunking, Self::difference(base, modified))
+    }
+
+    /// Treats every file of `files` as an addition or replacement, the way most
+    /// modifications are distributed: a folder to be laid over the original.
+    pub fn from_overlay(name: String, base: &Manifest, files: &Manifest) -> Result<Self> {
+        Self::from_changes(name, base, files.chunking, Self::overlay(base, files))
+    }
+
+    /// What turns `base` into `modified`, sorted by path; empty if nothing does.
+    pub fn difference(base: &Manifest, modified: &Manifest) -> Vec<PackageChange> {
         let spelling = Spelling::of(base, modified.files.iter().map(|f| &f.path));
         let mut changes = Vec::new();
         let mut kept = HashSet::with_capacity(modified.files.len());
@@ -87,24 +98,26 @@ impl Package {
         for old in base.files.iter().filter(|f| !kept.contains(&f.path)) {
             changes.push(PackageChange::Remove { path: old.path.clone(), original: old.hash });
         }
-        Self::with_changes(name, base, modified.chunking, changes)
+        changes.sort_by(|a, b| a.path().cmp(b.path()));
+        changes
     }
 
-    /// Treats every file of `files` as an addition or replacement, the way most
-    /// modifications are distributed: a folder to be laid over the original.
-    pub fn from_overlay(name: String, base: &Manifest, files: &Manifest) -> Result<Self> {
+    /// What laying `files` over `base` changes, sorted by path.
+    pub fn overlay(base: &Manifest, files: &Manifest) -> Vec<PackageChange> {
         let spelling = Spelling::of(base, files.files.iter().map(|f| &f.path));
         let change = |entry: &FileEntry| change_to(base, entry, &spelling.apply(&entry.path));
-        Self::with_changes(name, base, files.chunking, files.files.iter().filter_map(change).collect())
+        let mut changes: Vec<_> = files.files.iter().filter_map(change).collect();
+        changes.sort_by(|a, b| a.path().cmp(b.path()));
+        changes
     }
 
-    fn with_changes(
+    /// A new package of these changes to `base`, sorted by path.
+    pub fn from_changes(
         name: String,
         base: &Manifest,
         chunking: ChunkingParams,
-        mut changes: Vec<PackageChange>,
+        changes: Vec<PackageChange>,
     ) -> Result<Self> {
-        changes.sort_by(|a, b| a.path().cmp(b.path()));
         let package = Self {
             id: PackageId::new(),
             name,

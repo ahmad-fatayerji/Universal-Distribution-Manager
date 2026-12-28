@@ -163,6 +163,42 @@ fn a_known_version_makes_a_patch_and_the_direction_is_said_in_words() {
 }
 
 #[test]
+fn a_patch_is_made_between_versions_the_app_knows_in_both_directions() {
+    let temp = tempfile::tempdir().unwrap();
+    let computer = Computer::new(temp.path().join("data"));
+    let (game, next) = (temp.path().join("Game"), temp.path().join("Next"));
+    folder(&game, &old_version());
+    folder(&next, &new_version());
+    computer.ok(&["add", text(&game), "--name", "Game"]);
+    computer.ok(&["version", "set", "Game", "current", "--number", "1.0"]);
+    computer.ok(&["keep", "Game", "all"]);
+    let first = temp.path().join("first.udmpatch");
+    computer.ok(&["patch", "create", "--new", text(&next), "--item", "Game", "--version", "1.0", "-o", text(&first)]);
+    computer.ok(&["patch", "apply", text(&first), "--to", text(&game), "--yes", "--keep-previous"]);
+    computer.ok(&["version", "set", "Game", "current", "--number", "2.0"]);
+
+    // Both sides are versions the app knows: the installed and the kept one.
+    for (name, new, old, expected, held) in
+        [("forward", "2.0", "1.0", new_version(), old_version()), ("back", "1.0", "2.0", old_version(), new_version())]
+    {
+        let patch = temp.path().join(format!("{name}.udmpatch"));
+        let create = ["patch", "create", "--item", "Game", "--new-version", new, "--version", old, "-o", text(&patch)];
+        let made = computer.ok(&create);
+        assert!(made["patchBytes"].as_u64().unwrap() > 0, "{made:#}");
+        let elsewhere = temp.path().join(name);
+        folder(&elsewhere, &held);
+        computer.ok(&["patch", "apply", text(&patch), "--to", text(&elsewhere), "--yes"]);
+        assert_folder(&elsewhere, &expected);
+    }
+
+    let none = temp.path().join("none.udmpatch");
+    let create = ["patch", "create", "--new-item", "Game", "--new-version", "current", "--old", text(&game)];
+    let same = computer.ok(&[&create[..], &["-o", text(&none)]].concat());
+    assert_eq!(same["nothingToPatch"], true);
+    assert!(!none.exists());
+}
+
+#[test]
 fn sharing_status_works_without_sharing() {
     let temp = tempfile::tempdir().unwrap();
     let computer = Computer::new(temp.path().join("data"));

@@ -263,33 +263,42 @@ pub enum Preset {
     Smallest,
 }
 
+#[derive(Debug, clap::Args)]
+pub struct NewPatch {
+    /// The folder with the new version.
+    #[arg(long, value_name = "FOLDER", group = "target", required_unless_present = "new_version")]
+    pub new: Option<PathBuf>,
+    /// The item whose version is the new one; --item if not given.
+    #[arg(long, value_name = "ITEM", requires = "new_version")]
+    pub new_item: Option<String>,
+    /// A version that the app knows as the new one.
+    #[arg(long, value_name = "VERSION", group = "target")]
+    pub new_version: Option<String>,
+    /// The folder with the old version.
+    #[arg(long, value_name = "FOLDER", group = "base", required_unless_present_any = ["list", "version"])]
+    pub old: Option<PathBuf>,
+    /// Version information exported by whoever has the old version.
+    #[arg(long, value_name = "FILE", group = "base")]
+    pub list: Option<PathBuf>,
+    /// A version of this item that the app knows as the old one.
+    #[arg(long)]
+    pub item: Option<String>,
+    #[arg(long, group = "base", requires = "item")]
+    pub version: Option<String>,
+    #[arg(long, short)]
+    pub output: PathBuf,
+    #[arg(long, value_enum, default_value_t = Preset::Balanced)]
+    pub preset: Preset,
+    #[arg(long)]
+    pub label: Option<String>,
+    #[arg(long, default_value = "")]
+    pub notes: String,
+}
+
 #[derive(Debug, Subcommand)]
 pub enum PatchCommand {
-    /// Create a patch from an old version to the one in a folder.
-    Create {
-        /// The folder with the new version.
-        #[arg(long, value_name = "FOLDER")]
-        new: PathBuf,
-        /// The folder with the old version.
-        #[arg(long, value_name = "FOLDER", group = "base", required_unless_present_any = ["list", "item"])]
-        old: Option<PathBuf>,
-        /// Version information exported by whoever has the old version.
-        #[arg(long, value_name = "FILE", group = "base")]
-        list: Option<PathBuf>,
-        /// A version of this item that the app knows.
-        #[arg(long, group = "base", requires = "version")]
-        item: Option<String>,
-        #[arg(long, requires = "item")]
-        version: Option<String>,
-        #[arg(long, short)]
-        output: PathBuf,
-        #[arg(long, value_enum, default_value_t = Preset::Balanced)]
-        preset: Preset,
-        #[arg(long)]
-        label: Option<String>,
-        #[arg(long, default_value = "")]
-        notes: String,
-    },
+    /// Create a patch between two versions that are on this computer.
+    Create(Box<NewPatch>),
     Inspect {
         file: PathBuf,
     },

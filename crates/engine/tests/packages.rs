@@ -42,7 +42,7 @@ fn importing_enables_nothing_and_switching_returns_the_originals_offline() {
     assert!(!profile(&t, id, with).is_active);
     let shown = preview(&t, UpdateSource::Profile { item: id, profile: Some(with) });
     assert_eq!((shown.added.count, shown.modified.count, shown.download_bytes), (1, 1, 0));
-    assert_eq!(shown.from.build, shown.to.build, "the version stays the same");
+    assert_eq!(shown.from.as_ref().unwrap().build, shown.to.build, "the version stays the same");
     install(&t, &shown);
     assert_folder(&t.path("App"), &modded(one.clone()));
     let now = profile(&t, id, with);
@@ -77,7 +77,7 @@ fn the_current_changes_become_an_add_on_that_is_applied_without_writing_anything
     let with = t.engine.create_profile(id, "Mine", &[package]).unwrap();
     let shown = preview(&t, UpdateSource::Profile { item: id, profile: Some(with) });
     assert_eq!((shown.download_bytes, shown.added.count, shown.modified.count, shown.removed.count), (0, 0, 0, 0));
-    assert!(shown.conflicts.is_empty() && shown.can_install());
+    assert!(shown.conflicts.is_empty() && shown.can_install(true));
     install(&t, &shown);
     assert_folder(&folder, &modded(one.clone()));
     t.wait_status(id, &ItemStatus::Ready);
@@ -165,11 +165,13 @@ fn protected_files_and_folders_inside_the_item_are_refused() {
     assert_eq!(refused.kind(), ErrorKind::ProtectedComponent);
 
     let inside = t.path("App").join("levels");
-    let request = ImportPackage { item: id, name: "Inside".into(), from: PackageSource::Folder(inside) };
+    let request =
+        ImportPackage { item: id, name: "Inside".into(), from: PackageSource::Folder(inside), leave_out: Vec::new() };
     let job = t.engine.import_package(request).unwrap();
     assert_eq!(failure(t.finish(job)), ErrorKind::NotPossible);
     let same = t.folder("same", &version(1));
-    let request = ImportPackage { item: id, name: "Same".into(), from: PackageSource::ModifiedCopy(same) };
+    let request =
+        ImportPackage { item: id, name: "Same".into(), from: PackageSource::ModifiedCopy(same), leave_out: Vec::new() };
     let job = t.engine.import_package(request).unwrap();
     assert_eq!(failure(t.finish(job)), ErrorKind::NotPossible, "nothing differs");
 }

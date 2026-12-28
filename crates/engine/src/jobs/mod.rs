@@ -5,6 +5,8 @@
 //! phases additionally take one of a few [`JobContext::disk`] permits, which a
 //! job gives back while it waits for the network.
 //!
+//! A finished job can be done again ([`retry`]) if whoever started it said how.
+//!
 //! Work the user does not see, such as comparing a folder, takes the folder
 //! with [`hold`] and gives way as soon as a job wants it.
 
@@ -24,13 +26,13 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use parking_lot::{Condvar, Mutex};
-use udm_api::{Event, JobInfo, JobKind, JobOutcome, JobState, explain};
+use udm_api::{Event, JobInfo, JobKind, JobOutcome, JobState, JobUpdate, explain};
 use udm_core::{CancelToken, CollectionId, Error, ErrorKind, JobId, OpContext, Progress, Result};
 
 pub(crate) use background::{Background, Task};
 pub(crate) use disk::DiskPermit;
 use progress::Live;
-pub(crate) use progress::{Pause, PeerCount};
+pub(crate) use progress::{Pause, PeerCount, Step};
 
 use crate::items::paths::{self, PathKey};
 use crate::{Inner, items, now_unix};
@@ -42,6 +44,9 @@ const EVENT_INTERVAL: Duration = Duration::from_millis(100);
 /// Quiet work stops at its next check, which is never far away.
 const GIVE_WAY_PATIENCE: Duration = Duration::from_secs(10);
 
+/// Starts the same work again, checked afresh, and returns the new job.
+type Recipe = Arc<dyn Fn(&Arc<Inner>) -> Result<JobId> + Send + Sync>;
+
 /// What a job is about.
 pub(crate) struct JobSpec {
     kind: JobKind,
@@ -49,13 +54,15 @@ pub(crate) struct JobSpec {
     collection: Option<CollectionId>,
     folders: Vec<PathBuf>,
     transient: bool,
+    retry: Option<Recipe>,
+    update: Option<Box<JobUpdate>>,
 }
 
 impl JobSpec {
     /// `subject` is a name such as the item's, not a sentence.
     pub(crate) fn new(kind: JobKind, subject: impl Into<String>) -> Self {
         let subject = subject.into();
-        Self { kind, subject, collection: None, folders: Vec::new(), transient: false }
+        Self { kind, subject, collection: None, folders: Vec::new(), transient: false, retry: None, update: None }
     }
 
     /// The item it belongs to. Together with [`JobSpec::folder`] the item shows
@@ -68,6 +75,19 @@ impl JobSpec {
     /// The job waits until nothing else uses this folder. Call once for each.
     pub(crate) fn folder(mut self, folder: &Path) -> Self {
         self.folders.push(folder.to_owned());
+        self
+    }
+
+    /// How to do the work again. Call what started this job, so that the request
+    /// is checked as it was then.
+    pub(crate) fn retry(mut self, retry: impl Fn(&Arc<Inner>) -> Result<JobId> + Send + Sync + 'static) -> Self {
+        self.retry = Some(Arc::new(retry));
+        self
+    }
+
+    /// What an install was asked to do.
+    pub(crate) fn installs(mut self, update: JobUpdate) -> Self {
+        self.update = Some(Box::new(update));
         self
     }
 
@@ -110,6 +130,18 @@ impl JobContext {
         })
     }
 
+    /// Announces what the job consists of, for the progress of the whole.
+    pub(crate) fn plan(&self, steps: Vec<Step>) {
+        self.live.lock().plan(steps);
+        self.engine.jobs.wake_ticker();
+    }
+
+    /// The work has come to the step with this number of the [`Self::plan`].
+    pub(crate) fn step(&self, step: usize) {
+        self.live.lock().step(step);
+        self.engine.jobs.wake_ticker();
+    }
+
     /// Whether pausing works in the current phase. Set it before a download and
     /// clear it afterwards.
     pub(crate) fn set_pausable(&self, pausable: bool) {
@@ -131,6 +163,14 @@ impl JobContext {
             (live.cancellable, live.dirty) = (cancellable, true);
         }
         self.engine.jobs.wake_ticker();
+    }
+
+    /// Another try could not help, although one that fails like this usually can.
+    pub(crate) fn no_retry(&self) {
+        let mut table = self.engine.jobs.table.lock();
+        if let Some(job) = table.jobs.iter_mut().find(|job| job.info.id == self.id) {
+            job.retry = None;
+        }
     }
 
     /// Where to ask how many devices are sending to or receiving from us. Asked
@@ -158,6 +198,7 @@ struct Job {
     cancel: CancelToken,
     pause: Pause,
     live: Arc<Mutex<Live>>,
+    retry: Option<Recipe>,
 }
 
 impl Job {
@@ -243,6 +284,7 @@ pub(crate) fn open(engine: &Arc<Inner>) -> Result<()> {
         cancel: CancelToken::new(),
         pause: Pause::default(),
         live: Arc::new(Mutex::new(Live::new())),
+        retry: None,
     });
     engine.jobs.table.lock().jobs.extend(restored);
 
@@ -313,6 +355,8 @@ pub(crate) fn start(
             finished: None,
             can_pause: false,
             can_cancel: true,
+            can_retry: false,
+            update: spec.update,
         },
         folders,
         transient: spec.transient,
@@ -320,6 +364,7 @@ pub(crate) fn start(
         cancel: CancelToken::new(),
         pause: Pause::default(),
         live: Arc::new(Mutex::new(Live::new())),
+        retry: spec.retry,
     };
     let mut table = engine.jobs.table.lock();
     let closed = table.closed;
@@ -446,9 +491,10 @@ fn run(engine: &Arc<Inner>, context: &JobContext, collection: Option<CollectionI
         finish_in(engine, &mut table.jobs[at], state);
         if table.jobs[at].transient {
             table.jobs.remove(at);
+            engine.emit(Event::JobsRemoved(vec![id]));
         }
     }
-    drop_oldest(&mut table);
+    drop_oldest(engine, &mut table);
     if !table.closed {
         schedule(engine, &mut table);
     }
@@ -472,6 +518,13 @@ fn finish_in(engine: &Inner, job: &mut Job, state: JobState) {
     job.stage = Stage::Finished;
     // It may hold on to a download that is no longer needed.
     job.live.lock().peers = None;
+    // Only where another try can help.
+    job.info.can_retry = job.retry.is_some()
+        && match &state {
+            JobState::Cancelled => true,
+            JobState::Failed(failure) => failure.can_retry,
+            _ => false,
+        };
     job.info.state = state;
     job.info.finished = Some(now_unix());
     job.info.can_pause = false;
@@ -479,13 +532,28 @@ fn finish_in(engine: &Inner, job: &mut Job, state: JobState) {
     engine.emit(Event::JobChanged(Box::new(job.info.clone())));
 }
 
-fn drop_oldest(table: &mut Table) {
+/// Removes the jobs that `drop` picks and tells the user.
+fn remove_where(engine: &Inner, table: &mut Table, mut drop: impl FnMut(&Job) -> bool) {
+    let mut removed = Vec::new();
+    table.jobs.retain(|job| {
+        let drop = drop(job);
+        if drop {
+            removed.push(job.info.id);
+        }
+        !drop
+    });
+    if !removed.is_empty() {
+        engine.emit(Event::JobsRemoved(removed));
+    }
+}
+
+fn drop_oldest(engine: &Inner, table: &mut Table) {
     let finished = table.jobs.iter().filter(|j| j.is_finished()).count();
     let mut excess = finished.saturating_sub(FINISHED_KEPT);
-    table.jobs.retain(|job| {
+    remove_where(engine, table, |job| {
         let drop = excess > 0 && job.is_finished();
         excess -= usize::from(drop);
-        !drop
+        drop
     });
 }
 
@@ -630,8 +698,53 @@ pub(crate) fn cancel(engine: &Arc<Inner>, id: JobId) -> Result<()> {
 }
 
 pub(crate) fn clear_finished(engine: &Inner) -> Result<()> {
-    engine.jobs.table.lock().jobs.retain(|job| !job.is_finished());
+    remove_where(engine, &mut engine.jobs.table.lock(), Job::is_finished);
     engine.db.clear_job_history()
+}
+
+pub(crate) fn dismiss(engine: &Inner, id: JobId) -> Result<()> {
+    let mut table = engine.jobs.table.lock();
+    let job = table.jobs.iter().find(|j| j.info.id == id).ok_or_else(not_found)?;
+    if !job.is_finished() {
+        return Err(Error::new(ErrorKind::Busy, "this task is still running"));
+    }
+    remove_where(engine, &mut table, |job| job.info.id == id);
+    drop(table);
+    engine.db.remove_job(id)
+}
+
+/// Does the work of a failed or cancelled job again; the new job replaces it.
+pub(crate) fn retry(engine: &Arc<Inner>, id: JobId) -> Result<JobId> {
+    let refused = || Error::new(ErrorKind::NotPossible, "this task cannot be started again");
+    // Taken, so that two requests do not start it twice.
+    let recipe = {
+        let mut table = engine.jobs.table.lock();
+        let job = table.jobs.iter_mut().find(|j| j.info.id == id).ok_or_else(not_found)?;
+        if !job.info.can_retry {
+            return Err(refused());
+        }
+        job.retry.take().ok_or_else(refused)?
+    };
+    match recipe(engine) {
+        Ok(new) => {
+            // The work is under way, whatever becomes of the old entry: the
+            // list can have been cleared meanwhile.
+            match dismiss(engine, id) {
+                Err(error) if error.kind() != ErrorKind::NotFound => {
+                    tracing::warn!(%error, "a job that was started again may be listed once more");
+                }
+                _ => {}
+            }
+            Ok(new)
+        }
+        Err(error) => {
+            let mut table = engine.jobs.table.lock();
+            if let Some(job) = table.jobs.iter_mut().find(|j| j.info.id == id) {
+                job.retry = Some(recipe);
+            }
+            Err(error)
+        }
+    }
 }
 
 /// Cancels everything and waits until every thread has ended.

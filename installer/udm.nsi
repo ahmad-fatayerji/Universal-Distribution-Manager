@@ -158,7 +158,7 @@ Section "Uninstall"
   ; Kept unless the user says otherwise; a silent uninstall keeps it. Folders
   ; added to the app, and the files in them, are never touched either way.
   MessageBox MB_YESNO|MB_ICONQUESTION|MB_DEFBUTTON2 \
-    "Also delete UDM's own data: your library list, settings, stored add-ons and kept versions?$\n$\nYour folders are not affected." \
+    "Also delete UDM's own data: your library list, settings, stored add-ons and kept versions?$\n$\nYour folders are not affected, and neither is a folder of your own that you chose for kept versions." \
     /SD IDNO IDNO keep
   RMDir /r "$APPDATA\UDM"
   RMDir /r "$LOCALAPPDATA\UDM"

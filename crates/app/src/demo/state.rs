@@ -1,11 +1,11 @@
 //! The sample world: what it holds at the start and the lookups on it.
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use udm_api::*;
 
-use super::jobs::{Effect, Job};
+use super::jobs::{Again, Effect, Job};
 use super::seed::{self, DAY, GB, Item, MB, NOW, id};
 use crate::cli::DemoState;
 
@@ -27,11 +27,18 @@ pub struct State {
     pub(super) clock: i64,
     /// Seconds of work until a followed friend offers something new.
     pub(super) offer_in: Option<f32>,
+    /// The first share of the design kit breaks off halfway.
+    pub(super) share_breaks: bool,
     pub(super) mode: DemoState,
 }
 
 pub(super) fn not_found() -> Error {
     Error::new(ErrorKind::NotFound, "not in the sample library")
+}
+
+/// The rules of a group do not allow it.
+pub(super) fn may_not() -> Error {
+    Error::new(ErrorKind::Unauthorized, "your role in this group does not allow this")
 }
 
 impl State {
@@ -40,7 +47,11 @@ impl State {
         let groups = seed::groups();
         let connection = if empty { ConnectionState::Off } else { ConnectionState::Online };
         let mut state = Self {
-            items: if empty { Vec::new() } else { seed::items(&groups) },
+            items: match mode {
+                DemoState::Empty => Vec::new(),
+                DemoState::Calm => seed::calm_items(&groups),
+                _ => seed::items(&groups),
+            },
             shared: if empty { Vec::new() } else { seed::shared_items(&groups) },
             friends: if empty { Vec::new() } else { seed::friends() },
             groups: if empty { Vec::new() } else { groups },
@@ -58,22 +69,63 @@ impl State {
             temporary_bytes: if empty { 0 } else { 620 * MB },
             clock: 0,
             offer_in: None,
+            share_breaks: true,
             mode,
         };
-        if !empty {
-            state.seed_activity();
-            state.offer_in = Some(40.0);
+        match mode {
+            DemoState::Empty => {}
+            DemoState::Calm => state.seed_finished(),
+            _ => {
+                state.seed_activity();
+                state.offer_in = Some(40.0);
+            }
         }
         state
+    }
+
+    /// The folder of the sample library with this name.
+    fn named(&self, name: &str) -> Option<(CollectionId, PathBuf)> {
+        self.items.iter().find(|i| i.info.name == name).map(|i| (i.info.id, i.info.path.clone()))
+    }
+
+    /// One update that went well.
+    fn seed_finished(&mut self) {
+        let mut silent = Vec::new();
+        let meridian = self.named("Project Meridian").map(|(id, _)| id);
+        let done = InstallSummary {
+            downloaded_bytes: 21 * GB / 10,
+            reused_bytes: 46 * GB,
+            full_size: 48 * GB,
+            seconds: 214,
+            kept_previous: true,
+        };
+        let update = meridian.and_then(|id| {
+            let installed = self.items.iter().find(|item| item.info.id == id)?.current()?;
+            Some(Box::new(JobUpdate {
+                source: UpdateSource::Version { item: id, build: installed.build },
+                to: installed.label(),
+                download_bytes: done.downloaded_bytes,
+                reused_bytes: done.reused_bytes,
+                full_size: done.full_size,
+            }))
+        });
+        self.start(
+            JobKind::Download,
+            meridian,
+            "Project Meridian".into(),
+            1.0,
+            2 * GB,
+            Effect::Summary(done),
+            &mut silent,
+        );
+        self.jobs[0].info.update = update;
+        self.advance(2.0, &mut silent);
     }
 
     /// An interrupted update and one job in every state.
     pub(super) fn seed_activity(&mut self) {
         let mut silent = Vec::new();
-        let by_name = |state: &Self, name: &str| {
-            state.items.iter().find(|i| i.info.name == name).map(|i| (i.info.id, i.info.path.clone()))
-        };
-        if let Some((item, path)) = by_name(self, "Skyline Racers") {
+        if let Some((item, path)) = self.named("Skyline Racers") {
             self.interrupted.push(InterruptedUpdate {
                 id: id(900),
                 item: Some(item),
@@ -84,38 +136,20 @@ impl State {
                 can_restore: true,
             });
         }
-        let meridian = by_name(self, "Project Meridian").map(|(id, _)| id);
-        let done = InstallSummary {
-            downloaded_bytes: 21 * GB / 10,
-            reused_bytes: 46 * GB,
-            full_size: 48 * GB,
-            seconds: 214,
-            kept_previous: true,
-        };
-        self.start(
-            JobKind::Download,
-            meridian,
-            "Project Meridian".into(),
-            1.0,
-            2 * GB,
-            Effect::Summary(done),
-            &mut silent,
-        );
-        self.advance(2.0, &mut silent);
-        let hollow = by_name(self, "Hollow Reach").map(|(id, _)| id);
-        let failed = self.start(
-            JobKind::InstallPatch,
-            hollow,
-            "Hollow Reach".into(),
-            100.0,
-            3 * GB,
-            Effect::Nothing,
-            &mut silent,
-        );
-        if let Some(job) = self.jobs.iter_mut().find(|j| j.info.id == failed) {
-            let error = Error::new(ErrorKind::InsufficientSpace, "needs 4.2 GB more on C:");
-            job.info.state = JobState::Failed(udm_api::explain::failure(&error));
-            job.info.finished = Some(NOW - 600);
+        self.seed_finished();
+        let meridian = self.named("Project Meridian").map(|(id, _)| id);
+        if let Some((item, folder)) = self.named("Hollow Reach")
+            && let Ok(preview) = self.preview(UpdateSource::Patch { file: folder.join("Build 2240.udmpatch"), folder })
+        {
+            self.previews.insert(preview.id.0, preview.clone());
+            if self.start_install(&preview, true, &mut silent).is_ok() {
+                let error = Error::new(ErrorKind::InsufficientSpace, "needs 4.2 GB more on C:");
+                let job = &mut self.jobs[0];
+                job.info.state = JobState::Failed(udm_api::explain::failure(&error));
+                job.info.finished = Some(NOW - 600);
+                job.info.can_retry = true;
+                debug_assert_eq!(job.info.collection, Some(item));
+            }
         }
         let upload = self.start(
             JobKind::Upload,
@@ -129,20 +163,70 @@ impl State {
         self.advance(95.0, &mut silent);
         if let Some(job) = self.jobs.iter_mut().find(|j| j.info.id == upload) {
             job.info.state = JobState::Paused(job.progress());
+            job.again = Some(Again::Same(Box::new(Effect::Nothing)));
         }
-        if let Some((id, _)) = by_name(self, "Field Recordings") {
+        if let Some((id, _)) = self.named("Field Recordings") {
             self.start(JobKind::Scan, Some(id), "Field Recordings".into(), 45.0, 9 * GB, Effect::Scan(id), &mut silent);
         }
-        if let Some((id, _)) = by_name(self, "Orbital Sandbox")
+        if let Some((id, _)) = self.named("Orbital Sandbox")
             && let Ok(preview) = self.preview(UpdateSource::Version { item: id, build: seed::build(9, 1) })
         {
-            let (bytes, effect) =
-                (preview.download_bytes, Effect::Install { preview: preview.id, keep_previous: true });
-            self.previews.insert(preview.id.0, preview);
-            self.start(JobKind::Download, Some(id), "Orbital Sandbox".into(), 90.0, bytes, effect, &mut silent);
+            self.previews.insert(preview.id.0, preview.clone());
+            let _ = self.start_install(&preview, true, &mut silent);
+            self.jobs[0].duration = 90.0;
             let job = &mut self.jobs[0];
             job.elapsed = 30.0;
             job.info.state = JobState::Running(job.progress());
+        }
+    }
+
+    /// The version of an item, if its files are on this PC.
+    pub(super) fn version_here(&self, item: CollectionId, build: BuildId) -> Result<&VersionInfo> {
+        let versions = &self.items[self.index(item)?].versions;
+        let version = versions.iter().find(|v| v.build == build).ok_or_else(not_found)?;
+        if !version.is_current && version.kept_bytes == 0 {
+            return Err(Error::new(ErrorKind::MissingData, "the files of that version are not on this PC"));
+        }
+        Ok(version)
+    }
+
+    /// What a patch to this side is called.
+    pub(super) fn patch_name(&self, to: &PatchTarget) -> Result<String> {
+        match to {
+            PatchTarget::Folder(folder) => Ok(title_of(folder)),
+            PatchTarget::KnownVersion { item, build } => {
+                self.version_here(*item, *build)?;
+                Ok(self.items[self.index(*item)?].info.name.clone())
+            }
+        }
+    }
+
+    /// Whether both sides of a patch hold the same files.
+    pub(super) fn identical(&self, request: &CreatePatch) -> bool {
+        // A folder holds what is installed in the item that lives there.
+        let installed = |folder: &Path| {
+            let item = self.items.iter().find(|item| item.info.path == folder)?;
+            Some((item.info.id, item.current()?.build))
+        };
+        let new = match &request.new {
+            PatchTarget::Folder(folder) => installed(folder),
+            PatchTarget::KnownVersion { item, build } => Some((*item, *build)),
+        };
+        match (&request.base, &request.new) {
+            (PatchBase::OldFolder(old), PatchTarget::Folder(new)) if old == new => true,
+            (PatchBase::OldFolder(old), _) => new.is_some() && installed(old) == new,
+            (PatchBase::KnownVersion { item, build }, _) => new == Some((*item, *build)),
+            (PatchBase::FileList(_), _) => false,
+        }
+    }
+
+    /// The folder in the library that a preview would change.
+    pub(super) fn target(&self, source: &UpdateSource) -> Option<CollectionId> {
+        match source {
+            UpdateSource::Version { item, .. }
+            | UpdateSource::Profile { item, .. }
+            | UpdateSource::Restore { item } => Some(*item),
+            UpdateSource::Patch { folder, .. } => self.at_path(folder),
         }
     }
 
@@ -255,7 +339,7 @@ impl State {
         Ok(())
     }
 
-    /// Lets Ahmad share something new, once the app has been open for a while.
+    /// Lets Robin share something new, once the app has been open for a while.
     pub(super) fn offer_something(&mut self, events: &mut Vec<Event>) {
         let Some(item) = self.items.iter_mut().find(|item| item.info.name == "Brand Design Kit") else { return };
         let offer = seed::spring_refresh();
@@ -263,7 +347,7 @@ impl State {
             collection: item.info.id,
             name: item.info.name.clone(),
             version: offer.label(),
-            from: "Ahmad".into(),
+            from: "Robin".into(),
         });
         events.push(Event::ItemChanged(item.info.id));
         item.versions.insert(0, offer);
@@ -284,6 +368,17 @@ impl State {
     }
 }
 
+/// Its kept files are gone. Whoever offers it still does; otherwise only the
+/// description is left. Going to it needs those files from somebody again.
+pub(super) fn offered_or_gone(version: &mut VersionInfo) {
+    let gone = std::mem::take(&mut version.kept_bytes);
+    if version.download_bytes.unwrap_or(0) == 0 {
+        version.download_bytes = Some(gone.max(GB));
+    }
+    let offered = version.peers.iter().any(|peer| peer.presence != Presence::Offline);
+    version.availability = if offered { Availability::NeedsDownload } else { Availability::Unavailable };
+}
+
 /// What a cleanup may remove: never the installed version, nor a pinned one.
 pub(super) fn is_removable(version: &VersionInfo) -> bool {
     version.kept_bytes > 0 && !version.pinned && !version.is_current
@@ -296,10 +391,10 @@ pub(super) fn name_of(text: &str) -> Result<String> {
     }
 }
 
-/// `udm-invite:friend…`, `udm-invite:group…` and `udm-invite:expired…` all work.
+/// `udm1-friend…`, `udm1-group…` and `udm1-expired…` all work.
 pub(super) fn read_invitation(text: &str) -> Result<InvitationInfo> {
-    let Some(rest) = text.trim().strip_prefix("udm-invite:") else {
-        return Err(Error::new(ErrorKind::Malformed, "an invitation starts with udm-invite:"));
+    let Some(rest) = text.trim().strip_prefix("udm1-") else {
+        return Err(Error::new(ErrorKind::Malformed, "an invitation starts with udm1"));
     };
     let is_expired = rest.starts_with("expired");
     Ok(InvitationInfo {

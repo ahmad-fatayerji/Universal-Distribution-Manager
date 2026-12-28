@@ -4,6 +4,8 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 
 use gpui_kit::{Entity, TestAppContext};
 use udm_api::{Backend, JobState, LiveProgress, Phase, Progress, TextScale, ThemeChoice};
@@ -54,6 +56,24 @@ async fn a_job_that_ends_while_the_list_is_loaded_stays_ended(cx: &mut TestAppCo
     assert!(*finished.borrow() <= 1);
 }
 
+#[gpui_kit::test]
+async fn a_finished_job_does_not_run_again_because_of_late_news(cx: &mut TestAppContext) {
+    let (backend, store) = open(cx, DemoState::Full);
+    let item = backend.library().expect("sample library")[2].id;
+    let id = backend.check_files(item).expect("started");
+    let known = |backend: &DemoBackend| backend.jobs().expect("jobs").into_iter().find(|job| job.id == id);
+    let late = known(&backend).expect("running");
+    backend.advance(10.0);
+    cx.run_until_parked();
+    store.update(cx, |store, cx| store.on_job(late, cx));
+    let state = store.read_with(cx, |store, _| store.job(id).expect("known").state.clone());
+    assert!(matches!(state, JobState::Completed(_)), "{state:?}");
+    // Taken off the list it is gone, also from here.
+    backend.dismiss_job(id).expect("removed");
+    cx.run_until_parked();
+    assert!(store.read_with(cx, |store, _| store.job(id).is_none()));
+}
+
 #[gpui_kit::test(iterations = 30)]
 async fn quick_changes_of_settings_are_all_saved(cx: &mut TestAppContext) {
     let (backend, store) = open(cx, DemoState::Full);
@@ -94,21 +114,56 @@ async fn loaded_data_follows_the_events_it_depends_on(cx: &mut TestAppContext) {
     assert_eq!(names, Some(3));
 }
 
+#[gpui_kit::test]
+async fn a_burst_of_news_is_read_once_after_a_pause(cx: &mut TestAppContext) {
+    let (backend, _store) = open(cx, DemoState::Full);
+    let clock = cx.executor();
+    let loads = Arc::new(AtomicUsize::new(0));
+    let (counted, slow) = (loads.clone(), clock.clone());
+    let friends = cx.update(|cx| {
+        let load = move |backend: &dyn Backend| {
+            counted.fetch_add(1, Ordering::Relaxed);
+            slow.advance_clock(Duration::from_millis(50));
+            backend.friends()
+        };
+        Loaded::new(cx, load, |event| matches!(event, StoreEvent::Sharing))
+    });
+    cx.run_until_parked();
+    assert_eq!(loads.load(Ordering::Relaxed), 1);
+    for friend in backend.friends().expect("friends") {
+        backend.remove_friend(friend.id).expect("removed");
+        cx.run_until_parked();
+    }
+    assert_eq!(loads.load(Ordering::Relaxed), 1, "in the pause after the first load");
+    clock.advance_clock(Duration::from_millis(200));
+    cx.run_until_parked();
+    assert_eq!(loads.load(Ordering::Relaxed), 2);
+    let left = backend.friends().expect("friends").len();
+    assert!(left < 4, "all but the blocked one are gone");
+    assert_eq!(friends.read_with(cx, |friends, _| friends.ready().map(Vec::len)), Some(left));
+}
+
 #[test]
 fn progress_goes_back_only_with_a_new_phase() {
-    let running = |phase, done| {
+    let running = |phase, done, overall| {
         let mut progress = Progress::new(phase);
         progress.done_bytes = done;
-        JobState::Running(LiveProgress { progress, bytes_per_second: None, seconds_left: None, peers: 0 })
+        JobState::Running(LiveProgress { progress, overall, bytes_per_second: None, seconds_left: None, peers: 0 })
     };
     let done = |state: &JobState| match state {
         JobState::Running(live) => live.progress.done_bytes,
         _ => unreachable!("made above"),
     };
-    let mut late = running(Phase::Downloading, 40);
-    keep_progress(&running(Phase::Downloading, 60), &mut late);
-    assert_eq!(done(&late), 60);
-    let mut next = running(Phase::Installing, 0);
-    keep_progress(&running(Phase::Downloading, 60), &mut next);
-    assert_eq!(done(&next), 0);
+    let whole = |state: &JobState| match state {
+        JobState::Running(live) => live.overall,
+        _ => unreachable!("made above"),
+    };
+    let shown = running(Phase::Downloading, 60, Some(0.6));
+    let mut late = running(Phase::Downloading, 40, Some(0.4));
+    keep_progress(&shown, &mut late);
+    assert_eq!((done(&late), whole(&late)), (60, Some(0.6)));
+    // The amounts start again; the whole job does not.
+    let mut next = running(Phase::Installing, 0, Some(0.5));
+    keep_progress(&shown, &mut next);
+    assert_eq!((done(&next), whole(&next)), (0, Some(0.6)));
 }

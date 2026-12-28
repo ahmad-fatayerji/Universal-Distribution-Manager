@@ -120,9 +120,38 @@ pub struct ImportPackage {
     pub item: CollectionId,
     pub name: String,
     pub from: PackageSource,
+    /// Files of the preview that the user does not want in the add-on.
+    pub leave_out: Vec<RelPath>,
 }
 
 #[derive(Debug, Clone)]
+pub struct ImportPreview {
+    pub item: CollectionId,
+    pub from: PackageSource,
+    pub suggested_name: String,
+    /// Sorted by path. Empty when nothing is different.
+    pub files: Vec<ImportFile>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImportFile {
+    pub path: RelPath,
+    pub change: ImportChange,
+    /// Of the file in the add-on; of the original for a removed one.
+    pub bytes: u64,
+    /// Looks like a save, a setting, a log or credentials. Leave it out unless
+    /// the user includes it.
+    pub looks_private: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ImportChange {
+    Added,
+    Replaced,
+    Removed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PackageSource {
     /// A folder whose files are laid over the original ones.
     Folder(std::path::PathBuf),
@@ -130,6 +159,7 @@ pub enum PackageSource {
     ModifiedCopy(std::path::PathBuf),
     /// What is different in the item's own folder right now.
     CurrentChanges,
-    /// An add-on file exported by this app.
+    /// An add-on file exported by this app. It is taken as it is: its preview
+    /// shows what is inside, and nothing can be left out.
     File(std::path::PathBuf),
 }

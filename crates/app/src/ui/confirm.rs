@@ -6,7 +6,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::theme::{TextRole as _, dp, tokens};
-use crate::ui::dialog_footer;
+use crate::ui::{dialog_footer, dialog_frame, dialog_title};
 
 /// A short decision. The button says what happens ("Stop sharing"), never "OK".
 pub struct ConfirmSpec {
@@ -45,13 +45,10 @@ pub fn confirm(
             .on_click(|_, window, cx| window.close_dialog(cx));
         let run = on_confirm.clone();
         let destructive = spec.destructive;
-        dialog
-            .title(spec.title.clone())
-            .bg(tokens(cx).raised)
-            .w(dp(440.0).to_pixels(window.rem_size()))
-            .overlay_closable(false)
-            .close_button(false)
-            .child(div().text_body().py(dp(8.0)).child(spec.message.clone()))
+        dialog_frame(dialog, cx)
+            .title(dialog_title(spec.title.clone()))
+            .w(dp(480.0).to_pixels(window.rem_size()))
+            .child(div().pt(dp(8.0)).text_body().text_color(tokens(cx).fg_muted).child(spec.message.clone()))
             .footer(dialog_footer(None, [cancel, button]))
             .on_ok(move |_, window, cx| {
                 if !destructive {

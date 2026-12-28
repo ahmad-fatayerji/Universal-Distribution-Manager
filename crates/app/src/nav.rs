@@ -1,97 +1,71 @@
-//! Where the app can go. Every page and dialog is listed here, so that adding
-//! content never means editing the shell.
+//! Where the app can go: tabs, the side panel and dialogs. Screens call these
+//! functions; the shell does the rest.
 
 use std::path::PathBuf;
 
-use gpui_kit::{App, Global, KeyBinding, WeakEntity, Window, actions};
-use udm_api::{BuildId, CollectionId, GroupId, JobId, TransactionId, UpdateSource};
+use gpui_kit::{App, EntityId, Global, KeyBinding, SharedString, WeakEntity, Window, actions};
+use udm_api::{BuildId, CollectionId, GroupId, JobId, PatchBase, PatchTarget, ProfileId, TransactionId, UpdateSource};
 
 use crate::shell::Shell;
 
-actions!(
-    udm,
-    [GoLibrary, GoFriends, GoTransfers, GoSettings, GoBack, AddFolder, OpenPatch, FindInLibrary, ShowShortcuts]
-);
+actions!(udm, [NewPatch, ApplyPatch, AddFolder, Search, CloseTab, NextTab, PreviousTab, OpenSettings, ShowShortcuts]);
 
+/// What a tab shows. Home is always the first tab.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Place {
+    Home,
+    Folder {
+        id: CollectionId,
+        tab: ItemTab,
+    },
+    /// "Which two versions?", possibly with sides already chosen.
+    NewPatch(PatchSides),
+    /// A patch file, if one is known already.
+    ApplyPatch {
+        file: Option<PathBuf>,
+    },
+}
+
+/// What a new patch starts with: what people have, and what they get.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PatchSides {
+    pub from: Option<PatchBase>,
+    pub to: Option<PatchTarget>,
+}
+
+/// The one side panel at the right.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Page {
-    Library,
-    Item { id: CollectionId, tab: ItemTab },
-    Friends,
-    Transfers,
-    Settings(SettingsSection),
-    Gallery,
+pub enum Panel {
+    People,
+    Activity,
 }
 
-impl Page {
-    /// Which sidebar entry is lit.
-    pub fn destination(self) -> Option<Destination> {
+impl Panel {
+    pub fn title(self) -> &'static str {
         match self {
-            Self::Library | Self::Item { .. } => Some(Destination::Library),
-            Self::Friends => Some(Destination::Friends),
-            Self::Transfers => Some(Destination::Transfers),
-            Self::Settings(_) => Some(Destination::Settings),
-            Self::Gallery => None,
-        }
-    }
-
-    /// What a screen reader calls the page region.
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Item { .. } => "Folder details",
-            Self::Gallery => "Component gallery",
-            _ => self.destination().map_or("", Destination::label),
+            Self::People => "People",
+            Self::Activity => "Activity",
         }
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Destination {
-    Library,
-    Friends,
-    Transfers,
-    Settings,
-}
-
-impl Destination {
-    pub const ALL: [Self; 4] = [Self::Library, Self::Friends, Self::Transfers, Self::Settings];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Library => "Library",
-            Self::Friends => "Friends & groups",
-            Self::Transfers => "Transfers",
-            Self::Settings => "Settings",
-        }
-    }
-
-    pub fn page(self) -> Page {
-        match self {
-            Self::Library => Page::Library,
-            Self::Friends => Page::Friends,
-            Self::Transfers => Page::Transfers,
-            Self::Settings => Page::Settings(SettingsSection::General),
-        }
-    }
-}
-
+/// The parts of a folder's tab.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ItemTab {
     #[default]
-    Overview,
     Versions,
+    /// Shown as *Add-ons*.
     Profiles,
     Files,
 }
 
 impl ItemTab {
-    pub const ALL: [Self; 4] = [Self::Overview, Self::Versions, Self::Profiles, Self::Files];
+    pub const ALL: [Self; 3] = [Self::Versions, Self::Profiles, Self::Files];
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Overview => "Overview",
             Self::Versions => "Versions",
-            Self::Profiles => "Profiles",
+            Self::Profiles => "Add-ons",
             Self::Files => "Files",
         }
     }
@@ -108,10 +82,11 @@ pub enum SettingsSection {
     Storage,
     Sharing,
     Advanced,
+    About,
 }
 
 impl SettingsSection {
-    pub const ALL: [Self; 4] = [Self::General, Self::Storage, Self::Sharing, Self::Advanced];
+    pub const ALL: [Self; 5] = [Self::General, Self::Storage, Self::Sharing, Self::Advanced, Self::About];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -119,11 +94,15 @@ impl SettingsSection {
             Self::Storage => "Storage",
             Self::Sharing => "Sharing",
             Self::Advanced => "Advanced",
+            Self::About => "About & updates",
         }
     }
 
     pub fn parse(text: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|section| section.label().eq_ignore_ascii_case(text))
+        // "about" for short, on the command line.
+        let short =
+            |section: &Self| section.label().split(' ').next().is_some_and(|word| word.eq_ignore_ascii_case(text));
+        Self::ALL.into_iter().find(short)
     }
 }
 
@@ -131,6 +110,7 @@ impl SettingsSection {
 /// opening another replaces it.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Dialog {
+    Settings(SettingsSection),
     AddFolder {
         path: Option<PathBuf>,
     },
@@ -138,17 +118,16 @@ pub enum Dialog {
     Preview(UpdateSource),
     Progress(JobId),
     Recovery(TransactionId),
-    PatchCreate {
-        item: Option<CollectionId>,
-        file_list: Option<PathBuf>,
-    },
-    PatchOpen {
-        file: Option<PathBuf>,
-    },
     ImportAddon {
         file: PathBuf,
         /// The folder it is for, where that is known.
         item: Option<CollectionId>,
+    },
+    /// Making an add-on for a folder, starting with where its files come from.
+    NewAddon {
+        item: CollectionId,
+        /// The profile that was open, offered first for the finished add-on.
+        profile: Option<ProfileId>,
     },
     VersionInfo {
         item: CollectionId,
@@ -188,17 +167,66 @@ impl Dialog {
     pub fn cleanup(item: Option<CollectionId>) -> Self {
         Self::Cleanup { item, back_to: None }
     }
+
+    /// Holds what somebody may have filled in, which would be lost if another
+    /// dialog took its place. In the others there is little or nothing.
+    pub fn is_form(&self) -> bool {
+        match self {
+            Self::NewAddon { .. }
+            | Self::VersionInfo { .. }
+            | Self::Relate { .. }
+            | Self::Share { .. }
+            | Self::Invite { .. }
+            | Self::AcceptInvitation { .. }
+            | Self::Group { .. }
+            | Self::LinkItem { .. } => true,
+            Self::Settings(_)
+            | Self::AddFolder { .. }
+            | Self::ImportAddon { .. }
+            | Self::Preview(_)
+            | Self::Progress(_)
+            | Self::Recovery(_)
+            | Self::Cleanup { .. }
+            | Self::Shortcuts => false,
+        }
+    }
 }
 
-/// Opening a file from Explorer, the command line or by dropping it.
-pub fn dialog_for_path(path: PathBuf) -> Dialog {
-    let extension = path.extension().and_then(|ext| ext.to_str()).map(str::to_ascii_lowercase);
-    match extension.as_deref() {
-        Some("udmpatch") => Dialog::PatchOpen { file: Some(path) },
-        Some("udmaddon") => Dialog::ImportAddon { file: path, item: None },
-        Some("udmlist") => Dialog::PatchCreate { item: None, file_list: Some(path) },
-        _ => Dialog::AddFolder { path: Some(path) },
+/// Where something from outside leads. It only ever shows; nothing is installed.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Arrival {
+    Place(Place),
+    Dialog(Dialog),
+}
+
+/// Files and folders that were dropped, opened or handed over. Two folders at
+/// once start a patch between them; otherwise the first path counts. `folder` is
+/// the folder whose tab is open, which an add-on is then for.
+pub fn arrival(paths: &[PathBuf], folder: Option<CollectionId>) -> Option<Arrival> {
+    let kind = |path: &PathBuf| {
+        let extension = path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
+        match extension.as_deref() {
+            Some(known @ ("udmpatch" | "udmaddon" | "udmlist")) => known.to_string(),
+            _ => String::new(),
+        }
+    };
+    if let [first, second] = paths
+        && kind(first).is_empty()
+        && kind(second).is_empty()
+    {
+        let sides = PatchSides {
+            from: Some(PatchBase::OldFolder(first.clone())),
+            to: Some(PatchTarget::Folder(second.clone())),
+        };
+        return Some(Arrival::Place(Place::NewPatch(sides)));
     }
+    let path = paths.first()?.clone();
+    Some(match kind(&path).as_str() {
+        "udmpatch" => Arrival::Place(Place::ApplyPatch { file: Some(path) }),
+        "udmaddon" => Arrival::Dialog(Dialog::ImportAddon { file: path, item: folder }),
+        "udmlist" => Arrival::Place(Place::NewPatch(PatchSides { from: Some(PatchBase::FileList(path)), to: None })),
+        _ => Arrival::Dialog(Dialog::AddFolder { path: Some(path) }),
+    })
 }
 
 struct ShellHandle(WeakEntity<Shell>);
@@ -207,14 +235,14 @@ impl Global for ShellHandle {}
 
 pub fn init(cx: &mut App) {
     cx.bind_keys([
-        KeyBinding::new("ctrl-1", GoLibrary, None),
-        KeyBinding::new("ctrl-2", GoFriends, None),
-        KeyBinding::new("ctrl-3", GoTransfers, None),
-        KeyBinding::new("ctrl-4", GoSettings, None),
-        KeyBinding::new("alt-left", GoBack, None),
-        KeyBinding::new("ctrl-n", AddFolder, None),
-        KeyBinding::new("ctrl-o", OpenPatch, None),
-        KeyBinding::new("ctrl-f", FindInLibrary, None),
+        KeyBinding::new("ctrl-n", NewPatch, None),
+        KeyBinding::new("ctrl-o", ApplyPatch, None),
+        KeyBinding::new("ctrl-d", AddFolder, None),
+        KeyBinding::new("ctrl-f", Search, None),
+        KeyBinding::new("ctrl-w", CloseTab, None),
+        KeyBinding::new("ctrl-tab", NextTab, None),
+        KeyBinding::new("ctrl-shift-tab", PreviousTab, None),
+        KeyBinding::new("ctrl-,", OpenSettings, None),
         KeyBinding::new("f1", ShowShortcuts, None),
     ]);
 }
@@ -238,28 +266,76 @@ fn with_shell(
     });
 }
 
-/// Goes to a page. Detail pages keep a way back.
-pub fn go(page: Page, window: &mut Window, cx: &mut App) {
-    with_shell(window, cx, move |shell, window, cx| shell.go(page, window, cx));
+/// Opens a tab, or shows the one that is open already.
+pub fn go(place: Place, window: &mut Window, cx: &mut App) {
+    with_shell(window, cx, move |shell, window, cx| shell.go(place, window, cx));
 }
 
-pub fn back(window: &mut Window, cx: &mut App) {
-    with_shell(window, cx, |shell, window, cx| shell.back(window, cx));
+/// Shows a folder's tab as it was left, or opens it. [`go`] is for one part of it.
+pub fn open_folder(id: CollectionId, window: &mut Window, cx: &mut App) {
+    with_shell(window, cx, move |shell, window, cx| shell.open_folder(id, window, cx));
+}
+
+pub fn new_patch(sides: PatchSides, window: &mut Window, cx: &mut App) {
+    go(Place::NewPatch(sides), window, cx);
+}
+
+pub fn apply_patch(file: Option<PathBuf>, window: &mut Window, cx: &mut App) {
+    go(Place::ApplyPatch { file }, window, cx);
+}
+
+/// The page of a tab went on to something else, which its label and the next
+/// start should say.
+pub fn tab_shows(page: EntityId, place: Place, window: &mut Window, cx: &mut App) {
+    with_shell(window, cx, move |shell, _, cx| shell.tab_shows(page, place, cx));
 }
 
 pub fn open_dialog(dialog: Dialog, window: &mut Window, cx: &mut App) {
     with_shell(window, cx, move |shell, window, cx| shell.open_dialog(dialog, window, cx));
 }
 
+pub fn open_settings(section: SettingsSection, window: &mut Window, cx: &mut App) {
+    open_dialog(Dialog::Settings(section), window, cx);
+}
+
+/// Shows the panel, or hides it if it is the one that is shown.
+pub fn toggle_panel(panel: Panel, window: &mut Window, cx: &mut App) {
+    with_shell(window, cx, move |shell, window, cx| shell.toggle_panel(panel, window, cx));
+}
+
+#[cfg(test)]
+pub fn open_panel(panel: Panel, window: &mut Window, cx: &mut App) {
+    with_shell(window, cx, move |shell, window, cx| shell.open_panel(panel, window, cx));
+}
+
+/// Closes the tab in front; Home stays.
+pub fn close_tab(window: &mut Window, cx: &mut App) {
+    with_shell(window, cx, |shell, window, cx| shell.close_current_tab(window, cx));
+}
+
+/// Says in the status bar that something worked. There are no toasts for that.
+pub fn report(text: impl Into<SharedString>, window: &mut Window, cx: &mut App) {
+    let text = text.into();
+    with_shell(window, cx, move |shell, window, cx| shell.report(text, window, cx));
+}
+
 #[cfg(test)]
 mod tests {
-    use super::*;
+    // Not `super::*`: GPUI's `test` macro would shadow Rust's.
+    use super::{Arrival, Dialog, Place, arrival};
 
     #[test]
-    fn opened_files_go_to_the_matching_flow() {
-        assert!(matches!(dialog_for_path("a.UDMPATCH".into()), Dialog::PatchOpen { .. }));
-        assert!(matches!(dialog_for_path("a.udmaddon".into()), Dialog::ImportAddon { .. }));
-        assert!(matches!(dialog_for_path("a.udmlist".into()), Dialog::PatchCreate { .. }));
-        assert!(matches!(dialog_for_path("D:/Games".into()), Dialog::AddFolder { .. }));
+    fn what_arrives_goes_to_the_matching_place() {
+        let one = |path: &str| arrival(&[path.into()], None).expect("somewhere");
+        assert!(matches!(one("a.UDMPATCH"), Arrival::Place(Place::ApplyPatch { file: Some(_) })));
+        assert!(matches!(one("a.udmaddon"), Arrival::Dialog(Dialog::ImportAddon { .. })));
+        assert!(matches!(one("a.udmlist"), Arrival::Place(Place::NewPatch(sides)) if sides.from.is_some()));
+        assert!(matches!(one("D:/Games"), Arrival::Dialog(Dialog::AddFolder { path: Some(_) })));
+        assert_eq!(arrival(&[], None), None);
+        let two = arrival(&["D:/Old".into(), "D:/New".into()], None).expect("a patch");
+        assert!(matches!(two, Arrival::Place(Place::NewPatch(sides)) if sides.from.is_some() && sides.to.is_some()));
+        // A patch among them is opened by itself.
+        let mixed = arrival(&["a.udmpatch".into(), "D:/New".into()], None).expect("the patch");
+        assert!(matches!(mixed, Arrival::Place(Place::ApplyPatch { .. })));
     }
 }

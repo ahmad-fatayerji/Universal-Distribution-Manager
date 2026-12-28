@@ -62,7 +62,7 @@ pub fn addon(session: &Session, command: AddonCommand) -> Result<Report, Failed>
                 }
             };
             let item = item_id(&item)?;
-            let request = ImportPackage { item, name, from };
+            let request = ImportPackage { item, name, from, leave_out: Vec::new() };
             let JobOutcome::PackageImported(id) = session.run(|b| b.import_package(request))? else {
                 return Err(Error::internal("an import ended without an add-on").into());
             };

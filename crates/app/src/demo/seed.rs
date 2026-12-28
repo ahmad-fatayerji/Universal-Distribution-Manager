@@ -45,6 +45,12 @@ pub struct Item {
     pub following: Option<Following>,
     pub patterns: Vec<String>,
     pub last_checked: Option<UnixTime>,
+    /// Content that differs without anybody having noticed; only a check finds it.
+    pub damaged: bool,
+    /// The user has agreed to uploads of this item before.
+    pub uploads_allowed: bool,
+    /// A program that holds its files open until the next preview.
+    pub blocked_by: Option<&'static str>,
 }
 
 impl Item {
@@ -83,7 +89,7 @@ pub fn device(n: u8) -> DeviceId {
 
 pub fn peer(n: u8) -> PeerRef {
     let (name, presence) = match n {
-        1 => ("Ahmad", Presence::Direct),
+        1 => ("Robin", Presence::Direct),
         2 => ("Alex", Presence::Relayed),
         3 => ("Sam", Presence::Offline),
         _ => ("Priya", Presence::Offline),
@@ -156,13 +162,35 @@ fn offered(mut v: VersionInfo, peers: &[u8], download: u64) -> VersionInfo {
     v.peers = peers.iter().map(|n| peer(*n)).collect();
     v.availability = Availability::NeedsDownload;
     v.download_bytes = Some(download);
-    v.dates.shared = Some(NOW - 3600 * i64::from(peers.len() as u8 + 2));
+    // It is known here since somebody shared it.
+    v.dates.first_seen = NOW - 3600 * i64::from(peers.len() as u8 + 2);
+    v.dates.shared = Some(v.dates.first_seen);
     v
 }
 
 fn related(mut v: VersionInfo, relationship: Relationship) -> VersionInfo {
     v.relationship = relationship;
     v
+}
+
+/// A delivery a week for almost two years before the installed one. The last few
+/// are kept.
+fn with_history(mut versions: Vec<VersionInfo>) -> Vec<VersionInfo> {
+    let latest = versions[0].dates.released.as_ref().expect("the installed one is dated").value.to_unix();
+    versions.extend((1..100).map(|week: u8| {
+        let name = format!("Delivery {}", 100 - week);
+        let size = 1_240 * GB - u64::from(week) * 7 * GB;
+        let day = CalendarDate::from_unix(latest - i64::from(week) * 7 * DAY).expect("sample dates are valid");
+        let mut version = version(2, week + 1, Some(&name), size);
+        version.dates.released = Some(resolved(day, Confidence::Official));
+        version.relationship = Relationship::Older(RelationBasis::ReleaseHistory);
+        if week > 3 {
+            return offered(version, &[1], 40 * GB);
+        }
+        (version.kept_bytes, version.pinned) = (GB, true);
+        version
+    }));
+    versions
 }
 
 fn meridian_versions() -> Vec<VersionInfo> {
@@ -222,7 +250,7 @@ fn meridian_versions() -> Vec<VersionInfo> {
     vec![latest, december, installed, unknown, experimental, kept, disputed]
 }
 
-/// What Ahmad offers while the app is open.
+/// What Robin offers while the app is open.
 pub fn spring_refresh() -> VersionInfo {
     let offer = released(version(8, 1, Some("Spring refresh"), 3 * GB + 400 * MB), 12, 28, Confidence::Official);
     related(offered(offer, &[1], 380 * MB), Relationship::Newer(RelationBasis::ReleaseHistory))
@@ -310,6 +338,9 @@ fn item(spec: Spec, versions: Vec<VersionInfo>) -> Item {
         following: None,
         patterns: Vec::new(),
         last_checked: Some(NOW - 5 * DAY),
+        damaged: false,
+        uploads_allowed: false,
+        blocked_by: None,
     }
 }
 
@@ -341,7 +372,8 @@ pub fn items(groups: &[GroupInfo]) -> Vec<Item> {
     // Also works out the overlaps and which profile uses what.
     meridian.refresh_addons();
     meridian.retention = RetentionPolicy::KeepLast(3);
-    meridian.audiences = vec![crew.clone(), Audience::Friend { id: device(1), name: "Ahmad".into() }];
+    meridian.audiences = vec![crew.clone(), Audience::Friend { id: device(1), name: "Robin".into() }];
+    meridian.uploads_allowed = true;
     meridian.following = Some(Following { publisher: device(1), mode: FollowMode::Notify });
 
     let mut hollow = item(
@@ -368,16 +400,18 @@ pub fn items(groups: &[GroupInfo]) -> Vec<Item> {
             trouble: Trouble::None,
             changed_days_ago: 11,
         },
-        single(2, Some("Autumn delivery"), 1_240 * GB),
+        with_history(single(2, Some("Autumn delivery"), 1_240 * GB)),
     );
     nebula.audiences = vec![crew.clone()];
+    nebula.uploads_allowed = true;
 
     let mut reference = single(3, Some("Final cut 3"), 14 * GB);
     reference.push(related(
         offered(version(3, 1, Some("Final cut 2"), 14 * GB), &[2], 2 * GB),
         Relationship::Older(RelationBasis::Person),
     ));
-    let single_file = item(
+    reference.iter_mut().for_each(|version| version.file_count = 1);
+    let mut single_file = item(
         Spec {
             id: 103,
             name: "studio-reference.mkv",
@@ -389,6 +423,9 @@ pub fn items(groups: &[GroupInfo]) -> Vec<Item> {
         },
         reference,
     );
+
+    single_file.damaged = true;
+    single_file.blocked_by = Some("VLC media player");
 
     let mut archive = vec![current(version(4, 0, None, 320 * GB))];
     archive.push(offered(version(4, 1, Some("Sam's colour-graded copy"), 322 * GB), &[3], 9 * GB));
@@ -476,6 +513,25 @@ pub fn items(groups: &[GroupInfo]) -> Vec<Item> {
     );
 
     vec![meridian, hollow, nebula, single_file, long_name, missing, skyline, recordings, design, sandbox]
+}
+
+/// A few of them on an ordinary day, the one worked on last with an update.
+pub fn calm_items(groups: &[GroupInfo]) -> Vec<Item> {
+    const DAYS_AGO: [(&str, i64); 5] = [
+        ("Project Meridian", 0),
+        ("Orbital Sandbox", 2),
+        ("Skyline Racers", 6),
+        ("Nebula Cinematic Asset Library", 11),
+        ("Brand Design Kit", 20),
+    ];
+    let mut all = items(groups);
+    let calm = |(name, days): (&str, i64)| {
+        let mut item = all.swap_remove(all.iter().position(|item| item.info.name == name)?);
+        item.trouble = Trouble::None;
+        item.info.last_changed = NOW - days * DAY;
+        Some(item)
+    };
+    DAYS_AGO.into_iter().filter_map(calm).collect()
 }
 
 pub fn groups() -> Vec<GroupInfo> {

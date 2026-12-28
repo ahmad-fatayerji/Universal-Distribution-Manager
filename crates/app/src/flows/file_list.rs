@@ -8,7 +8,7 @@ use gpui_kit::component::scroll::{Scrollbar, ScrollbarHandle as _};
 use gpui_kit::component::{ThemeStyled as _, VirtualListScrollHandle, v_virtual_list};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use udm_api::{ChangeList, Conflict, ConflictReason, format};
+use udm_api::{ChangeList, Conflict, ConflictReason, RelPath, format};
 
 use crate::theme::{TextRole as _, dp, tokens};
 
@@ -44,6 +44,12 @@ impl FileList {
             let text = format!("and {}", format::plural(more, "more file", "more files"));
             lines.push(Line { path: text.into(), why: None });
         }
+        Self::new(name.into(), lines, LINE, cx)
+    }
+
+    /// Files that are all known by name.
+    pub fn of_paths(name: impl Into<SharedString>, paths: &[RelPath], cx: &mut Context<Self>) -> Self {
+        let lines = paths.iter().map(|path| Line { path: path.as_str().to_string().into(), why: None }).collect();
         Self::new(name.into(), lines, LINE, cx)
     }
 
@@ -99,7 +105,6 @@ impl FileList {
 
 impl Render for FileList {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = tokens(cx);
         let sizes = self.sizes(window);
         let content = self.line_height * self.lines.len() as f32;
         let has_focus = self.focus.is_focused(window) && window.last_input_was_keyboard();
@@ -114,9 +119,6 @@ impl Render for FileList {
             .h(dp(content.min(HEIGHT) + 2.0 * PADDING))
             .py(dp(PADDING))
             .rounded(dp(6.0))
-            .border_1()
-            .border_color(t.border)
-            .bg(t.background)
             .when(has_focus, |list| list.focus_ring_style(window, cx))
             .child(
                 v_virtual_list(cx.entity(), "lines", sizes, |list, range, _, cx| {
@@ -131,11 +133,11 @@ impl Render for FileList {
                                 .flex()
                                 .flex_col()
                                 .justify_center()
-                                .px(dp(12.0))
+                                .px(dp(8.0))
                                 .text_support()
                                 // The file's own name is at the end: keep both ends.
                                 .child(div().w_full().truncate().text_ellipsis_middle().child(line.path.clone()))
-                                .children(line.why.map(|why| div().text_color(t.secondary).truncate().child(why)))
+                                .children(line.why.map(|why| div().text_color(t.fg_muted).truncate().child(why)))
                         })
                         .collect()
                 })

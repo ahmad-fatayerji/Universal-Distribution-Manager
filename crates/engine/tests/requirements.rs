@@ -159,7 +159,7 @@ fn unknown_chronology_is_shown_as_unknown() {
     let id = item(&t, &one);
     let shown = preview(&t, from_patch(&t, "up", &one, &two));
     assert_eq!(shown.relationship, Relationship::Unknown);
-    assert_eq!((shown.from.title(), shown.to.title()), (UNKNOWN_VERSION, UNKNOWN_VERSION));
+    assert_eq!((shown.from.as_ref().unwrap().title(), shown.to.title()), (UNKNOWN_VERSION, UNKNOWN_VERSION));
     install(&t, &shown);
     let before = info(&t, id, build(&one));
     assert_eq!((before.relationship, before.status()), (Relationship::Unknown, VersionStatus::Unknown));
@@ -171,7 +171,7 @@ fn unknown_chronology_is_shown_as_unknown() {
 
 #[test]
 fn conflicting_names_and_dates_are_all_shown_until_the_user_settles_them() {
-    let (alex, sam) = (person("Alex"), person("Sam"));
+    let (mut alex, sam) = (person("Alex"), person("Sam"));
     let tree = people::game(500);
     let item = alex.add(&alex.folder("Game", &tree));
     let mine = sam.add(&sam.folder("Game", &tree));
@@ -212,11 +212,25 @@ fn conflicting_names_and_dates_are_all_shown_until_the_user_settles_them() {
         [("You".to_owned(), day(2020)), ("Alex".to_owned(), day(2021))]
     );
     assert_eq!(conflicted.title(), "V1.5", "the publisher's signed word counts more than that of anybody else");
+    let refused = sam.engine.edit_version(item, build, said("1.4", 2021)).unwrap_err();
+    assert_eq!(refused.kind(), ErrorKind::NotPossible);
+    assert!(refused.to_string().contains("publisher's signed version number stays in use"), "{refused}");
+    assert_eq!(info(&sam, item, build).title(), "V1.5");
     sam.engine.edit_version(item, build, said("1.5", 2021)).unwrap();
     let settled = info(&sam, item, build);
     assert!(settled.conflicts.is_empty());
     assert_eq!(settled.title(), "V1.5");
     assert_eq!(settled.dates.released.unwrap().value, people::date(2021, 5, 6));
+
+    // Whoever published a value corrects it at once; the others hear of it with
+    // the next share.
+    alex.engine.edit_version(item, build, said("1.6", 2021)).unwrap();
+    assert_eq!(info(&alex, item, build).title(), "V1.6");
+    alex.reopen();
+    assert_eq!(info(&alex, item, build).title(), "V1.6");
+    assert_eq!(info(&sam, item, build).title(), "V1.5");
+    share(&alex, item, vec![friend(&sam)], "1.6", &[]);
+    wait_for("the correction", || (info(&sam, item, build).title() == "V1.6").then_some(()));
 }
 
 #[test]
@@ -256,8 +270,11 @@ fn divergent_histories_are_neither_newer_nor_older() {
         fs::remove_dir_all(alex.path("Game")).unwrap();
         alex.folder("Game", tree);
         share(&alex, item, vec![friend(&sam)], name, &[first]);
-        let offer = people::version(&sam, item, name);
-        assert_eq!(offer.relationship, expected);
+        // Sam may ask while Alex is still writing it all down, and then hears of
+        // the name before the release.
+        let offer = wait_for("the order of the versions", || {
+            Some(people::version(&sam, item, name)).filter(|offer| offer.relationship == expected)
+        });
         people::install(&sam, item, offer.build);
         assert_folder(&sam.path("Game"), tree);
     }
@@ -351,7 +368,7 @@ fn keeping_old_versions_is_a_choice_and_returning_to_one_needs_nobody() {
     let id = t.add(&t.folder("App", &version(1)));
     t.engine.set_retention(id, RetentionPolicy::ListOnly).unwrap();
     let shown = preview(&t, from_patch(&t, "up", &version(1), &version(2)));
-    assert!(!shown.keep_previous_default);
+    assert!(!shown.keep_previous_default && shown.disk.kept_history > 0, "for whoever decides otherwise");
     install_with(&t, &shown, shown.keep_previous_default, udm_api::ConflictChoice::Stop);
     let gone = wait_for("its size", || {
         let version = info(&t, id, build(&version(1)));
@@ -364,6 +381,10 @@ fn keeping_old_versions_is_a_choice_and_returning_to_one_needs_nobody() {
     let shown = preview(&t, from_patch(&t, "on", &version(2), &version(3)));
     assert!(shown.keep_previous_default && shown.disk.kept_history > 0, "what it costs is said before");
     assert!(install(&t, &shown).kept_previous);
+    let stored = t.engine.storage_overview().unwrap().items[0].history_bytes;
+    let told = shown.disk.kept_history;
+    // Told before anything is compressed, and without the bookkeeping of the store.
+    assert!(stored <= told + 16_384 && stored >= told / 2, "told {told}, took {stored}");
     assert!(!t.engine.settings().unwrap().sharing_enabled, "there is no network at all");
     let back = preview(&t, kept_version(id, &version(2)));
     assert_eq!((back.download_bytes, back.sources.len()), (0, 0));

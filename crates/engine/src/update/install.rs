@@ -2,26 +2,32 @@
 //!
 //! Data is obtained first, without holding up other disk work, and the folder is
 //! read again before the transaction, so that nothing is changed that the user
-//! was not shown.
+//! was not shown. A failed install can be tried again: it is then previewed
+//! afresh and goes on only if it would do what was shown the first time.
 
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
-use udm_api::{ConflictChoice, InstallRequest, InstallSummary, JobId, JobKind, JobOutcome, UpdateSource};
+use udm_api::{
+    ConflictChoice, InstallRequest, InstallSummary, JobId, JobKind, JobOutcome, JobUpdate, PreviewId, UpdateSource,
+};
 use udm_core::{
-    BlobRef, BlobSource, BuildId, CollectionId, Error, ErrorKind, Manifest, RelPath, Result, TransactionId,
+    BlobRef, BlobSource, BuildId, CollectionId, Error, ErrorKind, Manifest, PackageId, Phase, ProfileId, RelPath,
+    Result, TransactionId,
 };
 use udm_storage::{ChunkStore, Owner, chunk_set};
 use udm_transactions::{Apply, ConflictPolicy, Preflight, apply, managed_base};
 
 use super::disk::{self, History};
 use super::intent::{self, Intent, Outside, Stage};
-use super::preview::{self, Prepared};
+use super::preview::{self, Computed, Prepared};
 use super::recovery;
 use super::sources::{self, Needs, Sources, is_reachable};
+use super::speeds;
 use crate::items::record::{Cause, NewState, record_state};
 use crate::items::{self, ItemRecord, notes};
-use crate::jobs::{self, JobContext, JobSpec, Task};
+use crate::jobs::{self, JobContext, JobSpec, Step, Task};
 use crate::sharing::{self, ServingPaused};
 use crate::{Inner, keeping, now_unix};
 
@@ -34,11 +40,102 @@ pub(super) fn install(engine: &Arc<Inner>, request: InstallRequest) -> Result<Jo
         UpdateSource::Version { .. } if preview.download_bytes > 0 => JobKind::Download,
         _ => JobKind::SwitchVersion,
     };
-    let mut spec = JobSpec::new(kind, &preview.item_name).folder(&prepared.target.root);
-    if let Some(id) = prepared.target.collection() {
-        spec = spec.about(id);
-    }
+    let again = Again {
+        kind,
+        name: preview.item_name.clone(),
+        root: prepared.target.root.clone(),
+        collection: prepared.target.collection(),
+        update: JobUpdate {
+            source: preview.source.clone(),
+            to: preview.to.clone(),
+            download_bytes: preview.download_bytes,
+            reused_bytes: preview.reused_bytes,
+            full_size: preview.full_size,
+        },
+        keep_previous: request.keep_previous,
+        conflicts: request.conflicts,
+        shown: Shown::of(&prepared),
+    };
+    let spec = again.spec();
     Ok(jobs::start(engine, spec, move |engine, job| run(engine, &prepared, &request, job).map(JobOutcome::Installed)))
+}
+
+/// What a preview showed an install would do.
+#[derive(Clone, PartialEq)]
+struct Shown {
+    /// The folder's part of the update, before and after.
+    managed: BuildId,
+    applied: BuildId,
+    base: BuildId,
+    profile: Option<ProfileId>,
+    conflicts: Vec<udm_transactions::Conflict>,
+    dropped: Vec<PackageId>,
+}
+
+impl Shown {
+    fn of(prepared: &Prepared) -> Self {
+        Self {
+            managed: prepared.managed.build_id(),
+            applied: prepared.target.applied.build_id(),
+            base: prepared.target.base.build_id(),
+            profile: prepared.target.profile,
+            conflicts: prepared.conflicts.clone(),
+            dropped: prepared.target.dropped.clone(),
+        }
+    }
+}
+
+/// What it takes to do an install once more.
+#[derive(Clone)]
+struct Again {
+    kind: JobKind,
+    name: String,
+    root: PathBuf,
+    collection: Option<CollectionId>,
+    update: JobUpdate,
+    keep_previous: bool,
+    conflicts: ConflictChoice,
+    shown: Shown,
+}
+
+impl Again {
+    fn spec(&self) -> JobSpec {
+        let again = self.clone();
+        let mut spec = JobSpec::new(self.kind, &self.name)
+            .folder(&self.root)
+            .installs(self.update.clone())
+            .retry(move |engine| Ok(again.clone().start(engine)));
+        if let Some(id) = self.collection {
+            spec = spec.about(id);
+        }
+        spec
+    }
+
+    fn start(self, engine: &Arc<Inner>) -> JobId {
+        jobs::start(engine, self.spec(), move |engine, job| {
+            let prepared = match preview::compute(engine, &self.update.source, job)? {
+                Computed::Changes(prepared) => prepared,
+                // It was done after all, for example just before the failure.
+                Computed::Same(preview) => {
+                    return Ok(JobOutcome::Installed(InstallSummary {
+                        reused_bytes: preview.full_size,
+                        full_size: preview.full_size,
+                        ..InstallSummary::default()
+                    }));
+                }
+            };
+            let more = prepared.preview.download_bytes > self.update.download_bytes;
+            if more || Shown::of(&prepared) != self.shown {
+                // Trying once more would compare with the same again.
+                job.no_retry();
+                let message = "the update would no longer do what you saw; look at it again";
+                return Err(Error::new(ErrorKind::SourceChanged, message));
+            }
+            let request =
+                InstallRequest { preview: PreviewId(0), keep_previous: self.keep_previous, conflicts: self.conflicts };
+            run(engine, &prepared, &request, job).map(JobOutcome::Installed)
+        })
+    }
 }
 
 fn changed() -> Error {
@@ -102,11 +199,12 @@ fn check_space(
         history = History { previous: 0, ..history };
     }
     let needs = disk::needs(engine, target, &prepared.plan, &folder.room, downloads, &history)?;
-    if needs.is_sufficient() {
+    if needs.is_sufficient(keep_previous) {
         return Ok(());
     }
     let growth = u64::try_from(needs.final_change).unwrap_or(0);
-    let needed = needs.peak_temporary.max(growth).saturating_add(needs.kept_history);
+    let kept = if keep_previous { needs.kept_history } else { 0 };
+    let needed = needs.peak_temporary.max(growth).saturating_add(kept);
     Err(Error::InsufficientSpace { needed, available: needs.available })
 }
 
@@ -135,6 +233,7 @@ fn begin(engine: &Inner, prepared: &Prepared, keep_previous: bool, downloads: bo
         claims: said.map(|said| said.claims.clone()).unwrap_or_default(),
         release: said.and_then(|said| said.release.clone()),
         dropped: target.dropped.clone(),
+        made_folder: None,
     };
     let Some(id) = target.collection() else {
         let transaction = TransactionId::new();
@@ -179,6 +278,9 @@ fn abandon(engine: &Inner, prepared: &Prepared, transaction: TransactionId, inte
     let root = &prepared.target.root;
     // Also when that cannot be told: keeping the record is never wrong.
     let stuck = root.is_dir() && !matches!(udm_transactions::interrupted(root), Ok(None));
+    if !stuck {
+        intent::remove_made(root, intent.made_folder.as_deref());
+    }
     match prepared.target.collection() {
         Some(id) if stuck => items::observe::job_finished(engine, Some(id)),
         Some(id) => intent::step_back(engine, id, transaction, prepared.target.base.build_id(), intent),
@@ -213,6 +315,7 @@ pub(super) fn run(
     let download_bytes: u64 = downloads.iter().map(|blob| u64::from(blob.len)).sum();
     check_space(engine, prepared, &folder, download_bytes, request.keep_previous)?;
     drop(disk);
+    job.plan(steps(engine, &folder, download_bytes, prepared.plan.stats.staging_bytes));
 
     let (transaction, mut intent) = begin(engine, prepared, request.keep_previous, !downloads.is_empty())?;
     let update = Update { engine, prepared, request, job, transaction, item: item.as_ref() };
@@ -259,6 +362,26 @@ pub(super) fn run(
     })
 }
 
+/// The steps of an install, weighted by the time they are likely to take: a
+/// look at the folder, the download, and putting the files into place.
+fn steps(engine: &Inner, folder: &Folder, download: u64, written: u64) -> Vec<Step> {
+    /// Assumed until something was measured; only the proportions matter.
+    const DOWNLOAD: u64 = 8 << 20;
+    const WRITE: u64 = 200 << 20;
+    /// A folder that was just read is mostly looked up in the cache.
+    const LOOK: u64 = 4 << 30;
+    let speeds = speeds::measured(engine);
+    let seconds = |bytes: u64, speed: u64| bytes as f64 / speed as f64;
+    let apply =
+        [(Phase::Rebuilding, 0.6), (Phase::Installing, 0.1), (Phase::Verifying, 0.25), (Phase::CleaningUp, 0.05)];
+    vec![
+        Step::one(seconds(folder.managed.total_size(), LOOK), Phase::Scanning),
+        Step::one(seconds(download, speeds.download.unwrap_or(DOWNLOAD)), Phase::Downloading),
+        // Even an update that writes next to nothing takes a moment.
+        Step::new(seconds(written, speeds.write.unwrap_or(WRITE)).max(0.2), &apply),
+    ]
+}
+
 struct Update<'a> {
     engine: &'a Arc<Inner>,
     prepared: &'a Prepared,
@@ -281,8 +404,15 @@ impl Update<'_> {
         let target = &prepared.target;
         let store = engine.store()?;
         let landing = || store.sink(Owner::Transaction(transaction));
+        job.step(1);
         if !downloads.is_empty() {
+            let (started, pauses) = (Instant::now(), job.pause.count());
             sources::download(engine, target.collection(), &target.peers, downloads, landing(), job)?;
+            // Time spent paused says nothing about the line.
+            if job.pause.count() == pauses {
+                let bytes = downloads.iter().map(|blob| u64::from(blob.len)).sum();
+                speeds::record(engine, speeds::Kind::Download, bytes, started.elapsed());
+            }
         }
         job.checkpoint()?;
         let _disk = job.disk()?;
@@ -306,12 +436,18 @@ impl Update<'_> {
             None => None,
         };
         sources::save_local_originals(needs, target, &landing(), &job.ctx)?;
-        if !target.root.is_dir() {
-            std::fs::create_dir_all(&target.root).map_err(Error::io("could not create folder", &target.root))?;
-        }
+        job.step(2);
         intent.stage = Stage::Applying;
+        let create = !target.root.is_dir();
+        if create {
+            let missing = target.root.ancestors().take_while(|folder| !folder.exists());
+            intent.made_folder = missing.last().map(Path::to_path_buf);
+        }
         if let Some(item) = item {
             intent::save(engine, item.id(), transaction, target.base.build_id(), intent)?;
+        }
+        if create {
+            std::fs::create_dir_all(&target.root).map_err(Error::io("could not create folder", &target.root))?;
         }
         let serving = item.map(|item| sharing::pause_serving(engine, item.id()));
         let blobs = Sources { patch: target.patch.clone(), store };
@@ -330,7 +466,9 @@ impl Update<'_> {
                 ConflictChoice::Overwrite => ConflictPolicy::Overwrite,
             },
         };
+        let writing = Instant::now();
         let report = apply(update, &job.ctx)?;
+        speeds::record(engine, speeds::Kind::Write, prepared.plan.stats.staging_bytes, writing.elapsed());
         items::scan::remember_written(engine, &target.root, &target.applied, &report.verified);
         let installed = prepared.installed.as_deref();
         Ok(Applied { beside: notes::beside(&folder.found, installed, &target.applied, &report.kept_copies), serving })

@@ -134,7 +134,7 @@ fn an_update_that_was_not_written_down_is_settled_before_the_next_one() {
     let id = item(&t, &version(1));
     crash(&t, from_patch(&t, "up", &version(1), &version(2)), Phase::CleaningUp);
     let next = preview(&t, from_patch(&t, "on", &version(2), &version(3)));
-    assert_eq!(next.from.build, build(&version(2)));
+    assert_eq!(next.from.as_ref().unwrap().build, build(&version(2)));
     assert!(next.conflicts.is_empty());
     install(&t, &next);
     assert_folder(&t.path("App"), &version(3));

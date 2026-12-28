@@ -13,9 +13,9 @@
 //! - every message has a size limit that is checked before memory is allocated,
 //!   and every received blob and manifest is verified before it is used.
 //!
-//! Local network discovery is not offered: iroh 1.x keeps it in a separate
-//! crate. Peers are found through stored address hints ([`Node::add_address`]),
-//! and through relays and public lookup when [`Settings`] enables them.
+//! Peers are found through stored address hints ([`Node::add_address`]), and
+//! through mDNS on the local network, relays and public lookup when
+//! [`Settings`] enables them.
 
 mod address;
 mod client;

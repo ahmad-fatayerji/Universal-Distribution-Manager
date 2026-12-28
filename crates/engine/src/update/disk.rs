@@ -136,18 +136,18 @@ mod tests {
     fn everything_on_one_drive_is_added_up() {
         let needs = on_drives(100, 50, 160, 10, 50, None);
         assert_eq!((needs.peak_temporary, needs.kept_history, needs.available), (110, 50, 160));
-        assert!(needs.is_sufficient());
-        assert!(!on_drives(100, 50, 159, 10, 50, None).is_sufficient());
+        assert!(needs.is_sufficient(true));
+        assert!(!on_drives(100, 50, 159, 10, 50, None).is_sufficient(true));
     }
 
     #[test]
     fn each_of_two_drives_needs_room_for_its_own_part() {
-        assert!(on_drives(100, 50, 100, 10, 50, Some(60)).is_sufficient());
+        assert!(on_drives(100, 50, 100, 10, 50, Some(60)).is_sufficient(true));
         let folder_full = on_drives(100, 50, 99, 10, 50, Some(1000));
-        assert!(!folder_full.is_sufficient());
+        assert!(!folder_full.is_sufficient(true));
         assert_eq!(folder_full.available, 99);
         let store_full = on_drives(100, 50, 1000, 10, 50, Some(59));
-        assert!(!store_full.is_sufficient());
+        assert!(!store_full.is_sufficient(true));
         assert_eq!(store_full.available, 59, "the drive that is short");
         // Not keeping the previous version would be enough.
         assert!(DiskNeeds { kept_history: 0, ..store_full }.peak_temporary <= 59);

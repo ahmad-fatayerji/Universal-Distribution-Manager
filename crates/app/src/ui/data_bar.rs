@@ -22,12 +22,11 @@ pub enum Segment {
 pub struct DataBar {
     id: ElementId,
     parts: Vec<(Segment, SharedString, u64)>,
-    progress: Option<f32>,
 }
 
 impl DataBar {
     pub fn new(id: impl Into<ElementId>) -> Self {
-        Self { id: id.into(), parts: Vec::new(), progress: None }
+        Self { id: id.into(), parts: Vec::new() }
     }
 
     /// Already on this PC.
@@ -50,29 +49,21 @@ impl DataBar {
         self.part(Segment::Free, caption, bytes)
     }
 
-    /// A segment with a caption of the caller's choice.
+    /// A segment with a caption of the caller's choice. Nothing at all is not
+    /// worth a word: a part without bytes is left out.
     pub fn part(mut self, segment: Segment, caption: impl Into<SharedString>, bytes: u64) -> Self {
-        self.parts.push((segment, caption.into(), bytes));
-        self
-    }
-
-    /// While downloading: the fraction of the download segment already done.
-    pub fn progress(mut self, fraction: Option<f32>) -> Self {
-        self.progress = fraction.map(|f| f.clamp(0.0, 1.0));
+        if bytes > 0 {
+            self.parts.push((segment, caption.into(), bytes));
+        }
         self
     }
 
     fn description(&self) -> String {
-        let mut text = self
-            .parts
+        self.parts
             .iter()
             .map(|(_, caption, bytes)| format!("{caption} {}", format::bytes(*bytes)))
             .collect::<Vec<_>>()
-            .join(", ");
-        if let Some(done) = self.progress {
-            text.push_str(&format!(", {} percent downloaded", (done * 100.0) as u32));
-        }
-        text
+            .join(", ")
     }
 }
 
@@ -80,18 +71,16 @@ impl RenderOnce for DataBar {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = tokens(cx);
         let color = |segment| match segment {
-            Segment::Here => t.bar_here,
-            Segment::Download => t.bar_download,
-            Segment::Kept => t.bar_kept,
-            Segment::Other => t.bar_other,
-            Segment::Free => t.muted,
+            Segment::Here => t.fg_muted.opacity(0.55),
+            Segment::Download => t.accent,
+            Segment::Kept => t.fg,
+            Segment::Other => t.fg_muted.opacity(0.25),
+            Segment::Free => t.surface_sunken,
         };
         let total: u64 = self.parts.iter().map(|(_, _, bytes)| *bytes).fold(0, u64::saturating_add);
         let description = self.description();
-        let progress = self.progress;
 
-        let shown: Vec<_> = self.parts.iter().filter(|(_, _, bytes)| *bytes > 0).collect();
-        let last = shown.len().saturating_sub(1);
+        let last = self.parts.len().saturating_sub(1);
         // Every piece rounds its own outer corners: a container does not clip
         // its children to a round shape.
         let round = |piece: Div, at: usize| {
@@ -99,19 +88,14 @@ impl RenderOnce for DataBar {
         };
         let bar = div().flex().w_full().h(dp(10.0)).gap(px(2.0)).map(|bar| {
             if total == 0 {
-                return bar.rounded_full().bg(t.muted);
+                return bar.rounded_full().bg(t.surface_sunken);
             }
-            bar.children(shown.iter().enumerate().map(|(at, (segment, _, bytes))| {
+            bar.children(self.parts.iter().enumerate().map(|(at, (segment, _, bytes))| {
                 let share = (*bytes as f64 / total as f64) as f32;
                 // Tiny amounts keep a visible sliver.
                 let piece = round(div().h_full().flex_basis(relative(share)).flex_shrink_1().min_w(dp(6.0)), at);
-                match (segment, progress) {
-                    (Segment::Download, Some(done)) => piece
-                        .bg(color(*segment).opacity(0.35))
-                        .child(round(div().h_full().w(relative(done)).bg(color(*segment)), at)),
-                    (Segment::Free, _) => piece.bg(color(*segment)).border_1().border_color(t.control_border),
-                    _ => piece.bg(color(*segment)),
-                }
+                let piece = piece.bg(color(*segment));
+                piece.when(*segment == Segment::Free, |piece| piece.border_1().border_color(t.border_strong))
             }))
         });
 
@@ -128,10 +112,10 @@ impl RenderOnce for DataBar {
                             .size(dp(10.0))
                             .rounded(px(2.0))
                             .bg(color(*segment))
-                            .when(*segment == Segment::Free, |swatch| swatch.border_1().border_color(t.control_border)),
+                            .when(*segment == Segment::Free, |swatch| swatch.border_1().border_color(t.border_strong)),
                     )
                     .child(div().font_weight(FontWeight::SEMIBOLD).child(format::bytes(*bytes)))
-                    .child(div().text_color(t.secondary).child(caption.clone()))
+                    .child(div().text_color(t.fg_muted).child(caption.clone()))
             },
         ));
 
@@ -155,7 +139,8 @@ mod tests {
 
     #[test]
     fn the_bar_says_its_amounts_in_words() {
-        let bar = DataBar::new("x").here(2048).download(1024).progress(Some(0.5));
-        assert_eq!(bar.description(), "Already on this PC 2.0 KB, To download 1.0 KB, 50 percent downloaded");
+        let bar = DataBar::new("x").here(2048).download(1024);
+        assert_eq!(bar.description(), "Already on this PC 2.0 KB, To download 1.0 KB");
+        assert_eq!(DataBar::new("x").here(2048).download(0).description(), "Already on this PC 2.0 KB");
     }
 }

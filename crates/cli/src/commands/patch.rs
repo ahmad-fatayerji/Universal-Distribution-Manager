@@ -3,11 +3,14 @@
 use std::path::{Path, PathBuf};
 
 use serde_json::json;
-use udm_api::{CreatePatch, JobOutcome, PatchBase, Preset as ApiPreset, UNKNOWN_VERSION, format};
-use udm_core::Error;
+use udm_api::{
+    BuildId, CollectionId, CreatePatch, JobOutcome, PatchBase, PatchTarget, Preset as ApiPreset, UNKNOWN_VERSION,
+    format,
+};
+use udm_core::{Error, ErrorKind};
 
 use super::install;
-use crate::args::{PatchCommand, Preset};
+use crate::args::{NewPatch, PatchCommand, Preset};
 use crate::find;
 use crate::report::{Failed, Report};
 use crate::session::Session;
@@ -19,13 +22,29 @@ fn full(path: &Path) -> udm_core::Result<PathBuf> {
 pub fn run(session: &Session, command: PatchCommand) -> Result<Report, Failed> {
     let backend = &*session.backend;
     match command {
-        PatchCommand::Create { new, old, list, item, version, output, preset, label, notes } => {
-            let base = match (old, list, item, version) {
+        PatchCommand::Create(args) => {
+            let NewPatch { new, new_item, new_version, old, list, item, version, output, preset, label, notes } = *args;
+            let known = |item: &str, version: &str| -> udm_core::Result<(CollectionId, BuildId)> {
+                let item = find::item(backend, item)?.id;
+                let build = find::version(backend, item, version)?.build;
+                Ok((item, build))
+            };
+            let new = match (new, new_item.as_ref().or(item.as_ref()), &new_version) {
+                (Some(folder), ..) => PatchTarget::Folder(full(&folder)?),
+                (None, Some(item), Some(version)) => {
+                    let (item, build) = known(item, version)?;
+                    PatchTarget::KnownVersion { item, build }
+                }
+                _ => {
+                    let message = "say whose version is the new one with --new-item";
+                    return Err(Error::new(ErrorKind::NotPossible, message).into());
+                }
+            };
+            let base = match (old, list, &item, &version) {
                 (Some(folder), ..) => PatchBase::OldFolder(full(&folder)?),
                 (_, Some(file), ..) => PatchBase::FileList(full(&file)?),
                 (_, _, Some(item), Some(version)) => {
-                    let item = find::item(backend, &item)?.id;
-                    let build = find::version(backend, item, &version)?.build;
+                    let (item, build) = known(item, version)?;
                     PatchBase::KnownVersion { item, build }
                 }
                 // The command line parser requires one of them.
@@ -36,9 +55,14 @@ pub fn run(session: &Session, command: PatchCommand) -> Result<Report, Failed> {
                 Preset::Balanced => ApiPreset::Balanced,
                 Preset::Smallest => ApiPreset::MaximumSavings,
             };
-            let request = CreatePatch { new_folder: full(&new)?, base, output: full(&output)?, preset, label, notes };
-            let JobOutcome::PatchCreated(summary) = session.run(|b| b.create_patch(request))? else {
-                return Err(Error::internal("creating a patch ended without a result").into());
+            let request = CreatePatch { new, base, output: full(&output)?, preset, label, notes };
+            let summary = match session.run(|b| b.create_patch(request))? {
+                JobOutcome::PatchCreated(summary) => summary,
+                JobOutcome::NothingToPatch => {
+                    let text = "Both are the same version, so there is nothing to put into a patch.";
+                    return Ok(Report::new(text.to_owned(), json!({ "nothingToPatch": true })));
+                }
+                _ => return Err(Error::internal("creating a patch ended without a result").into()),
             };
             let text = format!(
                 "Created {}: {} instead of {}, {} changed.",
@@ -60,7 +84,10 @@ pub fn run(session: &Session, command: PatchCommand) -> Result<Report, Failed> {
             let items = backend.library()?;
             let matches: Vec<&str> =
                 items.iter().filter(|item| patch.matches.contains(&item.id)).map(|item| item.name.as_str()).collect();
-            let signed = patch.publisher.map(|device| device.to_string());
+            let signed = patch.publisher.map(|device| match device.name.is_empty() {
+                true => device.id.to_string(),
+                false => device.name,
+            });
             let text = format!(
                 "{}\n  from: {}\n  to:   {}\n  Size: {} (complete version: {})\n  Files: {} added, {} changed, {} removed, {} moved\n  Signed by: {}\n  Fits: {}",
                 patch.label.as_deref().unwrap_or(UNKNOWN_VERSION),

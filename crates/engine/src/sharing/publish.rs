@@ -11,8 +11,8 @@ use udm_api::{
 use udm_core::release::ReleaseRecord;
 use udm_core::version::{MetadataSource, VersionDescription, describe};
 use udm_core::{
-    BuildId, CalendarDate, CollectionId, Confidence, ContentHash, Error, ErrorKind, Manifest, OpContext, RelPath,
-    Relationship, ReleaseId, Result, VersionClaim,
+    BuildId, CalendarDate, CollectionId, Confidence, ContentHash, Error, ErrorKind, Manifest, OpContext, Phase,
+    RelPath, Relationship, ReleaseId, Result, VersionClaim,
 };
 use udm_integrations::{DetectRequest, detect};
 use udm_sharing::Action;
@@ -21,7 +21,7 @@ use udm_storage::{SharedWith, VersionEvent};
 use super::worker::Task;
 use super::{book, devices, enable, facts, friends, groups, identity, node, refresh, releases};
 use crate::items::{self, ItemRecord};
-use crate::jobs::{self, JobContext, JobSpec};
+use crate::jobs::{self, JobContext, JobSpec, Step};
 use crate::{Inner, now_unix, versions};
 
 const PAGE: u32 = 500;
@@ -65,7 +65,7 @@ fn candidates(engine: &Inner) -> Result<Vec<Audience>> {
     Ok(found)
 }
 
-fn looks_private(path: &RelPath) -> bool {
+pub(crate) fn looks_private(path: &RelPath) -> bool {
     let name = path.file_name().to_lowercase();
     PRIVATE_NAMES.iter().any(|part| name.contains(part)) || PRIVATE_ENDINGS.iter().any(|end| name.ends_with(end))
 }
@@ -146,8 +146,12 @@ pub(super) fn preview(engine: &Inner, id: CollectionId) -> Result<SharePreview> 
         None => None,
     };
     let private = base.files.iter().map(|file| &file.path).filter(|path| looks_private(path));
+    let shared_with = audiences(engine, id)?;
     Ok(SharePreview {
         item: id,
+        // Sharing needs that agreement, so having shared means it was given.
+        uploads_allowed: last.is_some() || !shared_with.is_empty(),
+        shared_with,
         name: item.collection.name.clone(),
         version,
         suggested_date: suggested_date(engine, &item, build)?,
@@ -209,6 +213,10 @@ pub(super) fn share(engine: &Arc<Inner>, request: ShareRequest) -> Result<JobId>
     check(engine, &request)?;
     enable(engine)?;
     let spec = JobSpec::new(JobKind::Share, &item.collection.name).about(item.id()).folder(item.root());
+    let spec = spec.retry({
+        let request = request.clone();
+        move |engine| share(engine, request.clone())
+    });
     Ok(jobs::start(engine, spec, move |engine, job| {
         publish(engine, request, job)?;
         Ok(JobOutcome::Done)
@@ -217,6 +225,7 @@ pub(super) fn share(engine: &Arc<Inner>, request: ShareRequest) -> Result<JobId>
 
 fn publish(engine: &Arc<Inner>, request: ShareRequest, job: &JobContext) -> Result<()> {
     let id = request.item;
+    job.plan(vec![Step::one(1.0, Phase::Scanning)]);
     // What is shared is what the folder holds now.
     let build = items::scan::record(engine, id, job)?.build;
     let edit: VersionEdit = request.version.clone();

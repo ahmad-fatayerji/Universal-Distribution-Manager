@@ -4,28 +4,28 @@
 use std::sync::Arc;
 
 use gpui_kit::assets::IconName as Icons;
-use gpui_kit::component::Disableable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::radio::{Radio, RadioGroup};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use udm_api::{Failure, GroupId, GroupInfo, Invitation, Role};
 
 use super::{DialogView, close_button};
-use crate::pages::friends::sharing_is_off;
-use crate::pages::friends::words;
+use crate::panels::people::sharing_is_off;
+use crate::panels::people::words;
 use crate::store::{Loadable, Loaded, StoreEvent, run};
 use crate::theme::{TextRole as _, dp, tokens};
-use crate::ui::{ErrorNotice, Notice, SkeletonRows, answer_footer, dialog_body, dialog_part, hint};
-
-/// What a role can be given by invitation. Ownership is not handed out.
-const GROUP_ROLES: [Role; 3] = [Role::Member, Role::Publisher, Role::Admin];
-const FRIEND_ROLES: [Role; 2] = [Role::Member, Role::Publisher];
+use crate::ui::{
+    ButtonExt as _, Disclosure, ErrorNotice, Notice, SkeletonRows, answer_footer, dialog_body, dialog_part, hint,
+};
 
 pub struct InviteDialog {
     groups: Entity<Loaded<Arc<Vec<GroupInfo>>>>,
     /// `None` invites a friend.
     group: Option<GroupId>,
     role: Role,
+    /// The role is rarely changed, so it is behind *Details*. Friends have none.
+    details: bool,
     invitation: Option<Invitation>,
     failure: Option<Failure>,
     creating: Option<Task<()>>,
@@ -50,6 +50,7 @@ impl InviteDialog {
             groups,
             group,
             role: Role::Member,
+            details: false,
             invitation: None,
             failure: None,
             creating: None,
@@ -88,31 +89,32 @@ impl InviteDialog {
     }
 
     fn form(&self, groups: &[GroupInfo], cx: &mut Context<Self>) -> Div {
-        let manageable: Vec<(GroupId, String)> =
-            groups.iter().filter(|g| words::can_manage(g.my_role)).map(|g| (g.id, g.name.clone())).collect();
+        let manageable: Vec<&GroupInfo> = groups.iter().filter(|g| !words::below(g.my_role).is_empty()).collect();
         let selected = match self.group {
             None => Some(0),
-            Some(id) => manageable.iter().position(|(group, _)| *group == id).map(|at| at + 1),
+            Some(id) => manageable.iter().position(|group| group.id == id).map(|at| at + 1),
         };
+        // Without a group of their own there is nothing to ask.
+        let only_friends = manageable.is_empty();
         let targets: Vec<Option<GroupId>> =
-            std::iter::once(None).chain(manageable.iter().map(|(id, _)| Some(*id))).collect();
+            std::iter::once(None).chain(manageable.iter().map(|group| Some(group.id))).collect();
         let who = RadioGroup::vertical("who")
             .gap(dp(0.0))
             .selected_index(selected)
             .on_change(cx.listener(move |dialog, at: &usize, _, cx| {
                 dialog.group = targets.get(*at).copied().flatten();
-                if dialog.group.is_none() && !FRIEND_ROLES.contains(&dialog.role) {
-                    dialog.role = Role::Member;
-                }
+                // What may be given is not the same in every group.
+                dialog.role = Role::Member;
                 cx.notify();
             }))
             .child(Radio::new("friend").label("A friend").py(dp(8.0)))
-            .children(manageable.iter().map(|(id, name)| {
-                Radio::new(SharedString::from(format!("group-{id}")))
-                    .label(format!("Into the group {name}"))
+            .children(manageable.iter().map(|group| {
+                Radio::new(SharedString::from(format!("group-{}", group.id)))
+                    .label(format!("Into the group {}", group.name))
                     .py(dp(8.0))
             }));
-        let roles: &[Role] = if self.group.is_some() { &GROUP_ROLES } else { &FRIEND_ROLES };
+        let group = manageable.iter().find(|group| Some(group.id) == self.group);
+        let roles = group.map_or(&[][..], |group| words::below(group.my_role));
         let may = RadioGroup::vertical("role")
             .gap(dp(4.0))
             .selected_index(roles.iter().position(|role| *role == self.role))
@@ -128,12 +130,25 @@ impl InviteDialog {
                     .py(dp(6.0))
                     .child(hint(words::role_ability(*role), cx))
             }));
+        let open = self.details;
+        let details = Disclosure::new("invite-details", "Details", open)
+            .accessible_name("Details: what they may do")
+            .on_toggle(cx.listener(|dialog, _, _, cx| {
+                dialog.details = !dialog.details;
+                cx.notify();
+            }));
         div()
             .flex()
             .flex_col()
             .gap(dp(16.0))
-            .child(dialog_part("Who are you inviting?", "Who are you inviting?").child(who))
-            .child(dialog_part("What may they do?", "What may they do?").child(may))
+            .map(|form| match only_friends {
+                true => form.child(hint("You get a text to send to a friend. No account is needed.", cx)),
+                false => form.child(dialog_part("Who are you inviting?", "Who are you inviting?").child(who)),
+            })
+            .when(!roles.is_empty(), |form| {
+                form.child(details)
+                    .when(open, |form| form.child(dialog_part("What may they do?", "What may they do?").child(may)))
+            })
     }
 
     fn result(&self, invitation: &Invitation, cx: &mut Context<Self>) -> Div {
@@ -151,9 +166,9 @@ impl InviteDialog {
                     .aria_label(format!("Invitation text: {}", invitation.text))
                     .p(dp(12.0))
                     .rounded(dp(6.0))
-                    .bg(t.muted)
+                    .bg(t.surface_sunken)
                     .border_1()
-                    .border_color(t.control_border)
+                    .border_color(t.border_strong)
                     .text_support()
                     .child(invitation.text.clone()),
             )
@@ -194,7 +209,7 @@ impl DialogView for InviteDialog {
             .primary()
             .label("Create invitation")
             .loading(self.creating.is_some())
-            .disabled(self.groups.read(cx).ready().is_none())
+            .off(self.groups.read(cx).ready().is_none(), &tokens(cx))
             .track_focus(&self.primary)
             .on_click(cx.listener(|dialog, _, _, cx| dialog.create(cx)));
         answer_footer(

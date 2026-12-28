@@ -1,33 +1,69 @@
-//! For the UI tests: the real shell over the sample backend with a manual clock,
-//! used as a person would, with keys and with clicks on what is on screen.
+//! For the UI tests: the real shell, mostly over the sample backend with a manual
+//! clock, used as a person would, with keys and with clicks on what is on screen.
+//! `real_tests.rs` runs the same shell over the engine.
 
 use std::sync::Arc;
 
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::test::{ElementSnapshot, TestEventExt as _, TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{
-    AnyWindowHandle, AppContext as _, Bounds, Entity, MouseButton, PlatformInput, ScrollDelta, ScrollEvent,
-    TestAppContext, Window, WindowBounds, WindowOptions, point, px, size,
+    AnyWindowHandle, AppContext as _, Bounds, Entity, ExternalPaths, FileDropEvent, MouseButton, PlatformInput, Role,
+    ScrollDelta, ScrollEvent, TestAppContext, Window, WindowBounds, WindowOptions, point, px, size,
 };
 use udm_api::Backend as _;
 
 use crate::cli::DemoState;
 use crate::demo::DemoBackend;
-use crate::nav::{Dialog, Page};
+use crate::nav::{Dialog, Panel, Place};
 use crate::shell::{Shell, Start};
+use crate::system::System;
 
-pub struct App {
+pub struct App<B = DemoBackend> {
     pub window: AnyWindowHandle,
     pub shell: Entity<Shell>,
-    pub backend: Arc<DemoBackend>,
+    pub backend: Arc<B>,
 }
 
 impl App {
     /// Pointer events end at the height of the test screen, 1080 pixels; what lies
     /// below in a taller window is reached with the keyboard.
     pub async fn start(cx: &mut TestAppContext, mode: DemoState, start: Start, width: f32, height: f32) -> Self {
-        let backend = Arc::new(DemoBackend::manual(mode));
-        cx.update(|cx| crate::app::init(backend.clone(), None, cx));
+        Self::over(cx, Arc::new(DemoBackend::manual(mode)), start, width, height).await
+    }
+
+    /// The full sample world in a window of that height.
+    pub async fn open(cx: &mut TestAppContext, height: f32) -> Self {
+        Self::start(cx, DemoState::Full, Start::default(), 1120.0, height).await
+    }
+
+    /// Lets the sample backend work, then draws what came of it.
+    pub fn advance(&self, cx: &mut TestAppContext, seconds: f32) {
+        self.backend.advance(seconds);
+        cx.run_until_parked();
+        self.act(cx, |_, _| ());
+    }
+
+    /// The first folder of the sample world.
+    pub fn meridian(&self) -> udm_api::CollectionId {
+        self.backend.library().expect("sample library")[0].id
+    }
+
+    /// A version of it by name.
+    pub fn version(&self, title: &str) -> (udm_api::CollectionId, udm_api::BuildId) {
+        let item = self.meridian();
+        let versions = self.backend.versions(item).expect("sample versions");
+        let version = versions.iter().find(|v| v.title() == title).expect("a sample version");
+        (item, version.build)
+    }
+}
+
+impl<B: udm_api::Backend> App<B> {
+    pub async fn over(cx: &mut TestAppContext, backend: Arc<B>, start: Start, width: f32, height: f32) -> Self {
+        cx.update(|cx| {
+            crate::app::init(backend.clone(), None, cx);
+            // Things are where they belong from the first frame on.
+            crate::theme::set_system(System { reduce_motion: true, ..System::default() }, cx);
+        });
         let opened = cx.update(|cx| {
             let bounds = Bounds::centered(None, size(px(width), px(height)), cx);
             let options =
@@ -39,11 +75,6 @@ impl App {
         let app = Self { window, shell, backend };
         app.act(cx, |_, _| ());
         app
-    }
-
-    /// The full sample world in a window of that height.
-    pub async fn open(cx: &mut TestAppContext, height: f32) -> Self {
-        Self::start(cx, DemoState::Full, Start::default(), 1120.0, height).await
     }
 
     /// Acts on the window, then lets everything that follows happen.
@@ -60,17 +91,27 @@ impl App {
         result
     }
 
-    /// Lets the sample backend work, then draws what came of it.
-    pub fn advance(&self, cx: &mut TestAppContext, seconds: f32) {
-        self.backend.advance(seconds);
-        cx.run_until_parked();
-        self.act(cx, |_, _| ());
-    }
-
     /// The last of that name: a dialog is above the page, and its button is below
     /// what the text says.
     pub fn find(&self, cx: &mut TestAppContext, label: &str) -> Option<ElementSnapshot> {
         self.act(cx, |window, _| window.find_all_by_label(label).pop())
+    }
+
+    /// Like [`Self::find`], but goes through a long list in the side panel, which
+    /// only draws what is near, from its top.
+    pub fn seek(&self, cx: &mut TestAppContext, label: &str) -> Option<ElementSnapshot> {
+        let found = self.find(cx, label);
+        if found.is_some() || self.has_dialog(cx) || cx.read(|cx| self.shell.read(cx).panel().is_none()) {
+            return found;
+        }
+        self.wheel_panel(cx, -100_000.0);
+        (0..16).find_map(|_| {
+            let found = self.find(cx, label);
+            if found.is_none() {
+                self.wheel_panel(cx, 300.0);
+            }
+            found
+        })
     }
 
     pub fn shows(&self, cx: &mut TestAppContext, label: &str) -> bool {
@@ -86,7 +127,21 @@ impl App {
     }
 
     pub fn click(&self, cx: &mut TestAppContext, label: &str) {
-        let element = self.find(cx, label).unwrap_or_else(|| panic!("nothing is called {label:?}"));
+        let mut element = self.seek(cx, label).unwrap_or_else(|| panic!("nothing is called {label:?}"));
+        // What lies outside its scrolled region is scrolled to first.
+        for _ in 0..4 {
+            if element.visible() || self.has_dialog(cx) {
+                break;
+            }
+            let at = element.bounds().center();
+            let event = ScrollEvent {
+                position: point(at.x, px(400.0)),
+                delta: ScrollDelta::Pixels(point(px(0.0), px(400.0) - at.y)),
+                ..ScrollEvent::default()
+            };
+            self.act(cx, |window, cx| window.dispatch_event(PlatformInput::Scroll(event), cx));
+            element = self.seek(cx, label).unwrap_or_else(|| panic!("nothing is called {label:?}"));
+        }
         assert!(element.visible(), "{label:?} is on screen, not at {:?}", element.bounds());
         self.act(cx, |window, cx| {
             let position = element.bounds().center();
@@ -103,6 +158,16 @@ impl App {
         self.act(cx, |window, cx| window.input(text, cx));
     }
 
+    /// Drops files onto whatever has that label, as from the Explorer.
+    pub fn drop_on(&self, cx: &mut TestAppContext, label: &str, paths: &[&str]) {
+        let target = self.seek(cx, label).unwrap_or_else(|| panic!("nothing is called {label:?}"));
+        let position = target.bounds().center();
+        let paths = ExternalPaths(paths.iter().map(std::path::PathBuf::from).collect());
+        for event in [FileDropEvent::Entered { position, paths }, FileDropEvent::Submit { position }] {
+            self.act(cx, |window, cx| window.dispatch_event(PlatformInput::FileDrop(event), cx));
+        }
+    }
+
     /// Goes there with the keyboard alone.
     pub fn tab_to(&self, cx: &mut TestAppContext, label: &str) {
         let reached = (0..100).any(|_| {
@@ -110,6 +175,15 @@ impl App {
             self.has_focus(cx, label)
         });
         assert!(reached, "Tab never reaches {label:?}");
+    }
+
+    fn wheel_panel(&self, cx: &mut TestAppContext, distance: f32) {
+        let event = ScrollEvent {
+            position: point(px(970.0), px(400.0)),
+            delta: ScrollDelta::Pixels(point(px(0.0), px(-distance))),
+            ..ScrollEvent::default()
+        };
+        self.act(cx, |window, cx| window.dispatch_event(PlatformInput::Scroll(event), cx));
     }
 
     /// The wheel over the middle of the page.
@@ -122,12 +196,17 @@ impl App {
         self.act(cx, |window, cx| window.dispatch_event(PlatformInput::Scroll(event), cx));
     }
 
-    pub fn go(&self, cx: &mut TestAppContext, page: Page) {
-        self.act(cx, |window, cx| crate::nav::go(page, window, cx));
+    pub fn go(&self, cx: &mut TestAppContext, place: Place) {
+        self.act(cx, |window, cx| crate::nav::go(place, window, cx));
     }
 
-    pub fn page(&self, cx: &mut TestAppContext) -> Page {
-        cx.read(|cx| self.shell.read(cx).page())
+    /// What the tab in front shows.
+    pub fn place(&self, cx: &mut TestAppContext) -> Place {
+        cx.read(|cx| self.shell.read(cx).place())
+    }
+
+    pub fn panel(&self, cx: &mut TestAppContext, panel: Panel) {
+        self.act(cx, |window, cx| crate::nav::open_panel(panel, window, cx));
     }
 
     pub fn dialog(&self, cx: &mut TestAppContext, dialog: Dialog) {
@@ -138,20 +217,12 @@ impl App {
         cx.update_window(self.window, |_, window, cx| window.has_active_dialog(cx)).expect("the window is open")
     }
 
+    /// Whether a failure is told where it happened, not only in a toast.
+    pub fn tells_failure(&self, cx: &mut TestAppContext) -> bool {
+        self.act(cx, |window, _| !window.find_all_by_role(Role::Alert).is_empty())
+    }
+
     pub fn toasts(&self, cx: &mut TestAppContext) -> usize {
         cx.update_window(self.window, |_, window, cx| window.notifications(cx).len()).expect("the window is open")
-    }
-
-    /// The first folder of the sample world.
-    pub fn meridian(&self) -> udm_api::CollectionId {
-        self.backend.library().expect("sample library")[0].id
-    }
-
-    /// A version of it by name.
-    pub fn version(&self, title: &str) -> (udm_api::CollectionId, udm_api::BuildId) {
-        let item = self.meridian();
-        let versions = self.backend.versions(item).expect("sample versions");
-        let version = versions.iter().find(|v| v.title() == title).expect("a sample version");
-        (item, version.build)
     }
 }

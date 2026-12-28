@@ -43,6 +43,19 @@ pub struct JobInfo {
     pub finished: Option<UnixTime>,
     pub can_pause: bool,
     pub can_cancel: bool,
+    /// [`Backend::retry_job`] can start it again.
+    pub can_retry: bool,
+    /// For installs: what was chosen, as it was previewed.
+    pub update: Option<Box<JobUpdate>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JobUpdate {
+    pub source: UpdateSource,
+    pub to: VersionLabel,
+    pub download_bytes: u64,
+    pub reused_bytes: u64,
+    pub full_size: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -63,7 +76,11 @@ impl JobState {
 
 #[derive(Debug, Clone)]
 pub struct LiveProgress {
+    /// Of the current phase. The next phase starts again at zero.
     pub progress: Progress,
+    /// Of the whole job, from 0 to 1. Never goes back. `None` while the amount
+    /// of work is unknown.
+    pub overall: Option<f32>,
     /// Smoothed. `None` until it is meaningful.
     pub bytes_per_second: Option<u64>,
     pub seconds_left: Option<u64>,
@@ -74,14 +91,22 @@ pub struct LiveProgress {
 #[derive(Debug, Clone)]
 pub enum JobOutcome {
     Done,
-    Scanned { changed: bool, build: BuildId },
+    Scanned {
+        changed: bool,
+        build: BuildId,
+    },
     Checked(CheckReport),
     Preview(Box<UpdatePreview>),
     Installed(InstallSummary),
     PatchCreated(PatchSummary),
+    /// Both versions have the same files, so there is no patch and no file.
+    NothingToPatch,
+    ImportPreview(Box<ImportPreview>),
     PackageImported(PackageId),
     Exported(PathBuf),
-    CleanedUp { freed_bytes: u64 },
+    CleanedUp {
+        freed_bytes: u64,
+    },
 }
 
 /// Actual savings, shown after an update.

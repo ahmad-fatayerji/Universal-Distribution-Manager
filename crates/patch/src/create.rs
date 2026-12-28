@@ -3,7 +3,7 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fs::File;
-use std::io;
+use std::io::{self, Read, Seek, SeekFrom};
 use std::ops::Range;
 use std::path::Path;
 use std::sync::{Mutex, PoisonError};
@@ -11,22 +11,22 @@ use std::sync::{Mutex, PoisonError};
 use udm_core::plan::DeltaCodec;
 use udm_core::release::SignedBytes;
 use udm_core::{
-    BlobRef, BlobSink, BuildId, CollectionId, ContentHash, Error, ErrorKind, FilePlan, Manifest, OpContext, Phase,
-    PlanStats, Progress, RelPath, Result, Segment, UpdatePlan, VersionClaim,
+    BlobRef, BlobSink, BuildId, CollectionId, ContentHash, Error, ErrorKind, FilePlan, FileTree, Manifest, OpContext,
+    Phase, PlanStats, Progress, RelPath, Result, Segment, TreeFile, UpdatePlan, VersionClaim,
 };
 use udm_delta::{Effort, OldData};
-use udm_platform::{SafeRoot, seek_penalty};
+use udm_platform::seek_penalty;
 
 use crate::layout::{FEATURE_PREFIX_DELTA, FEATURE_ROLLING_DELTA, PATCH_MAGIC};
 use crate::patch::{META_MAGIC, META_VERSION, PatchMeta, check_claims, check_release};
 use crate::positional::{read_exact_at, write_all_at};
-use crate::write::{ContainerWriter, folder_of};
+use crate::write::{ContainerWriter, Existing, folder_of};
 
 /// What [`create`] needs.
 pub struct PatchInputs<'a> {
     pub base: &'a Manifest,
     pub target: &'a Manifest,
-    pub target_root: &'a Path,
+    pub target_files: &'a dyn FileTree,
     pub old: OldData<'a>,
     pub effort: Effort,
     /// Claims about the base or target build; others are left out.
@@ -50,16 +50,17 @@ pub struct PatchReport {
     pub payload_bytes: u64,
 }
 
-/// Writes the patch that turns `base` into the content of `target_root`.
+/// Writes the patch that turns `base` into the content of `target_files`.
 ///
-/// Only the parts of the target folder that the patch needs are read, and
+/// Only the parts of the target files that the patch needs are read, and
 /// checked against `target` ([`ErrorKind::SourceChanged`] if they differ or are
 /// gone); parts that are the same as in `base` are not looked at. The patch
-/// appears at `output` only when it is complete and on disk; until then, and
-/// after any error or cancellation, an existing file there is untouched.
+/// appears at `output` only when it is complete and on disk. It never replaces
+/// a file: if one has that name by then, this fails with an [`Error::Io`] of
+/// [`io::ErrorKind::AlreadyExists`].
 /// Memory is bounded, apart from the manifests and the plan.
 pub fn create(inputs: PatchInputs, output: &Path, ctx: &OpContext) -> Result<PatchReport> {
-    let PatchInputs { base, target, target_root, old, effort, mut claims, release, collection } = inputs;
+    let PatchInputs { base, target, target_files, old, effort, mut claims, release, collection } = inputs;
     check_release(release.as_ref())?;
     let (base_valid, target_valid) = rayon::join(|| base.validate(), || target.validate());
     base_valid.and(target_valid)?;
@@ -70,15 +71,14 @@ pub fn create(inputs: PatchInputs, output: &Path, ctx: &OpContext) -> Result<Pat
     claims.retain(|claim| claim.build == base_id || claim.build == target_id);
     check_claims(&claims, base_id, target_id)?;
     let deltas = Spool::new(folder_of(output))?;
-    let plan = udm_delta::refine(plan, base, target, target_root, old, effort, &deltas, ctx)?;
+    let plan = udm_delta::refine(plan, base, target, target_files, old, effort, &deltas, ctx)?;
     let Contents { blobs, places, features, delta_files } = contents(&plan)?;
     let payload_bytes = blobs.iter().map(|b| u64::from(b.len)).sum();
 
-    let root = SafeRoot::open(target_root)?;
-    let one_reader = seek_penalty(target_root) == Some(true);
-    let mut writer = ContainerWriter::new(output)?;
+    let one_reader = target_files.folder().is_some_and(|folder| seek_penalty(folder) == Some(true));
+    let mut writer = ContainerWriter::new(output, Existing::Keep)?;
     let wanted = blobs.clone();
-    let reader = || TargetReader { root: &root, open: None };
+    let reader = || TargetReader { files: target_files, open: None };
     let table = writer.pack(blobs, effort, one_reader, ctx, reader, |source, range, into| {
         read_blobs(source, &deltas, &wanted, &places, range, into)
     })?;
@@ -178,8 +178,8 @@ fn read_blobs<'a>(
 /// Reads ranges of target files. Keeps the last file open, since the next range
 /// is usually in the same one.
 struct TargetReader<'a> {
-    root: &'a SafeRoot,
-    open: Option<(&'a RelPath, File)>,
+    files: &'a dyn FileTree,
+    open: Option<(&'a RelPath, Box<dyn TreeFile>)>,
 }
 
 impl<'a> TargetReader<'a> {
@@ -188,7 +188,7 @@ impl<'a> TargetReader<'a> {
         let file = match &mut self.open {
             Some((open, file)) if *open == path => file,
             slot => {
-                let file = self.root.open_file(path).map_err(|e| match e.kind() {
+                let file = self.files.open(path).map_err(|e| match e.kind() {
                     ErrorKind::NotFound => changed(),
                     _ => e,
                 })?;
@@ -197,9 +197,11 @@ impl<'a> TargetReader<'a> {
         };
         let start = into.len();
         into.resize(start + len as usize, 0);
-        read_exact_at(file, &mut into[start..], offset).map_err(|e| match e.kind() {
+        let read = file.seek(SeekFrom::Start(offset)).and_then(|_| file.read_exact(&mut into[start..]));
+        read.map_err(|e| match e.kind() {
             io::ErrorKind::UnexpectedEof => changed(),
-            _ => Error::io("could not read", self.root.native(path))(e),
+            // A reader that puts a file together says itself what went wrong.
+            _ => e.downcast::<Error>().unwrap_or_else(|e| Error::io("could not read", path.as_str())(e)),
         })
     }
 }

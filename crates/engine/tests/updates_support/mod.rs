@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use udm_api::{
     Backend, ConflictChoice, CreatePatch, ImportPackage, InstallRequest, InstallSummary, JobOutcome, JobState,
-    PackageSource, PatchBase, Preset, RetentionPolicy, UpdatePreview, UpdateSource,
+    PackageSource, PatchBase, PatchTarget, Preset, RetentionPolicy, UpdatePreview, UpdateSource,
 };
 use udm_core::testkit::{TEST_CHUNKING, Tree, random_bytes};
 use udm_core::{BuildId, CollectionId, JobId, PackageId, Phase, ProfileId};
@@ -58,7 +58,8 @@ pub fn current(t: &TestEngine, id: CollectionId) -> BuildId {
 }
 
 pub fn import(t: &TestEngine, id: CollectionId, name: &str, from: PackageSource) -> PackageId {
-    let job = t.engine.import_package(ImportPackage { item: id, name: name.into(), from }).unwrap();
+    let job =
+        t.engine.import_package(ImportPackage { item: id, name: name.into(), from, leave_out: Vec::new() }).unwrap();
     match t.done(job) {
         JobOutcome::PackageImported(package) => package,
         other => panic!("{other:?}"),
@@ -75,7 +76,7 @@ pub fn switch(t: &TestEngine, id: CollectionId, profile: Option<ProfileId>) {
 
 pub fn create(t: &TestEngine, new_folder: PathBuf, base: PatchBase, output: &Path) {
     let request = CreatePatch {
-        new_folder,
+        new: PatchTarget::Folder(new_folder),
         base,
         output: output.to_owned(),
         preset: Preset::Balanced,

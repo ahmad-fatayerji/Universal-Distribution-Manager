@@ -9,7 +9,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use udm_core::{Error, ErrorKind, Result};
 use windows::Wdk::Storage::FileSystem::NtFlushBuffersFileEx;
-use windows::Win32::Foundation::{ERROR_MORE_DATA, HANDLE};
+use windows::Win32::Foundation::{ERROR_MORE_DATA, FILETIME, HANDLE, SYSTEMTIME};
 use windows::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_REPARSE_POINT, FILE_BASIC_INFO, FILE_FLAG_BACKUP_SEMANTICS,
     FILE_FLAG_OPEN_REPARSE_POINT, FILE_NAME_NORMALIZED, FileBasicInfo, GetDiskFreeSpaceExW, GetFileInformationByHandle,
@@ -24,6 +24,7 @@ use windows::Win32::System::Ioctl::{
 use windows::Win32::System::RestartManager::{
     CCH_RM_SESSION_KEY, RM_PROCESS_INFO, RmEndSession, RmGetList, RmRegisterResources, RmStartSession,
 };
+use windows::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToFileTime, SystemTimeToTzSpecificLocalTimeEx};
 use windows::core::{PCWSTR, PWSTR};
 
 fn wide(path: &Path) -> Vec<u16> {
@@ -351,4 +352,25 @@ fn list_users(session: u32, paths: &[PathBuf]) -> std::result::Result<Vec<String
     users.sort();
     users.dedup();
     Ok(users)
+}
+
+/// Seconds to add to `unix` for the local time of day at that moment, with the
+/// daylight saving rules that applied then. Zero if Windows does not know.
+pub fn local_offset_seconds(unix: i64) -> i32 {
+    const TICKS: i64 = 10_000_000;
+    const EPOCH: i64 = 11_644_473_600;
+    let offset = || -> Option<i64> {
+        let ticks = u64::try_from(unix.checked_add(EPOCH)?.checked_mul(TICKS)?).ok()?;
+        let time = FILETIME { dwLowDateTime: ticks as u32, dwHighDateTime: (ticks >> 32) as u32 };
+        let (mut utc, mut local, mut shifted) = (SYSTEMTIME::default(), SYSTEMTIME::default(), FILETIME::default());
+        // SAFETY: plain structures that outlive the calls.
+        unsafe {
+            FileTimeToSystemTime(&time, &mut utc).ok()?;
+            SystemTimeToTzSpecificLocalTimeEx(None, &utc, &mut local).ok()?;
+            SystemTimeToFileTime(&local, &mut shifted).ok()?;
+        }
+        let shifted = (u64::from(shifted.dwHighDateTime) << 32 | u64::from(shifted.dwLowDateTime)) as i64;
+        Some(shifted / TICKS - EPOCH - unix)
+    };
+    offset().and_then(|seconds| i32::try_from(seconds).ok()).unwrap_or(0)
 }

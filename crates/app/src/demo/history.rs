@@ -32,6 +32,10 @@ pub fn apply_edit(version: &mut VersionInfo, edit: &VersionEdit) {
     version.refresh_title();
 }
 
+fn official<T>(value: Option<&Resolved<T>>) -> bool {
+    value.is_some_and(|value| value.confidence == Confidence::Official)
+}
+
 pub trait Titled {
     /// The person's own name for it first, then its number, then nothing.
     fn refresh_title(&mut self);
@@ -52,11 +56,27 @@ impl State {
     pub(super) fn edit_version(&mut self, id: CollectionId, build: BuildId, edit: &VersionEdit) -> Result<()> {
         let item = self.item_mut(id)?;
         let version = item.versions.iter_mut().find(|v| v.build == build).ok_or_else(not_found)?;
-        apply_edit(version, edit);
+        // What is official stays in use over what is entered here.
+        let mut edit = edit.clone();
+        let mut overruled = Vec::new();
+        if official(version.number.as_ref()) && edit.number.take().is_some() {
+            overruled.push("number");
+        }
+        if official(version.dates.released.as_ref()) && edit.release_date.take().is_some() {
+            overruled.push("release date");
+        }
+        apply_edit(version, &edit);
         if version.is_current {
             item.info.version = Some(version.label());
         }
-        Ok(())
+        if overruled.is_empty() {
+            return Ok(());
+        }
+        let message = format!(
+            "the publisher's signed {} stays in use; what you entered is noted beside it",
+            overruled.join(" and ")
+        );
+        Err(Error::new(ErrorKind::NotPossible, message))
     }
 
     /// `subject` is `choice` than `object`. What is shown is always relative to

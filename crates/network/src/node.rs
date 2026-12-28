@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use iroh::endpoint::{BindOpts, PortmapperConfig, QuicTransportConfig, VarInt, presets};
 use iroh::{Endpoint, RelayMode, RelayUrl, SecretKey, Watcher};
+use iroh_mdns_address_lookup::MdnsAddressLookup;
 use tokio::runtime::Runtime;
 use udm_core::{BuildId, CollectionId, DeviceId, Error, ErrorKind, Manifest, OpContext, Result};
 
@@ -15,6 +16,9 @@ use crate::host::{CollectionOffer, Event, Host};
 use crate::peers::{Core, PEER_STREAMS, RECEIVE_WINDOW, device_id, endpoint_id, state_of};
 use crate::wire::{self, MAX_INVITATION_BYTES, MAX_SYNC_BYTES, Request, Response, network};
 use crate::{LandingStore, Relays, RemoteBlobs, Settings, address, client};
+
+/// What devices of this app call their announcements.
+const LOCAL_SERVICE: &str = "udm";
 
 /// How a device is reached at the moment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -300,11 +304,27 @@ async fn bind(secret: [u8; 32], settings: &Settings, port: u16) -> Result<Endpoi
         }
         None => {}
     }
-    builder
+    let endpoint = builder
         .secret_key(SecretKey::from_bytes(&secret))
         .alpns(vec![wire::ALPN.to_vec()])
         .transport_config(transport)
         .bind()
         .await
-        .map_err(network)
+        .map_err(network)?;
+    if settings.local_discovery {
+        announce(&endpoint)?;
+    }
+    Ok(endpoint)
+}
+
+/// Its own name on the local network, so that only this app's devices are asked
+/// and answered. A network that does not let it be done is no reason to stay
+/// offline: addresses and relays still work.
+fn announce(endpoint: &Endpoint) -> Result<()> {
+    let lookups = endpoint.address_lookup().map_err(network)?;
+    match MdnsAddressLookup::builder().service_name(LOCAL_SERVICE).build(endpoint.id()) {
+        Ok(local) => lookups.add(local),
+        Err(error) => tracing::warn!(%error, "devices on this network cannot be found by themselves"),
+    }
+    Ok(())
 }

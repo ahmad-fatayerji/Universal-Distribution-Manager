@@ -72,5 +72,8 @@ pub(super) fn restore(record: JobRecord) -> Option<JobInfo> {
         finished: Some(record.finished),
         can_pause: false,
         can_cancel: false,
+        // What it was asked to do is not stored.
+        can_retry: false,
+        update: None,
     })
 }

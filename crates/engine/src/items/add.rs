@@ -5,9 +5,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use udm_api::{AddFolder, DiscoveredGame, Event, FolderSuggestion, JobId, JobKind, JobOutcome};
+use udm_core::path::WORK_DIR;
 use udm_core::scope::TrackedScope;
 use udm_core::version::MAX_NAME_CHARS;
-use udm_core::{ChunkingParams, CollectionId, Error, ErrorKind, InstallationId, Manifest, RelPath, Result};
+use udm_core::{ChunkingParams, CollectionId, Error, ErrorKind, InstallationId, Manifest, Phase, RelPath, Result};
 use udm_integrations::{SteamApp, steam, suggest_name};
 use udm_manifest::diff;
 use udm_storage::{Collection, Installation};
@@ -16,7 +17,7 @@ use super::{
     ItemRecord, change_collection, content_changed, description_changed, find, needs_recovery, notes, observe, paths,
     records, retention_from_api, scan,
 };
-use crate::jobs::{self, JobSpec, Task};
+use crate::jobs::{self, JobSpec, Step, Task};
 use crate::{Inner, keeping, now_unix, sharing, update};
 
 /// Entries looked at to see which exclusions are worth suggesting.
@@ -227,6 +228,7 @@ pub(crate) fn inspect_path(engine: &Inner, path: &Path) -> Result<FolderSuggesti
     let wanted = paths::key(&path);
     let already_added = records(engine)?.iter().find(|item| paths::key(&item.path()) == wanted).map(ItemRecord::id);
     Ok(FolderSuggestion {
+        is_empty: !is_file && holds_nothing(&path)?,
         name: app.as_ref().map_or_else(|| suggest_name(&path), |app| app.name.clone()),
         is_file,
         origin: app.map(|_| "Steam".to_owned()),
@@ -234,6 +236,18 @@ pub(crate) fn inspect_path(engine: &Inner, path: &Path) -> Result<FolderSuggesti
         suggested_exclusions: if is_file { Vec::new() } else { suggested_exclusions(&path)? },
         path,
     })
+}
+
+/// Whether there is nothing in the folder, apart from what this app keeps in a
+/// folder that it manages.
+fn holds_nothing(folder: &Path) -> Result<bool> {
+    let failed = || Error::io("could not list", folder);
+    for entry in fs::read_dir(folder).map_err(failed())? {
+        if !entry.map_err(failed())?.file_name().eq_ignore_ascii_case(WORK_DIR) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// The usual exclusions that match something in this folder. Only names are
@@ -309,8 +323,13 @@ pub(crate) fn relocate(engine: &Arc<Inner>, id: CollectionId, path: &Path) -> Re
         _ => &path,
     };
     let spec = JobSpec::new(JobKind::Check, &item.collection.name).about(id).folder(item.root()).folder(folder);
+    let spec = spec.retry({
+        let path = path.clone();
+        move |engine| relocate(engine, id, &path)
+    });
     Ok(jobs::start(engine, spec, move |engine, job| {
         let refuse = |why: String| Err(Error::new(ErrorKind::NotPossible, why));
+        job.plan(vec![Step::one(1.0, Phase::Scanning)]);
         loop {
             let items = records(engine)?;
             let mut item = find(engine, id)?;
@@ -393,7 +412,8 @@ pub(crate) fn remove(engine: &Arc<Inner>, id: CollectionId) -> Result<()> {
     let Some(hold) = jobs::take_over(engine, item.root()) else {
         return Err(Error::new(ErrorKind::Busy, "wait for the current task of this item to finish"));
     };
-    if item.is_present() && needs_recovery(engine, &item) {
+    // One that nobody can finish or undo must not keep the item here for ever.
+    if item.is_present() && needs_recovery(engine, &item) && !update::is_beyond_recovery(item.root()) {
         let message = "finish or undo the interrupted update before removing this item";
         return Err(Error::new(ErrorKind::RecoveryRequired, message));
     }

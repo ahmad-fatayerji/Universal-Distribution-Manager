@@ -5,10 +5,11 @@ use gpui_kit::component::button::Button;
 use gpui_kit::component::skeleton::Skeleton;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use udm_api::Failure;
+use udm_api::{ErrorKind, Failure};
 
-use crate::theme::{TextRole as _, dp, tokens};
-use crate::ui::{Tone, rows};
+use crate::theme::{FONT_MONO, TextRole as _, Tokens, dp, tokens};
+use crate::ui::list::surface;
+use crate::ui::{ButtonExt as _, Disclosure, Tone, icon};
 
 /// What will be here, in one sentence, and the way to get there.
 #[derive(IntoElement)]
@@ -46,23 +47,61 @@ impl RenderOnce for EmptyState {
                     .size(dp(56.0))
                     .mb(dp(8.0))
                     .rounded_full()
-                    .bg(t.muted)
+                    .bg(t.surface_sunken)
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(Icon::new(self.icon).size(dp(28.0)).text_color(t.secondary)),
+                    .child(Icon::new(self.icon).size(dp(28.0)).text_color(t.fg_muted)),
             )
             .child(div().text_section_title().child(self.title))
-            .child(div().max_w(dp(440.0)).text_body().text_color(t.secondary).child(self.text))
+            .child(div().max_w(dp(440.0)).text_body().text_color(t.fg_muted).child(self.text))
             .when(!self.actions.is_empty(), |state| {
                 state.child(div().flex().flex_wrap().justify_center().gap(dp(8.0)).pt(dp(12.0)).children(self.actions))
             })
     }
 }
 
-/// Something worth knowing next to what it is about: an icon, a title, one or
-/// two sentences, and what can be done about it. Not for errors; see
-/// [`ErrorNotice`].
+/// The frame of a callout: a glyph in its colour on a surface with a breath of
+/// the same colour, which is less than Veil's: a warning is not meant to be the
+/// brightest thing on a page.
+fn callout(id: ElementId, described: String, glyph: Icons, ink: Hsla, body: Div, t: &Tokens) -> Stateful<Div> {
+    div()
+        .id(id)
+        .role(Role::Group)
+        .aria_label(described)
+        .flex()
+        .gap(dp(10.0))
+        .py(dp(10.0))
+        .px(dp(12.0))
+        .rounded(px(8.0))
+        .bg(t.surface.blend(ink.opacity(0.04)))
+        .border_1()
+        .border_color(t.border.blend(ink.opacity(0.2)))
+        .child(div().flex_none().h(dp(20.0)).flex().items_center().child(icon(glyph, 16.0, ink)))
+        .child(body.flex_1().min_w_0())
+}
+
+/// What a callout says, and what can be done about it at the right, or below
+/// where there is no room.
+fn message(title: SharedString, text: Option<SharedString>, actions: Vec<AnyElement>, t: &Tokens) -> Div {
+    div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap_x(dp(16.0))
+        .gap_y(dp(8.0))
+        .child(
+            div()
+                .flex_1()
+                .min_w(dp(200.0))
+                .child(div().text_item_name().child(title))
+                .children(text.map(|text| div().text_support().text_color(t.fg_muted).child(text))),
+        )
+        .when(!actions.is_empty(), |body| body.child(div().flex().flex_none().gap(dp(8.0)).children(actions)))
+}
+
+/// Something worth knowing next to what it is about: a title, at most one
+/// sentence, and what can be done about it. Not for errors; see [`ErrorNotice`].
 #[derive(IntoElement)]
 pub struct Notice {
     id: ElementId,
@@ -107,55 +146,30 @@ impl Notice {
 impl RenderOnce for Notice {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = tokens(cx);
-        let ink = self.tone.color(&t);
-        // Only what needs attention is framed in its colour.
-        let edge = if self.tone == Tone::Warning { ink } else { t.border };
+        // News is neutral: in the accent colour it would look like a failure
+        // whenever the accent is red.
+        let ink = if self.tone == Tone::Info { t.fg_muted } else { self.tone.color(&t) };
         let described = match &self.text {
             Some(text) => format!("{}. {text}", self.title),
             None => self.title.to_string(),
         };
-        div()
-            .id(self.id)
-            .role(Role::Group)
-            .aria_label(described)
-            .flex()
-            .gap(dp(12.0))
-            .py(dp(12.0))
-            .px(dp(16.0))
-            .rounded(dp(10.0))
-            .bg(t.surface)
-            .border_1()
-            .border_color(edge)
-            .child(
-                div()
-                    .flex_none()
-                    .h(dp(22.0))
-                    .flex()
-                    .items_center()
-                    .child(Icon::new(self.icon).size(dp(20.0)).text_color(ink)),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap_x(dp(16.0))
-                    .gap_y(dp(8.0))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(dp(240.0))
-                            .child(div().text_item_name().child(self.title))
-                            .children(self.text.map(|text| div().text_support().text_color(t.secondary).child(text))),
-                    )
-                    .when(!self.actions.is_empty(), |body| {
-                        body.child(div().flex().flex_none().gap(dp(8.0)).children(self.actions))
-                    }),
-            )
+        let one_line = self.text.is_none();
+        callout(self.id, described, self.icon, ink, message(self.title, self.text, self.actions, &t), &t)
+            .when(one_line, |line| line.items_center())
             .test_support()
     }
+}
+
+/// What to do about a failure. Where a request was refused, only the engine's own
+/// words say why, and nobody can choose something better without them: they are
+/// said openly, not only under *Details*.
+pub fn advice(failure: &Failure) -> SharedString {
+    if failure.kind != ErrorKind::NotPossible {
+        return failure.advice.clone().into();
+    }
+    let mut letters = failure.detail.chars();
+    let first = letters.next().map(char::to_uppercase).into_iter().flatten();
+    format!("{}.", first.chain(letters).collect::<String>()).into()
 }
 
 type Retry = Box<dyn Fn(&mut Window, &mut App)>;
@@ -182,76 +196,78 @@ impl ErrorNotice {
 }
 
 impl RenderOnce for ErrorNotice {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = tokens(cx);
-        let open = window.use_keyed_state(self.id.clone(), cx, |_, _| false);
-        let shown = *open.read(cx);
-        let retry = self.retry.filter(|_| self.failure.can_retry);
-        div()
-            .id(self.id)
-            .role(Role::Alert)
-            .aria_label(format!("{}. {}", self.failure.title, self.failure.advice))
-            .flex()
-            .gap(dp(12.0))
-            .p(dp(16.0))
-            .rounded(dp(10.0))
-            .bg(t.surface)
-            .border_1()
-            .border_color(t.danger)
-            .child(
-                div()
-                    .flex_none()
-                    .h(dp(22.0))
-                    .flex()
-                    .items_center()
-                    .child(Icon::new(Icons::CircleAlert).size(dp(20.0)).text_color(t.danger)),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap(dp(12.0))
-                    .child(
-                        div()
-                            .child(div().text_item_name().child(self.failure.title.clone()))
-                            .child(div().text_body().text_color(t.secondary).child(self.failure.advice.clone())),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .gap(dp(8.0))
-                            .children(retry.map(|retry| {
-                                Button::new("retry").label("Try again").on_click(move |_, window, cx| retry(window, cx))
-                            }))
-                            .child(details_button(shown).on_click(move |_, _, cx| {
-                                open.update(cx, |shown, cx| {
-                                    *shown = !*shown;
-                                    cx.notify();
-                                })
-                            })),
-                    )
-                    .when(shown, |this| this.child(details_text(&self.failure, cx))),
-            )
+        let failure = self.failure;
+        let retry = self.retry.filter(|_| failure.can_retry).map(|retry| {
+            Button::new("retry")
+                .label("Try again")
+                .slim()
+                .on_click(move |_, window, cx| retry(window, cx))
+                .into_any_element()
+        });
+        let advice = advice(&failure);
+        let described = format!("{}. {advice}", failure.title);
+        // A refusal has said everything already.
+        let details = (failure.kind != ErrorKind::NotPossible).then(|| FailureDetails {
+            id: self.id.clone(),
+            text: failure.detail.into(),
+            about: None,
+        });
+        let said = message(failure.title.into(), Some(advice), retry.into_iter().collect(), &t);
+        let body = div().flex().flex_col().gap(dp(4.0)).child(said).children(details);
+        callout(self.id, described, Icons::CircleAlert, t.danger, body, &t).role(Role::Alert).test_support()
     }
 }
 
-pub(super) fn details_button(shown: bool) -> Button {
-    Button::new("details").label(if shown { "Hide details" } else { "Details" }).icon(if shown {
-        Icons::ChevronUp
-    } else {
-        Icons::ChevronDown
-    })
+/// The technical message of a failure, for a person who helps, behind *Details*.
+#[derive(IntoElement)]
+pub struct FailureDetails {
+    id: ElementId,
+    text: SharedString,
+    about: Option<String>,
 }
 
-/// The technical message, for a person who helps.
-pub(super) fn details_text(failure: &Failure, cx: &App) -> Div {
-    div().p(dp(12.0)).rounded(dp(6.0)).bg(tokens(cx).muted).text_support().child(failure.detail.clone())
+impl FailureDetails {
+    pub fn new(id: impl Into<ElementId>, failure: &Failure) -> Self {
+        Self { id: id.into(), text: failure.detail.clone().into(), about: None }
+    }
+
+    /// What failed, for assistive technology, in a list of failures.
+    pub fn about(mut self, about: impl Into<String>) -> Self {
+        self.about = Some(about.into());
+        self
+    }
 }
 
-/// Placeholder rows that keep the layout while data loads. They appear only
-/// after 200 ms, so a quick load does not flash.
+impl RenderOnce for FailureDetails {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let open = window.use_keyed_state(self.id, cx, |_, _| false);
+        let shown = *open.read(cx);
+        let toggle = Disclosure::new("details", "Details", shown)
+            .accessible_name(self.about.map_or_else(|| "Details".into(), |about| format!("Details: {about}")))
+            .on_toggle(move |_, _, cx| {
+                open.update(cx, |shown, cx| {
+                    *shown = !*shown;
+                    cx.notify();
+                })
+            });
+        let text = shown.then(|| {
+            div()
+                .w_full()
+                .pl(dp(20.0))
+                .font_family(FONT_MONO)
+                .text_size(dp(12.0))
+                .line_height(dp(18.0))
+                .text_color(tokens(cx).fg_muted)
+                .child(self.text)
+        });
+        div().flex().flex_col().items_start().child(toggle).children(text)
+    }
+}
+
+/// Rows of a [`super::List`] that are still to come. They appear only after
+/// 200 ms, so a quick load does not flash.
 #[derive(IntoElement)]
 pub struct SkeletonRows {
     count: usize,
@@ -280,30 +296,19 @@ impl RenderOnce for SkeletonRows {
         if !due.read(cx).passed {
             return frame;
         }
-        frame.child(rows(
-            (0..self.count).map(|at| {
-                // Uneven widths look like text rather than like bars.
-                let width = [220.0, 164.0, 252.0, 190.0][at % 4];
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(dp(12.0))
-                    .h(dp(48.0))
-                    .child(Skeleton::new().flex_none().size(dp(40.0)).rounded(dp(8.0)))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .gap(dp(8.0))
-                            .child(Skeleton::new().h(dp(14.0)).w(dp(width)).max_w_full())
-                            .child(Skeleton::new().h(dp(12.0)).w(dp(width * 1.4)).max_w_full()),
-                    )
-                    .child(Skeleton::new().flex_none().h(dp(32.0)).w(dp(112.0)))
-            }),
-            cx,
-        ))
+        frame.child(surface(cx).children((0..self.count).map(|at| {
+            // Uneven widths look like text rather than like bars.
+            let width = [164.0, 128.0, 208.0, 148.0][at % 4];
+            div()
+                .flex()
+                .items_center()
+                .gap(dp(12.0))
+                .h(dp(44.0))
+                .px(dp(12.0))
+                .child(Skeleton::new().flex_none().size(dp(16.0)).rounded(px(4.0)))
+                .child(div().flex_1().min_w_0().child(Skeleton::new().h(dp(12.0)).w(dp(width)).max_w_full()))
+                .child(Skeleton::new().flex_none().h(dp(10.0)).w(dp(64.0)))
+        })))
     }
 }
 

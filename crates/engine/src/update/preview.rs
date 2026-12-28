@@ -15,7 +15,7 @@ use udm_core::{
 use udm_transactions::{Preflight, managed_base, preflight};
 
 use super::sources::{Needs, is_reachable};
-use super::{disk, recovery};
+use super::{disk, recovery, speeds};
 use crate::items;
 use crate::jobs::JobContext;
 use crate::patches::Statements;
@@ -116,7 +116,11 @@ pub(super) fn compute(engine: &Arc<Inner>, source: &UpdateSource, job: &JobConte
         (Some(installed), Some(patch)) if installed.build_id() == patch.header().base => patch.header().base,
         _ => managed.build_id(),
     });
-    let from_label = label(engine, &target, from, &[])?;
+    // A new or empty folder holds no version that could be named.
+    let from_label = match recorded.and_then(|r| r.base_build) {
+        None if found.files.is_empty() => None,
+        _ => Some(label(engine, &target, from, &[])?),
+    };
     let said = target.said.as_ref().map(Statements::all).unwrap_or_default();
     let to_label = label(engine, &target, to, &said)?;
 
@@ -182,7 +186,7 @@ pub(super) fn compute(engine: &Arc<Inner>, source: &UpdateSource, job: &JobConte
         download_bytes,
         full_size,
         reused_bytes: full_size.saturating_sub(needed),
-        estimated_seconds: None,
+        estimated_seconds: speeds::measured(engine).estimate(download_bytes, plan.stats.staging_bytes),
         disk: disk::needs(engine, &target, &plan, &room, download_bytes, &history)?,
         added: change_list(changes.added.iter(), new),
         modified: change_list(changes.modified.iter(), new),
@@ -250,7 +254,7 @@ fn label(engine: &Inner, target: &Target, build: BuildId, more: &[udm_core::Vers
     versions::label_with(engine, target.collection(), build, more)
 }
 
-fn nothing(source: &UpdateSource, target: &Target, from: VersionLabel, to: VersionLabel) -> UpdatePreview {
+fn nothing(source: &UpdateSource, target: &Target, from: Option<VersionLabel>, to: VersionLabel) -> UpdatePreview {
     let size = target.applied.total_size();
     UpdatePreview {
         id: PreviewId(0),

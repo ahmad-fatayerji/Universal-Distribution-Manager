@@ -267,7 +267,7 @@ impl Backend for Engine {
         versions::list(&self.inner, id)
     }
     fn edit_version(&self, id: CollectionId, build: BuildId, edit: VersionEdit) -> Result<()> {
-        versions::edit::edit_version(&self.inner, id, build, edit)
+        versions::edit::edit_version(&self.inner, id, build, edit)?.answer()
     }
     fn relate_versions(
         &self,
@@ -297,6 +297,13 @@ impl Backend for Engine {
         keeping::clean_up(&self.inner, id)
     }
 
+    fn remove_kept_version(&self, id: CollectionId, build: BuildId) -> Result<JobId> {
+        keeping::remove_kept_version(&self.inner, id, build)
+    }
+
+    fn preview_import(&self, item: CollectionId, from: PackageSource) -> Result<JobId> {
+        packages::preview_import(&self.inner, item, from)
+    }
     fn packages(&self, id: CollectionId) -> Result<Vec<PackageInfo>> {
         packages::packages(&self.inner, id)
     }
@@ -394,6 +401,12 @@ impl Backend for Engine {
     }
     fn cancel_job(&self, id: JobId) -> Result<()> {
         jobs::cancel(&self.inner, id)
+    }
+    fn retry_job(&self, id: JobId) -> Result<JobId> {
+        jobs::retry(&self.inner, id)
+    }
+    fn dismiss_job(&self, id: JobId) -> Result<()> {
+        jobs::dismiss(&self.inner, id)
     }
     fn clear_finished_jobs(&self) -> Result<()> {
         jobs::clear_finished(&self.inner)

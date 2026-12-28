@@ -1,17 +1,16 @@
 //! Replacing expensive parts of a plan with per-file deltas.
 
 use std::collections::HashMap;
-use std::path::Path;
 use std::sync::Mutex;
 use std::sync::atomic::AtomicBool;
 
 use udm_core::limits::MAX_BLOB_BYTES;
 use udm_core::plan::DeltaCodec;
 use udm_core::{
-    BlobRef, BlobSink, ContentHash, Error, FileEntry, FilePlan, Manifest, OpContext, Phase, Progress, RelPath, Result,
-    Segment, UpdatePlan,
+    BlobRef, BlobSink, ContentHash, Error, FileEntry, FilePlan, FileTree, Manifest, OpContext, Phase, Progress,
+    RelPath, Result, Segment, UpdatePlan,
 };
-use udm_platform::{SafeRoot, seek_penalty};
+use udm_platform::seek_penalty;
 
 use crate::attempt::{Attempt, Job, Old, Part, Scratch, Worker, fresh_bytes, old_bytes};
 use crate::compress::Effort;
@@ -28,7 +27,7 @@ pub enum OldData<'a> {
     /// Rolling signatures of base files.
     Signatures(&'a SignatureSet),
     /// The base version itself. The parts used are checked against the manifest.
-    Folder(&'a Path),
+    Files(&'a dyn FileTree),
 }
 
 /// And save at least this much.
@@ -88,14 +87,14 @@ pub fn refine(
     mut plan: UpdatePlan,
     base: &Manifest,
     target: &Manifest,
-    target_root: &Path,
+    target_files: &dyn FileTree,
     old: OldData,
     effort: Effort,
     out: &dyn BlobSink,
     ctx: &OpContext,
 ) -> Result<UpdatePlan> {
-    let old_root = match old {
-        OldData::Folder(path) => Some(SafeRoot::open(path)?),
+    let old_files = match old {
+        OldData::Files(files) => Some(files),
         _ => None,
     };
     let signatures = match old {
@@ -105,26 +104,25 @@ pub fn refine(
         }
         _ => None,
     };
-    if old_root.is_none() && signatures.is_none() {
+    if old_files.is_none() && signatures.is_none() {
         return Ok(plan);
     }
-    let (jobs, parts) = jobs(&plan, base, target, old_root.as_ref(), signatures, effort)?;
+    let (jobs, parts) = jobs(&plan, base, target, old_files, signatures, effort)?;
     if jobs.is_empty() {
         return Ok(plan);
     }
-    let target_root = SafeRoot::open(target_root)?;
-    let slow = |root: &SafeRoot| seek_penalty(root.path()) == Some(true);
+    let slow = |files: &dyn FileTree| files.folder().is_some_and(|folder| seek_penalty(folder) == Some(true));
     let ordered = Ordered {
         threads: effort.threads(),
         budget: BUDGET,
-        one_reader: slow(&target_root) || old_root.as_ref().is_some_and(slow),
+        one_reader: slow(target_files) || old_files.is_some_and(slow),
     };
     let mut users = blob_users(&plan, &jobs);
     let mut progress = Progress::new(Phase::Compressing);
     progress.total_bytes = Some(jobs.iter().map(|j| j.fresh).sum());
     progress.total_items = Some(jobs.len() as u64);
 
-    let worker = Worker { target_root: &target_root, effort, ctx };
+    let worker = Worker { target_files, effort, ctx };
     let mut candidate = Candidate::default();
     ordered.run(
         parts.len(),
@@ -259,7 +257,7 @@ fn jobs<'a>(
     plan: &UpdatePlan,
     base: &'a Manifest,
     target: &'a Manifest,
-    old_root: Option<&'a SafeRoot>,
+    old_files: Option<&'a dyn FileTree>,
     signatures: Option<&'a SignatureSet>,
     effort: Effort,
 ) -> Result<(Vec<Job<'a>>, Vec<Part>)> {
@@ -296,8 +294,8 @@ fn jobs<'a>(
         }
         let Some(pieces) = pieces(entry, source, segments) else { continue };
         let compare_up_to = if effort == Effort::Maximum { PREFIX_LIMIT } else { SMALL };
-        let whole = old_root.is_some() && entry.size.max(source.size) <= compare_up_to;
-        let old = match (old_root, signatures) {
+        let whole = old_files.is_some() && entry.size.max(source.size) <= compare_up_to;
+        let old = match (old_files, signatures) {
             (Some(root), _) => {
                 let search_all = effort == Effort::Maximum || old_bytes(&pieces) >= source.size;
                 if whole || search_all && source.size <= SEARCHED_WHOLE {

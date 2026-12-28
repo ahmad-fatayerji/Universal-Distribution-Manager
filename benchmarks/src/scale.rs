@@ -8,6 +8,9 @@ use udm_core::{
 };
 use udm_delta::{Effort, OldData};
 use udm_patch::{PatchFile, PatchInputs, create};
+use udm_platform::SafeRoot;
+
+use crate::remove_previous;
 
 /// `files` files of `chunks` chunks each. With `changed > 0`, one chunk in
 /// `changed` differs from the version made with 0.
@@ -65,12 +68,14 @@ pub fn print(files: usize, chunks: usize) -> Result<()> {
     // Equal versions need no content, so this is the cost of the metadata.
     let dir = tempfile::tempdir().expect("a temporary folder");
     let path = dir.path().join("update.udmpatch");
+    let no_files = SafeRoot::open(dir.path())?;
     let mut bytes = 0;
     timed("create a patch without content", &mut || {
+        remove_previous(&path)?;
         let inputs = PatchInputs {
             base: &target,
             target: &target,
-            target_root: dir.path(),
+            target_files: &no_files,
             old: OldData::None,
             effort: Effort::Balanced,
             claims: Vec::new(),

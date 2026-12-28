@@ -3,11 +3,13 @@
 //! missing data comes from.
 
 use std::collections::HashMap;
+use std::io::{Read, Seek};
+use std::path::Path;
 use std::sync::RwLock;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{ContentHash, Error, ErrorKind, OpContext, Result};
+use crate::{ContentHash, Error, ErrorKind, OpContext, RelPath, Result};
 
 /// A chunk, or an encoded per-file delta, identified by the hash of its bytes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -40,6 +42,23 @@ pub trait BlobSink: Send + Sync {
 
     /// Returns once everything stored so far survives a power loss.
     fn flush(&self) -> Result<()>;
+}
+
+/// A file of a [`FileTree`], read at any position.
+pub trait TreeFile: Read + Seek + Send {}
+
+impl<T: Read + Seek + Send> TreeFile for T {}
+
+/// The files of one version, wherever their content is: in a folder, or put
+/// together from stored blocks. Whoever reads them checks what it gets against
+/// the version's file list.
+pub trait FileTree: Send + Sync {
+    /// [`ErrorKind::NotFound`] if the file cannot be had. A later read error
+    /// may carry an [`Error`] inside the [`std::io::Error`].
+    fn open(&self, path: &RelPath) -> Result<Box<dyn TreeFile>>;
+
+    /// The folder most of it is read from, if any, to tell how its drive reads.
+    fn folder(&self) -> Option<&Path>;
 }
 
 /// Checks bytes against a reference.

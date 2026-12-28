@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use udm_api::{
     AddFolder, Backend, ConflictChoice, CreatePatch, InstallRequest, ItemStatus, JobKind, JobOutcome, JobState,
-    PatchBase, Preset, UpdateSource,
+    PatchBase, PatchTarget, Preset, UpdateSource,
 };
 use udm_core::testkit::{TEST_CHUNKING, Tree, random_bytes};
 use udm_core::{BuildId, CollectionId, DeviceId, ErrorKind, Manifest, OpContext, Phase, RelPath, TrackedScope};
@@ -314,7 +314,9 @@ fn a_folder_with_an_interrupted_update_waits_for_the_user() {
     assert_eq!(t.item(id).status, ItemStatus::NeedsRecovery);
     let JobState::Failed(failure) = t.finish(t.engine.scan(id).unwrap()) else { panic!() };
     assert_eq!(failure.kind, ErrorKind::RecoveryRequired);
-    assert_eq!(t.engine.remove_item(id).unwrap_err().kind(), ErrorKind::RecoveryRequired);
+    // Nobody can finish or undo it, so there is nothing to wait for.
+    t.engine.remove_item(id).unwrap();
+    assert!(transaction.join("record").is_file(), "the folder stays as it is");
 }
 
 #[test]
@@ -672,7 +674,7 @@ fn what_an_update_wrote_is_not_read_again() {
     let other = t.folder("other", &two);
     let output = t.path("two.udmpatch");
     let patch = CreatePatch {
-        new_folder: other,
+        new: PatchTarget::Folder(other),
         base: PatchBase::KnownVersion { item: id, build: one.manifest(TEST_CHUNKING).build_id() },
         output: output.clone(),
         preset: Preset::Fast,

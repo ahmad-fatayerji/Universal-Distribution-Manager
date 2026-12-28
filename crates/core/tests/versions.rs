@@ -81,6 +81,24 @@ fn a_peer_cannot_declare_itself_official() {
 }
 
 #[test]
+fn a_user_can_correct_a_release_of_their_own_but_not_that_of_somebody_else() {
+    let released = |text: &str, contributor, at| {
+        let claim = claim(number(text), Confidence::Official, contributor, at);
+        VersionClaim { source: MetadataSource::Release, ..claim }
+    };
+    let said = |at| claim(number("1.4.2"), Confidence::UserConfirmed, None, at);
+    let shown = |claims: &[VersionClaim]| {
+        let description = describe(build(1), claims);
+        (description.number.unwrap().value, description.conflicts.len())
+    };
+    assert_eq!(shown(&[released("1.4", None, 5), said(5)]), ("1.4.2".into(), 0));
+    assert_eq!(shown(&[released("1.4.3", None, 6), said(5)]).0, "1.4.3", "it was signed after that");
+    let same = describe(build(1), &[released("1.4.2", None, 5), said(5)]).number.unwrap();
+    assert_eq!(same.confidence, Confidence::Official, "the user agrees with what was signed");
+    assert_eq!(shown(&[released("1.4", Some(9), 5), said(6)]).0, "1.4");
+}
+
+#[test]
 fn corrections_replace_only_the_same_contributors_claim() {
     let mut claims = Vec::new();
     assert!(record_claim(&mut claims, claim(number("1.0"), Confidence::UserConfirmed, None, 1)));

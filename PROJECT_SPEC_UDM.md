@@ -11,7 +11,9 @@
 
 ## 1. Product vision
 
-Build a native desktop application that makes updating, distributing and retaining large installations as easy as sharing a folder. A user should be able to download or build a new release, share it with friends, and let their friends update existing installations without repeatedly downloading the entire release.
+Build a native desktop application that makes patching, updating and retaining large folders easy. A user should be able to turn any two versions on their own computer into a small patch, apply such a patch safely, and go back to an earlier version at any time. Whoever wants to can also exchange versions with friends without repeatedly downloading the entire release.
+
+The application is complete for one person on one computer, offline and without an identity. Sharing builds on top of that; it is optional, off by default and never in the foreground.
 
 Games are the primary use case, including Steam games, standalone games and private development builds such as Project Meridian. The core engine must also work unchanged with arbitrary files and directories: software, packaged applications, assets, datasets and other binary content.
 
@@ -25,6 +27,7 @@ Correctness, recoverability, user control and authorization are non-negotiable. 
 
 ### 1.1 Product principles
 
+- Useful alone: everything except the exchange with others works on one computer without a network.
 - Download once; update incrementally thereafter.
 - Reuse local data before requesting it over the network.
 - Store only the historical data the user chooses to retain.
@@ -107,16 +110,16 @@ Provide technical controls only in advanced settings and diagnostics. Do not for
 
 ### 3.2 Navigation
 
-Use a small, consistent set of primary navigation areas:
+The window works like a browser or an editor: a home tab, one tab per open folder or patch, a status bar, and one side panel at a time. There is no sidebar with areas.
 
-- **Library:** registered folders, version, current status, update/share actions, and items shared with you that have no local folder yet.
-- **Friends & groups:** trusted devices, shared folders, invitations, access management.
-- **Transfers:** downloads, uploads, progress, pause/resume, errors and history.
-- **Settings:** storage, network, appearance, application updates and advanced options.
+- **Home:** three actions, *Create a patch*, *Apply a patch* and *Add a folder*, and below them the folders with the name of their version.
+- **New patch / Apply a patch:** pages of their own, since they are the main work.
+- **A folder's tab:** its versions, add-ons and excluded files; creating a patch and sharing start here.
+- **Activity** (side panel, opened from the status bar): what is running and what has finished.
+- **People** (side panel): friends, groups, invitations and folders on offer. Empty and quiet until sharing is turned on.
+- **Settings** (dialog): appearance, storage, sharing, application updates and advanced options.
 
-Place version history (3.5), profiles (9.6), release notes, check files and storage details on the relevant library item's detail screen. Provide an offline patch creation/import flow accessible from the library or a simple tools menu.
-
-The precise visual identity, layout and interaction design are to be prototyped before implementation. Do not clone an existing proprietary interface.
+The visual identity follows the owner's application Veil: neutral greys, the Windows accent colour, few and large elements, much space. `docs/design/MASTER.md` is binding. Prefer leaving something out over explaining it: a screen answers one question, says only what is not normal, and keeps everything else one click away.
 
 ### 3.3 Essential workflows
 
@@ -128,6 +131,21 @@ The precise visual identity, layout and interaction design are to be prototyped 
 4. The folder becomes available for updates, sharing and version management.
 
 Registration does not move, copy, rename or duplicate existing content. Name and path are the only required inputs. Optional integrations are detected automatically; no mandatory type field.
+
+**Create a patch**
+
+1. Choose two versions that are on this computer. Each side is a folder, or a version of a registered folder whose files are here, installed or kept. The old side can also be an exported file list when its files are elsewhere.
+2. Choose where to save it; everything else has a sensible default. The two sides can be swapped.
+3. The application creates one standalone file and says how small it is compared with the whole version. Two identical versions produce no patch and a plain explanation.
+
+Neither side needs to be registered, and nothing is registered, copied or changed by creating a patch.
+
+**Apply a patch**
+
+1. Open a patch and select the folder it is for; a registered folder that fits is suggested.
+2. The application verifies compatibility, previews the change and installs it.
+
+Both work without connectivity, identity or a network service.
 
 **Share my version**
 
@@ -145,15 +163,6 @@ Registration does not move, copy, rename or duplicate existing content. Name and
 5. Confirm with Receive this version (Update when the new version is known to be newer, Go back to when it is known to be older); download, reconstruct and verify happen automatically.
 
 Any member who is authorized to publish may offer a version; there is no fixed publisher. When another member has a different build, offer Share my version and Receive this version with equal weight, and list other available versions. Do not preselect the newest. Upgrades, downgrades, divergent builds, nonconsecutive builds and unknown versions all use the same workflow. Nothing is installed without approval unless the user explicitly enabled automatic updates from a named, trusted publisher (11.1).
-
-**Offline patch**
-
-1. Publisher selects a target directory and either an older directory or an exported file-list/manifest.
-2. Application creates a standalone patch.
-3. Recipient opens the patch and selects the existing directory.
-4. Application verifies compatibility, previews changes and installs.
-
-Offline operation must not require connectivity, identity registration or a network service.
 
 ### 3.4 Defaults and accessibility
 
@@ -549,7 +558,7 @@ Matching and sharing always use the base version: a folder with an active profil
 
 ### 9.6 User experience
 
-The item's Profiles tab lists *Original files* first, then the user's profiles, as a single choice with the active one marked. A profile shows its add-ons in order, each with a switch. Add-ons that do not fit are off with the reason; protected ones offer only removal. Changes to the active profile are applied with one button through the normal preview.
+The Add-ons view of a folder's tab lists *Original files* first, then the user's profiles, as a single choice with the active one marked. A profile shows its add-ons in order, each with a switch. Add-ons that do not fit are off with the reason; protected ones offer only removal. Changes to the active profile are applied with one button through the normal preview.
 
 ---
 
