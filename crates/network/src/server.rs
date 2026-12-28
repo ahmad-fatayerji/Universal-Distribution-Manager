@@ -135,7 +135,7 @@ async fn handle(core: &Arc<Core>, link: &Arc<Link>, mut send: SendStream, mut re
 }
 
 fn source(host: &dyn crate::Host, device: DeviceId, collection: CollectionId) -> Option<Arc<dyn BlobSource>> {
-    host.authorize(&device, collection).then(|| host.blobs(collection)).flatten()
+    host.authorize(&device, collection).then(|| host.blobs_for(&device, collection)).flatten()
 }
 
 fn availability(source: &dyn BlobSource, blobs: &[BlobRef]) -> Vec<u8> {
@@ -199,7 +199,7 @@ async fn manifest(
     let _place = core.manifests.acquire().await.map_err(network)?;
     let (host, device) = (core.host.clone(), link.device);
     let found = blocking(move || match host.authorize(&device, collection) {
-        true => host.manifest(collection, build),
+        true => host.manifest_for(&device, collection, build),
         false => Ok(None),
     })
     .await?;

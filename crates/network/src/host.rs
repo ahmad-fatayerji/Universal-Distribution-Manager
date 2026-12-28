@@ -85,6 +85,18 @@ pub trait Host: Send + Sync + 'static {
         None
     }
 
+    /// [`Host::manifest`] where what there is depends on who asks.
+    fn manifest_for(&self, device: &DeviceId, collection: CollectionId, build: BuildId) -> Result<Option<Vec<u8>>> {
+        let _ = device;
+        self.manifest(collection, build)
+    }
+
+    /// [`Host::blobs`] where what may be had depends on who asks.
+    fn blobs_for(&self, device: &DeviceId, collection: CollectionId) -> Option<Arc<dyn BlobSource>> {
+        let _ = device;
+        self.blobs(collection)
+    }
+
     /// Answers an opaque group-log or metadata exchange from a known device.
     fn sync(&self, device: &DeviceId, request: &[u8]) -> Result<Vec<u8>> {
         let _ = (device, request);
