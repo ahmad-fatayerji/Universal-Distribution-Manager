@@ -377,6 +377,8 @@ async fn a_patch_saved_under_a_name_that_is_taken_gets_a_number(cx: &mut TestApp
 #[gpui_kit::test]
 async fn closing_while_work_runs_asks_first(cx: &mut TestAppContext) {
     let app = App::open(cx, 900.0).await;
+    // Without a tray closing is quitting.
+    app.tray.gone.set(true);
     let (item, build) = app.version("V1.4.2");
     app.dialog(cx, Dialog::Preview(UpdateSource::Version { item, build }));
     app.advance(cx, 1.0);
@@ -389,12 +391,12 @@ async fn closing_while_work_runs_asks_first(cx: &mut TestAppContext) {
         closed
     };
     assert!(!close(cx));
-    assert!(app.shows(cx, "Close UDM"));
+    assert!(app.shows(cx, "Quit UDM"));
     app.press(cx, "enter");
     assert!(!app.has_dialog(cx), "Cancel has the focus");
     assert!(!close(cx));
     // By hand: the usual click draws again, and there is no window to draw then.
-    let button = app.find(cx, "Close UDM").expect("the way on");
+    let button = app.find(cx, "Quit UDM").expect("the way on");
     cx.update_window(app.window, |_, window, cx| {
         window.pointer_down(button.bounds().center(), MouseButton::Left, cx);
         window.pointer_up(button.bounds().center(), MouseButton::Left, cx);

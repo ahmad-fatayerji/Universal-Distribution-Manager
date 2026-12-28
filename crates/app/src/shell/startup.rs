@@ -28,7 +28,7 @@ fn failure(error: &Error) -> Failure {
         ErrorKind::Busy => {
             failure.title = "UDM is already running".into();
             failure.advice =
-                "Use the window that is open, or close it and try again. If you cannot find it, restart your PC."
+                "Use the window that is open, or quit UDM from its icon beside the clock and try again. If you cannot find it, restart your PC."
                     .into();
         }
         ErrorKind::Database | ErrorKind::Corrupted | ErrorKind::Malformed => {

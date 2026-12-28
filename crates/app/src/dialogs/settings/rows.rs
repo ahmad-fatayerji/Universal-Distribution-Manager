@@ -41,12 +41,12 @@ pub fn row(label: impl Into<SharedString>, help: Option<SharedString>, control: 
         .flex_wrap()
         .items_center()
         .justify_between()
-        .gap_x(dp(20.0))
+        .gap_x(dp(12.0))
         .gap_y(dp(8.0))
         .child(
             div()
-                .flex_1()
-                .min_w(dp(150.0))
+                // A name alone keeps to its line, and only a longer text gives way.
+                .map(|name| if help.is_some() { name.flex_1().min_w(dp(150.0)) } else { name.flex_auto() })
                 .flex()
                 .flex_col()
                 .gap(dp(3.0))

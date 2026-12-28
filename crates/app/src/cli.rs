@@ -11,6 +11,10 @@ use udm_api::{TextScale, ThemeChoice};
 /// updater does.
 pub const DATA_VARIABLE: &str = "UDM_DATA";
 
+/// Says the same as `--background` to an app that is started without arguments:
+/// one that the updater brings back after being quit from the tray stays there.
+pub const BACKGROUND_VARIABLE: &str = "UDM_BACKGROUND";
+
 /// The data folder that `value`, taken from the environment, asks for.
 pub fn data_from(value: Option<OsString>, demo: bool) -> Option<PathBuf> {
     value.filter(|folder| !demo && !folder.is_empty()).map(PathBuf::from)
@@ -49,9 +53,12 @@ pub struct Cli {
     pub size: Option<(f32, f32)>,
     #[arg(long, default_value = "calm")]
     pub demo_state: DemoState,
-    /// Open without taking focus.
+    /// Start in the tray, without a window.
     #[arg(long)]
     pub background: bool,
+    /// Open the window without taking the focus.
+    #[arg(long)]
+    pub no_focus: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]

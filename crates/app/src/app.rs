@@ -17,7 +17,8 @@ use udm_api::{Backend, Error, Settings};
 use udm_engine::AppStart;
 
 use crate::backend::{Data, Lifecycle, Opened, Opener};
-use crate::cli::{Cli, DATA_VARIABLE};
+use crate::cli::{BACKGROUND_VARIABLE, Cli, DATA_VARIABLE};
+use crate::desktop::{self, TrayEvent, behaviour};
 use crate::instance::{self, Listener, PipeInstances, Request, Startup};
 use crate::shell::session::{self, Session};
 use crate::shell::{Ready, Shell, Start, StartupScreen};
@@ -133,6 +134,11 @@ struct Running {
     receiving: Option<Task<()>>,
     /// The engine, once it is open: it is owed an end.
     lifecycle: Option<Arc<Lifecycle>>,
+    /// Hands what is asked through the tray to the window. Dropped with it.
+    tray: Option<Task<()>>,
+    /// The window was in the tray when it was closed, and the app comes back the
+    /// same way if an update restarts it.
+    was_hidden: bool,
 }
 
 type Main = Rc<RefCell<Running>>;
@@ -164,6 +170,10 @@ pub fn run(mut cli: Cli) {
     let absolute = |path: std::path::PathBuf| std::path::absolute(&path).unwrap_or(path);
     cli.file = cli.file.map(absolute);
     cli.data = cli.data.or_else(|| crate::cli::data_from(std::env::var_os(DATA_VARIABLE), cli.demo)).map(absolute);
+    cli.background |= std::env::var_os(BACKGROUND_VARIABLE).is_some();
+    // Meant for this start alone, and not for what is started from here.
+    // SAFETY: nothing else runs yet that could read the environment.
+    unsafe { std::env::remove_var(BACKGROUND_VARIABLE) };
     let (sender, mut requests) = mpsc::channel(WAITING_REQUESTS);
     let claim = if cli.demo {
         Claim::Settled
@@ -200,18 +210,22 @@ pub fn run(mut cli: Cli) {
         main.borrow_mut().receiving = Some(receiving);
         start(cli, open, main, cx);
     });
-    finish(ended.borrow().lifecycle.as_deref());
+    let ended = ended.borrow();
+    finish(ended.lifecycle.as_deref(), ended.was_hidden);
 }
 
 /// After the last window: nothing of the engine keeps running, and what replaces
 /// the app's own files gets its turn.
-fn finish(lifecycle: Option<&Lifecycle>) {
+fn finish(lifecycle: Option<&Lifecycle>, quietly: bool) {
     let Some(lifecycle) = lifecycle else { return };
     lifecycle.close();
-    if let Some(mut updater) = lifecycle.successor()
-        && let Err(error) = updater.spawn()
-    {
-        tracing::error!(%error, "the updater could not be started");
+    if let Some(mut updater) = lifecycle.successor() {
+        if quietly {
+            updater.env(BACKGROUND_VARIABLE, "1");
+        }
+        if let Err(error) = updater.spawn() {
+            tracing::error!(%error, "the updater could not be started");
+        }
     }
 }
 
@@ -265,6 +279,8 @@ fn start(cli: Cli, open: Opener, main: Main, cx: &mut App) {
 fn show_startup_screen(cli: Cli, error: Error, open: Opener, main: Main, cx: &mut App) {
     let (options, theme, text_scale) = (window_options(&cli, cx), cli.theme, cli.text_scale);
     let shown = main.clone();
+    // The user has a window now, and whoever tries again wants to see the app.
+    let cli = Cli { background: false, ..cli };
     let ready: Ready = Rc::new(move |opened, window, cx| match opened {
         Opened::Ready(data) => {
             let shown = show_app(cli.clone(), data, main.clone(), cx);
@@ -295,27 +311,34 @@ fn show_startup_screen(cli: Cli, error: Error, open: Opener, main: Main, cx: &mu
 }
 
 fn show_app(cli: Cli, data: Data, main: Main, cx: &mut App) -> Task<()> {
-    if let Some(lifecycle) = data.lifecycle.clone() {
-        main.borrow_mut().lifecycle = Some(lifecycle.clone());
-        // Also when Windows shuts down or signs out, which ends the process
-        // without coming back to `run`. Waited for here: Windows may end it as
-        // soon as this returns. Otherwise the window has gone by now, and the
-        // engine is closed.
-        let running = main.clone();
-        cx.on_app_quit(move |cx| {
-            let window = running.borrow().window;
+    main.borrow_mut().lifecycle.clone_from(&data.lifecycle);
+    // Also when Windows shuts down or signs out, which ends the process without
+    // coming back to `run`. Waited for here: Windows may end it as soon as this
+    // returns. Otherwise the window has gone by now, and the engine is closed.
+    let running = main.clone();
+    cx.on_app_quit(move |cx| {
+        let (window, lifecycle) = {
+            let running = running.borrow();
+            (running.window, running.lifecycle.clone())
+        };
+        if let Some(lifecycle) = lifecycle {
             if let Some(window) = window {
                 let reason = "Tasks are being stopped safely, so that your folders stay in order.";
                 let _ = window.update(cx, |_, window, _| system::hold_shutdown(window, reason));
             }
             lifecycle.close();
-            async {}
-        })
-        .detach();
-    }
+        }
+        // Takes the icon from the tray, however the app ends. Last: the taskbar may
+        // be ending too, and take its time to answer.
+        cx.set_global(desktop::Desktop::default());
+        async {}
+    })
+    .detach();
     let source = data.backend.clone();
     // Sample data leaves nothing behind.
     let demo = cli.demo;
+    let (events, asked) = mpsc::unbounded();
+    let desktop = desktop::real(demo, cli.data.is_some(), events);
     let settings = cx.background_spawn(async move { source.settings().ok() });
     // A small file of our own: waited for however long the engine takes, so that
     // the tabs are never dropped because it is slow.
@@ -343,7 +366,12 @@ fn show_app(cli: Cli, data: Data, main: Main, cx: &mut App) -> Task<()> {
                 (start.session, start.restored) = (Some(path), restored);
             }
             init_services(data.backend, settings, cx);
-            let options = window_options(&cli, cx);
+            // At the sign-in the taskbar may still be on its way.
+            let has_tray = desktop.tray.is_there() || desktop.tray.is_awaited();
+            start.hidden = behaviour::starts_hidden(cli.background, cli.file.is_some(), has_tray);
+            cx.set_global(desktop);
+            let mut options = window_options(&cli, cx);
+            options.show = !start.hidden;
             gpui_kit::open_window(options, cx, move |window, cx| {
                 window.set_window_title("UDM");
                 cx.new(|cx| Shell::new(start, window, cx))
@@ -351,7 +379,10 @@ fn show_app(cli: Cli, data: Data, main: Main, cx: &mut App) -> Task<()> {
         });
         match window.await {
             Ok((window, shell)) => {
-                cx.update(|cx| follow_system(window, shell.clone(), cx));
+                cx.update(|cx| {
+                    follow_system(window, shell.clone(), cx);
+                    main.borrow_mut().tray = Some(follow_tray(asked, window, &shell, &main, cx));
+                });
                 if let Some(lifecycle) = data.lifecycle {
                     cx.update(|cx| confirm_started(lifecycle, window, shell.clone(), cx));
                 }
@@ -365,6 +396,41 @@ fn show_app(cli: Cli, data: Data, main: Main, cx: &mut App) -> Task<()> {
                 }
             }
             Err(error) => cx.update(|cx| end_without_window(error, cx)),
+        }
+    })
+}
+
+/// Hands what is asked through the tray to the window, and keeps how the window
+/// was last, for [`finish`]. Other starts are not received any more once it is on
+/// its way out: they wait until the data is free and take over.
+fn follow_tray(
+    mut asked: mpsc::UnboundedReceiver<TrayEvent>,
+    window: AnyWindowHandle,
+    shell: &Entity<Shell>,
+    main: &Main,
+    cx: &mut App,
+) -> Task<()> {
+    let kept = Rc::downgrade(main);
+    cx.observe(shell, move |shell, cx| {
+        if let Some(main) = kept.upgrade() {
+            let (shell, mut main) = (shell.read(cx), main.borrow_mut());
+            main.was_hidden = shell.is_hidden();
+            if shell.is_closing() {
+                main.receiving = None;
+            }
+        }
+    })
+    .detach();
+    main.borrow_mut().was_hidden = shell.read(cx).is_hidden();
+    let shell = shell.downgrade();
+    cx.spawn(async move |cx| {
+        while let Some(event) = asked.next().await {
+            let handled = cx.update(|cx| {
+                window.update(cx, |_, window, cx| shell.update(cx, |shell, cx| shell.tray_event(event, window, cx)))
+            });
+            if handled.is_err() {
+                break;
+            }
         }
     })
 }
@@ -419,7 +485,43 @@ fn window_options(cli: &Cli, cx: &mut App) -> WindowOptions {
     WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         window_min_size: Some(size(px(MINIMUM_SIZE.0), px(MINIMUM_SIZE.1))),
-        focus: !cli.background,
+        focus: !cli.background && !cli.no_focus,
         ..TitleBar::window_options()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::{TestAppContext, VisualTestContext};
+    use udm_api::WhenClosed;
+    use udm_engine::testing::TestEngine;
+
+    use super::*;
+
+    /// What another start would open now would go with the window.
+    #[gpui_kit::test]
+    async fn an_app_on_its_way_out_receives_no_other_start(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let t = TestEngine::new();
+        let start = Start { lifecycle: Some(Arc::new(Lifecycle::new(t.engine.clone(), None))), ..Start::default() };
+        let app = crate::testing::App::over(cx, t.engine.clone(), start, 1120.0, 740.0).await;
+        let main = Main::default();
+        let (_events, asked) = mpsc::unbounded();
+        let _tray = cx.update(|cx| {
+            main.borrow_mut().receiving = Some(cx.spawn(async |_| std::future::pending().await));
+            follow_tray(asked, app.window, &app.shell, &main, cx)
+        });
+        let close = |cx: &mut TestAppContext| {
+            VisualTestContext::from_window(app.window, cx).simulate_close();
+            cx.run_until_parked();
+        };
+        close(cx);
+        assert!(main.borrow().receiving.is_some() && main.borrow().was_hidden, "in the tray it goes on");
+        app.act(cx, |_, cx| {
+            store(cx).update(cx, |store, cx| store.change_settings(|kept| kept.when_closed = WhenClosed::Quit, cx));
+        });
+        assert_eq!(app.backend.settings().expect("settings").when_closed, WhenClosed::Quit);
+        close(cx);
+        assert!(main.borrow().receiving.is_none());
     }
 }

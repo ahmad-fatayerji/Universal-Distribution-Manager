@@ -11,6 +11,7 @@ mod startup;
 #[cfg(test)]
 mod tests;
 mod title_bar;
+mod tray;
 mod window_controls;
 
 use std::path::{Path, PathBuf};
@@ -82,6 +83,13 @@ pub struct Shell {
     /// The real engine, which is closed before the window goes.
     lifecycle: Option<Arc<Lifecycle>>,
     closing: Option<Closing>,
+    /// The window is in the tray.
+    hidden: bool,
+    /// It was started there, and has not been on screen yet.
+    unshown: bool,
+    /// What the tray says about running work, and the wait until it may change.
+    work_line: Option<String>,
+    telling: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -97,6 +105,15 @@ impl Shell {
                     shell.focus_page(window, cx);
                 }
             }),
+            {
+                let this = cx.weak_entity();
+                window.observe_window_visibility(move |_, window, cx| {
+                    let this = this.clone();
+                    window.defer(cx, move |window, cx| {
+                        let _ = this.update(cx, |shell, cx| shell.seen(window, cx));
+                    });
+                })
+            },
             cx.on_app_quit(|shell, _| {
                 let saving = shell.saving.take();
                 async move {
@@ -128,6 +145,10 @@ impl Shell {
             window_title: SharedString::default(),
             lifecycle: start.lifecycle.clone(),
             closing: None,
+            hidden: start.hidden,
+            unshown: start.hidden,
+            work_line: None,
+            telling: None,
             _subscriptions,
         };
         let this = cx.weak_entity();
@@ -415,8 +436,12 @@ impl Shell {
                     cx.notify();
                 }
             }
-            StoreEvent::Jobs | StoreEvent::Job(_) => cx.notify(),
+            StoreEvent::Jobs | StoreEvent::Job(_) => {
+                self.tell_tray(cx);
+                cx.notify();
+            }
             StoreEvent::JobFinished(job) => {
+                self.tell_tray(cx);
                 // Whoever shows the job already says how it ended.
                 let on_screen = (store.read(cx).is_watched(job.id) && !self.pages.hide(job.id, cx))
                     || self.pages.shows(job.id, cx)
@@ -557,8 +582,9 @@ impl Shell {
 
     /// Another start of the app: comes to the front and opens what it was given.
     pub fn receive(&mut self, request: Request, window: &mut Window, cx: &mut Context<Self>) {
-        window.activate_window();
+        self.show(window, cx);
         match request {
+            _ if self.is_closing() => {}
             Request::Show => {}
             Request::Open(path) => self.open_path(&path, window, cx),
             Request::Unknown => {

@@ -2,6 +2,7 @@
 //! clock, used as a person would, with keys and with clicks on what is on screen.
 //! `real_tests.rs` runs the same shell over the engine.
 
+use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui_kit::component::WindowExt as _;
@@ -14,6 +15,7 @@ use udm_api::Backend as _;
 
 use crate::cli::DemoState;
 use crate::demo::DemoBackend;
+use crate::desktop::{Autostart, Desktop, StandInAutostart, StandInTray};
 use crate::nav::{Dialog, Panel, Place};
 use crate::shell::{Shell, Start};
 use crate::system::System;
@@ -22,6 +24,8 @@ pub struct App<B = DemoBackend> {
     pub window: AnyWindowHandle,
     pub shell: Entity<Shell>,
     pub backend: Arc<B>,
+    /// The stand-in for the icon beside the clock.
+    pub tray: Rc<StandInTray>,
 }
 
 impl App {
@@ -59,8 +63,12 @@ impl App {
 
 impl<B: udm_api::Backend> App<B> {
     pub async fn over(cx: &mut TestAppContext, backend: Arc<B>, start: Start, width: f32, height: f32) -> Self {
+        let tray = Rc::<StandInTray>::default();
+        let shown = tray.clone();
         cx.update(|cx| {
             crate::app::init(backend.clone(), None, cx);
+            let autostart = Some(Arc::new(StandInAutostart::default()) as Arc<dyn Autostart>);
+            cx.set_global(Desktop { tray: shown, autostart });
             // Things are where they belong from the first frame on.
             crate::theme::set_system(System { reduce_motion: true, ..System::default() }, cx);
         });
@@ -72,7 +80,7 @@ impl<B: udm_api::Backend> App<B> {
         });
         let (window, shell) = opened.await.expect("a test window opens");
         cx.run_until_parked();
-        let app = Self { window, shell, backend };
+        let app = Self { window, shell, backend, tray };
         app.act(cx, |_, _| ());
         app
     }

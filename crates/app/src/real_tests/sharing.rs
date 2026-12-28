@@ -7,6 +7,7 @@ use udm_engine::testing::{TestEngine, assert_folder, wait_for};
 
 use super::ends::{click_and_go, close, is_gone, start};
 use super::*;
+use crate::desktop::TrayEvent;
 use crate::nav::Panel;
 
 /// An engine that others can reach, with the name they see.
@@ -240,10 +241,19 @@ async fn closing_during_a_download_asks_first_and_leaves_no_half_of_it(cx: &mut 
         }
         let active = app.backend.jobs().expect("jobs").iter().any(|job| job.state.is_active());
         assert!(active, "paused: {paused}");
+        // To the tray without a word; only quitting asks, and comes up for it.
         assert!(!close(&app, cx));
-        assert!(app.shows(cx, "Close UDM"), "paused: {paused}");
+        assert!(!app.shows(cx, "Quit UDM"), "going to the tray asks nothing");
+        let shell = app.shell.clone();
+        cx.update_window(app.window, |_, window, cx| {
+            shell.update(cx, |shell, cx| shell.tray_event(TrayEvent::Quit, window, cx));
+        })
+        .expect("still open");
+        cx.run_until_parked();
+        assert!(!cx.read(|cx| app.shell.read(cx).is_hidden()), "paused: {paused}");
+        assert!(app.shows(cx, "Quit UDM"), "paused: {paused}");
         let asked = Instant::now();
-        click_and_go(&app, cx, "Close UDM");
+        click_and_go(&app, cx, "Quit UDM");
         assert!(is_gone(&app, cx), "paused: {paused}");
         assert!(asked.elapsed() < Duration::from_secs(5), "nobody waits for the rest of the download");
 

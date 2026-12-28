@@ -29,7 +29,7 @@ uses the in-memory one in `src/demo/`, touches nothing, and the title bar says
 - The order of the folders is kept in `window.txt` in the data folder
   (`shell/session.rs`), read as untrusted input. The app starts at Home. `--demo`
   and tests keep nothing. Where patches are saved is `Settings::patch_folder`.
-- `system.rs` reads the Windows accent colour (used only if *Windows colour* is
+- `system.rs` reads the Windows accent colour (used only if *Like Windows* is
   the chosen accent) and animation setting. Changes are
   taken over when Windows tells of a new accent and whenever the window becomes the
   active one. `build.rs` puts `assets/udm.ico` into the program;
@@ -40,13 +40,24 @@ uses the in-memory one in `src/demo/`, touches nothing, and the title bar says
 - Once the window is there, the updater is told that this version started
   (`app_update::confirm_started`); what it did instead is said, or the previous
   version is restored.
-- Closing the window asks first if work would be lost (`shell/closing.rs` says
-  what happens to each kind), then closes the engine off the UI thread and only
-  then the window. A staged app update is handed to the updater after the engine
-  has closed and the app has ended.
+- `desktop/behaviour.rs` decides whether closing goes to the tray or quits, what
+  minimising does and whether a start shows a window. `desktop/` has the tray
+  icon (`windows_tray.rs`), the *Start with Windows* entry (`autostart.rs`) and
+  hiding the window, behind interfaces with stand-ins; `shell/tray.rs` is what
+  the window does with them. Tests and `--demo` never write the entry.
+- Quitting asks first if work would be lost (`shell/closing.rs` says what happens
+  to each kind), then closes the engine off the UI thread and only then the
+  window. A staged app update is handed to the updater after the engine has
+  closed and the app has ended.
+- `--background` starts in the tray; `--no-focus` opens the window without taking
+  the focus. A debug build with `--features driver` has a tray that is only
+  remembered when `UDM_TRAY=stand-in`, and takes `UDM_ACCENT`, seven colours as
+  Windows keeps them, in the place of its accent: for pictures on the desktop
+  that is never shown.
 - When Windows shuts down or logs off, gpui runs its quit callbacks and ends the
   process; `app.rs` closes the engine there, at once, and meanwhile asks Windows to
-  wait (`system::hold_shutdown`). A panic is written to the log.
+  wait (`system::hold_shutdown`), which it does only for a window that is not in
+  the tray. A panic is written to the log.
 
 ## The window
 

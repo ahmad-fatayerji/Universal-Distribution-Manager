@@ -5,11 +5,13 @@ use std::rc::Rc;
 
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AnyWindowHandle, Entity};
-use udm_api::ErrorKind;
+use udm_api::{ErrorKind, Settings, WhenClosed, WhenMinimized};
 use udm_engine::EngineConfig;
 
 use super::*;
 use crate::backend::{self, Data, Opened};
+use crate::desktop::TrayEvent;
+use crate::instance::Request;
 use crate::shell::{Ready, StartupScreen};
 
 /// The app with its engine to close, as after a normal start.
@@ -44,6 +46,7 @@ pub(super) fn click_and_go(app: &Real, cx: &mut TestAppContext, label: &str) {
 async fn closing_the_window_closes_the_engine_first(cx: &mut TestAppContext) {
     let t = TestEngine::new();
     let app = start(cx, &t).await;
+    set(&app, cx, |settings| settings.when_closed = WhenClosed::Quit);
     assert!(!close(&app, cx), "the window waits for the engine");
     assert!(is_gone(&app, cx), "then it goes");
     // The data is free for the next start.
@@ -141,4 +144,88 @@ async fn a_data_folder_that_cannot_be_made_is_reported(cx: &mut TestAppContext) 
     config.data_dir = t.folder("Taken", &Tree::new().file("file", "x")).join("file").join("data");
     let screen = refused(cx, config).await;
     assert_eq!(screen.says(cx).0, "A file could not be read or written");
+}
+
+fn hidden(app: &Real, cx: &mut TestAppContext) -> bool {
+    cx.read(|cx| app.shell.read(cx).is_hidden())
+}
+
+/// The tray's own way to the window, which is what the icon and its menu send.
+fn tray(app: &Real, cx: &mut TestAppContext, event: TrayEvent) {
+    let shell = app.shell.clone();
+    let _ = cx.update_window(app.window, |_, window, cx| {
+        shell.update(cx, |shell, cx| shell.tray_event(event, window, cx));
+    });
+    cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+async fn closing_goes_to_the_tray_says_so_once_and_quit_closes_the_engine(cx: &mut TestAppContext) {
+    let t = TestEngine::new();
+    let app = start(cx, &t).await;
+    for _ in 0..2 {
+        assert!(!close(&app, cx) && !is_gone(&app, cx));
+        assert!(hidden(&app, cx));
+        tray(&app, cx, TrayEvent::Open);
+        assert!(!hidden(&app, cx));
+    }
+    assert_eq!(app.tray.notices.borrow().len(), 1);
+    assert!(app.backend.settings().expect("settings").tray_told);
+    close(&app, cx);
+    tray(&app, cx, TrayEvent::Quit);
+    assert!(is_gone(&app, cx));
+    drop(Engine::open(t.config.clone()).expect("the data is free again"));
+}
+
+#[gpui_kit::test]
+async fn closing_quits_where_asked_to_and_where_there_is_no_tray(cx: &mut TestAppContext) {
+    for without_tray in [false, true] {
+        let t = TestEngine::new();
+        let app = start(cx, &t).await;
+        match without_tray {
+            true => app.tray.gone.set(true),
+            false => set(&app, cx, |settings| settings.when_closed = WhenClosed::Quit),
+        }
+        assert!(!close(&app, cx), "the window waits for the engine");
+        assert!(is_gone(&app, cx), "no tray: {without_tray}");
+        assert!(app.tray.notices.borrow().is_empty());
+    }
+}
+
+fn set(app: &Real, cx: &mut TestAppContext, change: impl FnOnce(&mut Settings)) {
+    app.act(cx, |_, cx| crate::app::store(cx).update(cx, |store, cx| store.change_settings(change, cx)));
+}
+
+#[gpui_kit::test]
+async fn a_minimised_window_leaves_the_taskbar_only_if_chosen(cx: &mut TestAppContext) {
+    let t = TestEngine::new();
+    let app = start(cx, &t).await;
+    let minimise = |cx: &mut TestAppContext| {
+        let shell = app.shell.clone();
+        let _ = cx.update_window(app.window, |_, window, cx| {
+            shell.update(cx, |shell, cx| shell.was_minimized(window, cx));
+        });
+        cx.run_until_parked();
+    };
+    minimise(cx);
+    assert!(!hidden(&app, cx));
+    set(&app, cx, |settings| settings.when_minimized = WhenMinimized::Tray);
+    minimise(cx);
+    assert!(hidden(&app, cx));
+}
+
+#[gpui_kit::test]
+async fn another_start_brings_the_window_up_from_the_tray(cx: &mut TestAppContext) {
+    let t = TestEngine::new();
+    let folder = t.folder("Game", &v1());
+    let app = start(cx, &t).await;
+    close(&app, cx);
+    let shell = app.shell.clone();
+    cx.update_window(app.window, |_, window, cx| {
+        shell.update(cx, |shell, cx| shell.receive(Request::Open(folder.clone()), window, cx));
+    })
+    .expect("still open");
+    cx.run_until_parked();
+    assert!(!hidden(&app, cx));
+    assert!(matches!(app.open_dialog(cx), Some(Dialog::AddFolder { .. })));
 }

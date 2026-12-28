@@ -317,6 +317,11 @@ pub fn open_panel(panel: Panel, window: &mut Window, cx: &mut App) {
     with_shell(window, cx, move |shell, window, cx| shell.open_panel(panel, window, cx));
 }
 
+/// *Quit UDM*, which asks first where work would be lost.
+pub fn quit(window: &mut Window, cx: &mut App) {
+    with_shell(window, cx, |shell, window, cx| shell.quit(window, cx));
+}
+
 /// A short confirmation at the lower edge.
 pub fn report(text: impl Into<SharedString>, window: &mut Window, cx: &mut App) {
     let text = text.into();

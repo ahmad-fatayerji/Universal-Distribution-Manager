@@ -4,12 +4,16 @@
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::test::TestWindowExt as _;
 use gpui_kit::{AppContext as _, TestAppContext};
-use udm_api::{AccentChoice, AppUpdateState, Backend, JobKind, RetentionPolicy, TextScale, ThemeChoice};
+use udm_api::{
+    AccentChoice, AppUpdateState, Backend, JobKind, RetentionPolicy, TextScale, ThemeChoice, WhenClosed, WhenMinimized,
+};
 
 use super::storage::StorageSettings;
 use crate::cli::{DemoState, PageArg};
+use crate::desktop::StartState;
 use crate::nav::{Dialog, Place, SettingsSection};
 use crate::shell::Start;
+use crate::system::System;
 use crate::testing::App;
 
 async fn settings(cx: &mut TestAppContext, section: &str) -> App {
@@ -120,7 +124,7 @@ async fn the_accent_is_chosen_stored_and_applied_at_once(cx: &mut TestAppContext
     assert_ne!(accent(cx), graphite);
     app.click(cx, "Accent colour: Graphite");
     assert_eq!(accent(cx), graphite);
-    assert!(!app.shows(cx, "Accent colour: Windows colour"), "Windows has none here");
+    assert!(!app.shows(cx, "Accent colour: Like Windows"), "Windows has none here");
 }
 
 #[gpui_kit::test]
@@ -170,6 +174,10 @@ async fn the_app_is_checked_for_updates_and_updated(cx: &mut TestAppContext) {
     assert!(!app.shows(cx, "Download and install"));
     let state = app.backend.app_update().expect("status").state;
     assert!(matches!(state, AppUpdateState::ReadyToInstall { .. }));
+    // Closing only puts UDM into the tray, so quitting is offered here, and asks as
+    // everywhere: the sample world is at work.
+    app.click(cx, "Quit and install");
+    assert!(app.shows(cx, "Quit UDM"));
 }
 
 /// The app looks for updates by itself, also just before somebody opens this.
@@ -312,4 +320,50 @@ async fn freeing_space_that_fails_keeps_the_dialog_and_says_why(cx: &mut TestApp
     assert!(matches!(app.open_dialog(cx), Some(Dialog::Cleanup { .. })));
     let toasts = cx.update_window(app.window, |_, window, cx| window.notifications(cx).len()).expect("open");
     assert_eq!(toasts, 0, "the reason belongs into the dialog");
+}
+
+#[gpui_kit::test]
+async fn the_accent_like_windows_is_named_and_follows_windows(cx: &mut TestAppContext) {
+    let app = settings(cx, "general").await;
+    let red = [[0xfb, 0x9d, 0x8b], [0xf4, 0x67, 0x62], [0; 3], [0; 3], [0xd2, 0x0e, 0x1e], [0; 3], [0; 3]];
+    let accent = |cx: &mut TestAppContext| cx.read(|cx| crate::theme::tokens(cx).accent);
+    let windows = |cx: &mut TestAppContext, ramp| {
+        let system = System { accent: Some(ramp), reduce_motion: true };
+        app.act(cx, |window, cx| {
+            crate::theme::set_system(system, cx);
+            app.shell.update(cx, |shell, cx| shell.apply_appearance(window, cx));
+        });
+    };
+    app.click(cx, "Theme: Light");
+    windows(cx, red);
+    app.click(cx, "Accent colour: Like Windows");
+    assert_eq!(app.backend.settings().expect("settings").accent, AccentChoice::Windows);
+    let before = accent(cx);
+    let mut blue = red;
+    blue[4] = [0x00, 0x67, 0xc0];
+    windows(cx, blue);
+    assert_ne!(accent(cx), before, "the new colour of Windows is taken at once");
+}
+
+#[gpui_kit::test]
+async fn closing_minimising_and_starting_with_windows_are_set(cx: &mut TestAppContext) {
+    let app = settings(cx, "general").await;
+    app.click(cx, "When I close the window: Quit UDM");
+    app.click(cx, "When I minimise the window: To the tray");
+    let saved = app.backend.settings().expect("settings");
+    assert_eq!((saved.when_closed, saved.when_minimized), (WhenClosed::Quit, WhenMinimized::Tray));
+    let autostart = cx.read(|cx| crate::desktop::get(cx).autostart).expect("a stand-in");
+    app.click(cx, "Start with Windows");
+    assert_eq!(autostart.state().expect("read"), StartState::On);
+    app.click(cx, "Start with Windows");
+    assert_eq!(autostart.state().expect("read"), StartState::Off);
+}
+
+#[gpui_kit::test]
+async fn without_a_tray_the_setting_says_that_closing_quits(cx: &mut TestAppContext) {
+    let app = App::start(cx, DemoState::Full, Start::default(), 1120.0, 1080.0).await;
+    app.tray.gone.set(true);
+    app.press(cx, "ctrl-,");
+    assert!(!app.shows(cx, "When I close the window: Quit UDM"), "nothing to choose");
+    assert!(!app.shows(cx, "When I minimise the window: To the tray"));
 }
