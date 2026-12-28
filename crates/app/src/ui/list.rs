@@ -10,6 +10,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::theme::{TextRole as _, dp, tokens};
+use crate::ui::room::Room;
 use crate::ui::{Tile, Tone, dot};
 
 actions!(list, [SelectPrevious, SelectNext, OpenSelected]);
@@ -24,19 +25,35 @@ pub fn init(cx: &mut App) {
     ]);
 }
 
+/// How far the keys of a long way go in a list: `Home` and `End` to its ends,
+/// `Page up` and `Page down` over eight rows. The step is to be cut to the list.
+pub fn far_step(event: &KeyDownEvent) -> Option<isize> {
+    const PAGE: isize = 8;
+    if event.keystroke.modifiers.modified() {
+        return None;
+    }
+    match event.keystroke.key.as_str() {
+        "home" => Some(isize::MIN),
+        "end" => Some(isize::MAX),
+        "pageup" => Some(-PAGE),
+        "pagedown" => Some(PAGE),
+        _ => None,
+    }
+}
+
 #[allow(dead_code)] // For the pages that are built on the folder next.
 type Open = Rc<dyn Fn(&mut Window, &mut App)>;
 
-#[allow(dead_code)] // For the pages that are built on the folder next.
-/// One row of a list: at least `height` high, a tile, a name with at most one
+/// One row of a list, on the lines of the page: a tile, a name with at most one
 /// muted line, and a muted value. The chosen one has a bar at its left.
+#[allow(dead_code)] // For the pages that are built on the folder next.
 #[derive(IntoElement)]
 pub struct Row {
     id: ElementId,
     glyph: Option<IconName>,
     name: SharedString,
     second: Option<SharedString>,
-    height: f32,
+    height: Option<f32>,
     chosen: bool,
     value: Option<SharedString>,
     attention: Option<Tone>,
@@ -53,7 +70,7 @@ impl Row {
             glyph: None,
             name: name.into(),
             second: None,
-            height: 68.0,
+            height: None,
             chosen: false,
             value: None,
             attention: None,
@@ -74,9 +91,9 @@ impl Row {
         self
     }
 
-    /// The least height, from [`crate::ui::room::Room::row`].
+    /// The least height, if not that of a common row.
     pub fn height(mut self, height: f32) -> Self {
-        self.height = height;
+        self.height = Some(height);
         self
     }
 
@@ -122,8 +139,9 @@ impl Row {
 }
 
 impl RenderOnce for Row {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = tokens(cx);
+        let room = Room::of(window);
         let description = self.description();
         let selected = self.selected;
         let value = div()
@@ -147,10 +165,10 @@ impl RenderOnce for Row {
             .relative()
             .flex()
             .items_center()
-            .gap(dp(20.))
+            .gap(dp(room.tile_gap()))
             .w_full()
-            .min_h(dp(self.height))
-            .px(dp(28.))
+            .min_h(dp(self.height.unwrap_or(room.row)))
+            .px(dp(room.pad))
             .rounded(px(14.))
             .when(marked, |row| {
                 row.bg(hover)
@@ -165,7 +183,7 @@ impl RenderOnce for Row {
             .when_some(self.tooltip, |row, tooltip| {
                 row.tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
             })
-            .children(self.glyph.map(Tile::new))
+            .children(self.glyph.map(|glyph| Tile::new(glyph, &room)))
             .child(
                 div().flex_1().min_w_0().child(div().truncate().text_item_name().child(self.name)).children(
                     self.second.map(|line| div().truncate().text_support().text_color(t.fg_muted).child(line)),

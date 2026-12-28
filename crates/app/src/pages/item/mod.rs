@@ -28,7 +28,9 @@ use self::versions::VersionsTab;
 use crate::nav::{self, ItemTab, Place};
 use crate::store::{Loadable, Loaded, StoreEvent};
 use crate::theme::{CONTENT_WIDTH, dp, page_padding, tokens, window_size};
-use crate::ui::{EmptyState, ErrorNotice, Segmented, SkeletonRows, assume_heights, long_page, page_body};
+use crate::ui::{
+    ButtonExt as _, EmptyState, ErrorNotice, Segmented, SkeletonRows, assume_heights, long_page, page_body,
+};
 
 /// The item with its versions, profiles and sharing. Loaded once for the page
 /// and shared by its tabs; it reloads by itself when any of it changes. Behind an
@@ -319,7 +321,7 @@ impl Render for ItemPage {
                     "This folder is no longer in your library",
                     "It was removed from the library. Its files were not touched.",
                 )
-                .action(Button::new("leave-folder").label("Back").on_click(|_, window, cx| nav::back(window, cx)))
+                .action(Button::new("leave-folder").caption("Back").on_click(|_, window, cx| nav::back(window, cx)))
                 .into_any_element(),
             ),
         };

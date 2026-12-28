@@ -3,7 +3,7 @@
 use gpui_kit::{Entity, TestAppContext};
 use udm_api::{Backend as _, JobKind, JobState, PatchBase, PatchTarget, Preset};
 
-use super::{LastPatchFolder, NewPatchPage};
+use super::NewPatchPage;
 use crate::cli::DemoState;
 use crate::nav::{ItemTab, PatchSides, Place};
 use crate::shell::View;
@@ -229,9 +229,16 @@ async fn a_folder_with_a_problem_keeps_the_button_off(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 async fn a_last_folder_that_is_gone_is_not_offered(cx: &mut TestAppContext) {
     let app = App::open(cx, 900.0).await;
-    app.act(cx, |_, cx| cx.set_global(LastPatchFolder(Some("D:/Missing/Patches".into()))));
+    let save_in = |cx: &mut TestAppContext, folder: &str| {
+        app.act(cx, |_, cx| {
+            let folder = Some(folder.into());
+            crate::app::store(cx)
+                .update(cx, |store, cx| store.change_settings(|settings| settings.patch_folder = folder, cx));
+        });
+    };
+    save_in(cx, "D:/Missing/Patches");
     app.go(cx, both_versions(&app));
     assert!(!app.shows(cx, "Save to D:/Missing/Patches"));
-    app.act(cx, |_, cx| cx.set_global(LastPatchFolder(Some("D:/Patches".into()))));
+    save_in(cx, "D:/Patches");
     assert!(app.shows(cx, "Save to D:/Patches"));
 }

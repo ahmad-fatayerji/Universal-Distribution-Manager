@@ -12,10 +12,13 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::theme::{TextRole as _, dp, tokens};
-use crate::ui::{OpenSelected, SelectNext, SelectPrevious, icon, text_input};
+use crate::ui::room::Room;
+use crate::ui::{OpenSelected, SelectNext, SelectPrevious, far_step, icon, text_input};
 
 /// Choices from which a search field appears.
 const SEARCHED: usize = 9;
+/// What a menu leaves of the window's height: its own padding and 12 on each side.
+const AROUND: f32 = 40.0;
 
 type Act = Rc<dyn Fn(&mut Window, &mut App)>;
 
@@ -114,11 +117,22 @@ impl MenuView {
         }
         // The first press only shows where the cursor is.
         if self.keyboard {
-            self.cursor = self.cursor.saturating_add_signed(step).min(rows.len() - 1);
+            self.cursor = self.cursor.saturating_add_signed(step);
         }
         self.keyboard = true;
-        self.scroll.scroll_to_item(rows[self.cursor.min(rows.len() - 1)]);
+        self.cursor = self.cursor.min(rows.len() - 1);
+        if let Some(line) = self.shown(cx).iter().position(|at| *at == rows[self.cursor]) {
+            self.scroll.scroll_to_item(line);
+        }
         cx.notify();
+    }
+
+    /// Enter: the row that the cursor is seen on.
+    fn choose_marked(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.rows(cx).get(self.cursor) {
+            Some(&at) if self.keyboard => self.choose(at, window, cx),
+            _ => self.step(0, cx),
+        }
     }
 
     fn choose(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -182,8 +196,9 @@ impl MenuView {
 }
 
 impl Render for MenuView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = tokens(cx);
+        let height = Room::of(window).height;
         let rows = self.rows(cx);
         let cursor = self.keyboard.then(|| rows.get(self.cursor.min(rows.len().saturating_sub(1))).copied()).flatten();
         let lines: Vec<AnyElement> = self
@@ -207,19 +222,22 @@ impl Render for MenuView {
             .text_body()
             .on_action(cx.listener(|menu, _: &SelectPrevious, _, cx| menu.step(-1, cx)))
             .on_action(cx.listener(|menu, _: &SelectNext, _, cx| menu.step(1, cx)))
-            .on_action(cx.listener(|menu, _: &OpenSelected, window, cx| {
-                let rows = menu.rows(cx);
-                if let Some(&at) = rows.get(menu.cursor.min(rows.len().saturating_sub(1))) {
-                    menu.choose(at, window, cx);
+            .on_action(cx.listener(|menu, _: &OpenSelected, window, cx| menu.choose_marked(window, cx)))
+            .on_key_down(cx.listener(|menu, event: &KeyDownEvent, _, cx| {
+                if let Some(step) = far_step(event) {
+                    cx.stop_propagation();
+                    menu.step(step, cx);
                 }
             }))
-            .children(self.search.as_ref().map(|search| div().pb(dp(8.0)).child(text_input(search, "Search", cx))))
+            .children(self.search.as_ref().map(|search| div().pb(dp(8.0)).child(text_input(search, "Search"))))
             .child(
                 div()
                     .id("menu-rows")
                     .flex()
                     .flex_col()
-                    .when(many, |list| list.max_h(dp(320.0)).overflow_y_scroll().track_scroll(&self.scroll))
+                    .max_h(dp(if many { 320.0 } else { height - AROUND }))
+                    .overflow_y_scroll()
+                    .track_scroll(&self.scroll)
                     .children(lines),
             )
             .test_support()
@@ -253,6 +271,8 @@ pub fn menu(
         .bg(t.surface_raised)
         .border_1()
         .border_color(t.border)
+        .shadow(t.float_shadow())
+        .offset(dp(6.0).to_pixels(window.rem_size()))
         .on_open_change(move |open, _, cx| {
             if !*open {
                 opening.update(cx, |state, _| state.view = None);
@@ -273,20 +293,21 @@ pub fn menu(
                                     (menu.cursor, menu.keyboard) = (0, true);
                                     cx.notify();
                                 }
-                                InputEvent::PressEnter { .. } => {
-                                    let rows = menu.rows(cx);
-                                    if let Some(&at) = rows.get(menu.cursor) {
-                                        menu.choose(at, window, cx);
-                                    }
-                                }
+                                InputEvent::PressEnter { .. } => menu.choose_marked(window, cx),
                                 _ => {}
                             }
                         })
                     });
+                    // The keyboard begins at the one that holds now.
+                    let rows = items.iter().filter_map(|item| match item {
+                        MenuItem::Row(row) if !row.off => Some(row.chosen),
+                        _ => None,
+                    });
+                    let cursor = rows.enumerate().find(|(_, chosen)| *chosen).map_or(0, |(at, _)| at);
                     MenuView {
                         items,
                         search: search.clone(),
-                        cursor: 0,
+                        cursor,
                         keyboard: false,
                         focus,
                         popover,

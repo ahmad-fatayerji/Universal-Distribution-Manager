@@ -18,7 +18,7 @@ use crate::ui::{ButtonExt as _, Notice};
 pub(super) fn notice(data: &ItemDetail, packages: &[PackageInfo], tab: ItemTab, cx: &App) -> Option<Notice> {
     let item = &data.item;
     let id = item.id;
-    let step = |label: &'static str| Button::new("next-step").label(label).slim();
+    let step = |label: &'static str| Button::new("next-step").caption(label);
     match &item.status {
         ItemStatus::NeedsRecovery => {
             let notice = Notice::warning("recover", "Updating was interrupted").text("Nothing is lost.");
@@ -58,9 +58,9 @@ pub(super) fn notice(data: &ItemDetail, packages: &[PackageInfo], tab: ItemTab, 
 
     let damage = Damage::of(jobs_of(data, cx));
     let restore = || {
-        Button::new("restore").label("Restore").accessibility_label("Restore files").slim().on_click(
-            move |_, window, cx| nav::open_dialog(Dialog::Preview(UpdateSource::Restore { item: id }), window, cx),
-        )
+        Button::new("restore").caption("Restore").accessibility_label("Restore files").on_click(move |_, window, cx| {
+            nav::open_dialog(Dialog::Preview(UpdateSource::Restore { item: id }), window, cx)
+        })
     };
     if item.status == ItemStatus::ChangedLocally {
         let item = item.clone();
@@ -73,8 +73,7 @@ pub(super) fn notice(data: &ItemDetail, packages: &[PackageInfo], tab: ItemTab, 
             notice
                 .action(
                     Button::new("record")
-                        .label("Keep as a new version")
-                        .slim()
+                        .caption("Keep as a new version")
                         .primary()
                         .on_click(move |_, window, cx| record_changes(&item, window, cx)),
                 )
@@ -115,9 +114,8 @@ fn switched_off(data: &ItemDetail, packages: &[PackageInfo]) -> Option<Notice> {
     Some(
         Notice::info("switched-off", title).action(
             Button::new("review-addons")
-                .label("Review")
+                .caption("Review")
                 .accessibility_label("Review add-ons")
-                .slim()
                 .on_click(move |_, window, cx| nav::go(Place::Folder { id, tab: ItemTab::Profiles }, window, cx)),
         ),
     )
@@ -138,7 +136,7 @@ fn offered(data: &ItemDetail) -> Option<Notice> {
     let peers = data.versions.iter().find(|v| v.build == version.build).map_or(&[][..], |v| v.peers.as_slice());
     let text = offer_text(relationship, *download_bytes, peers);
     Some(Notice::info("offered", format!("{} is available", name(version))).text(text).action(
-        Button::new("receive").label(get).accessibility_label(label).slim().on_click(move |_, window, cx| {
+        Button::new("receive").caption(get).accessibility_label(label).on_click(move |_, window, cx| {
             nav::open_dialog(Dialog::Preview(UpdateSource::Version { item: id, build }), window, cx)
         }),
     ))

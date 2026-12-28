@@ -145,7 +145,7 @@ impl StorageSettings {
             format!("{} can be freed", format::bytes(space.reclaimable))
         };
         let button = Button::new("free-up")
-            .label("Free up space…")
+            .caption("Free up space…")
             .disabled(space.reclaimable == 0)
             .on_click(|_, window, cx| nav::open_dialog(Dialog::cleanup(None), window, cx));
         group(Some("Disk space"), [bar.into_any_element(), row(title, None, button, cx).into_any_element()], cx)
@@ -163,9 +163,8 @@ impl StorageSettings {
         let words = words.join(" · ");
         let free = (folder.kept_versions > 0).then(|| {
             Button::new(("free", key))
-                .label("Free up…")
+                .caption("Free up…")
                 .accessibility_label(format!("Free up space: {}", folder.name))
-                .slim()
                 .on_click(move |_, window, cx| nav::open_dialog(Dialog::cleanup(Some(id)), window, cx))
         });
         div()
@@ -195,12 +194,10 @@ impl StorageSettings {
         let list = group(None, listed.collect::<Vec<_>>(), cx).w_full();
         let more = space.folders.len().saturating_sub(self.shown).min(PAGE);
         Some(body.child(list).children((more > 0).then(|| {
-            Button::new("more-folders").label(format!("Show {more} more")).slim().on_click(cx.listener(
-                |page, _, _, cx| {
-                    page.shown += PAGE;
-                    cx.notify();
-                },
-            ))
+            Button::new("more-folders").caption(format!("Show {more} more")).on_click(cx.listener(|page, _, _, cx| {
+                page.shown += PAGE;
+                cx.notify();
+            }))
         })))
     }
 
@@ -208,7 +205,7 @@ impl StorageSettings {
         let policy = settings.default_retention;
         let (name, meaning) = retention_words(policy);
         let choose = Button::new("retention")
-            .label(name.clone())
+            .caption(name.clone())
             .accessibility_label(format!("Keep previous versions: {name}"))
             .dropdown_caret(true)
             .dropdown_menu(move |mut menu, _, _| {
@@ -239,7 +236,7 @@ impl StorageSettings {
                     .flex()
                     .items_center()
                     .gap(dp(8.0))
-                    .child(div().w(dp(96.0)).child(text_input(&self.budget, "Space limit in GB", cx)))
+                    .child(div().w(dp(96.0)).child(text_input(&self.budget, "Space limit in GB")))
                     .child(div().text_body().child("GB"));
                 Some(checked(row("Space limit per folder", None, field, cx), self.budget_problem, cx))
             }
@@ -265,14 +262,14 @@ impl StorageSettings {
             .flex_wrap()
             .gap(dp(8.0))
             .children(settings.history_folder.is_some().then(|| {
-                Button::new("use-default").label("Use the default").on_click(cx.listener(|page, _, _, cx| {
+                Button::new("use-default").caption("Use the default").on_click(cx.listener(|page, _, _, cx| {
                     page.history_problem = None;
                     change(cx, |settings| settings.history_folder = None);
                 }))
             }))
             .child(
                 Button::new("choose-history")
-                    .label("Choose folder…")
+                    .caption("Choose folder…")
                     .accessibility_label("Choose where to store kept versions")
                     .on_click(cx.listener(|page, _, window, cx| page.pick_history(window, cx))),
             );

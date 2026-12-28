@@ -9,5 +9,4 @@ pub mod home;
 pub mod item;
 pub mod new_patch;
 pub mod retention;
-pub mod settings;
 mod sides;

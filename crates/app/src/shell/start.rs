@@ -69,7 +69,7 @@ impl Start {
             }
             Some(PageArg::Settings) => {
                 let section = self.tab.as_deref().and_then(SettingsSection::parse).unwrap_or_default();
-                cx.defer_in(window, move |shell, window, cx| shell.go(Place::Settings(section), window, cx));
+                cx.defer_in(window, move |shell, window, cx| shell.open_dialog(Dialog::Settings(section), window, cx));
             }
             Some(PageArg::ApplyPatch | PageArg::Folder) | None => {}
         }

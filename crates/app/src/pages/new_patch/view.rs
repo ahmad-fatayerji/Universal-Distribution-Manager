@@ -5,7 +5,6 @@ use std::path::PathBuf;
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::input::Textarea;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use udm_api::{JobOutcome, JobState, PatchSummary, format};
@@ -16,7 +15,7 @@ use crate::flows::parts::{button_row, headline, muted, outcome, say};
 use crate::pages::sides::{Layout, SideCard, page_title, sides};
 use crate::theme::{TextRole as _, dp, tokens};
 use crate::ui::{
-    ButtonExt as _, Disclosure, DropZone, ErrorNotice, FormField, IconButton, Segmented, icon, text_input,
+    ButtonExt as _, Disclosure, DropZone, ErrorNotice, FormField, IconButton, Segmented, icon, text_area, text_input,
 };
 
 fn identical() -> impl IntoElement {
@@ -61,9 +60,8 @@ impl NewPatchPage {
             .height(layout.height())
             .action(
                 Button::new(choose)
-                    .label("Choose folder")
+                    .caption("Choose folder")
                     .accessibility_label(name)
-                    .sized()
                     .track_focus(focus)
                     .on_click(cx.listener(move |page, _, window, cx| page.browse(which, false, window, cx))),
             )
@@ -113,19 +111,17 @@ impl NewPatchPage {
             .child(
                 Button::new("patch-change-output")
                     .ghost()
-                    .slim()
-                    .label("Change")
+                    .caption("Change")
                     .accessibility_label("Change where to save")
                     .on_click(cx.listener(|page, _, window, cx| page.change_output(window, cx))),
             );
         let starting = matches!(self.stage, Stage::Starting);
         let create = Button::new("patch-create")
             .primary()
-            .label("Create patch")
-            .sized()
+            .caption("Create patch")
             .track_focus(&self.primary)
             .loading(starting)
-            .off(!self.ready() || starting, &tokens(cx))
+            .main_off(!self.ready() || starting, &tokens(cx))
             .on_click(cx.listener(|page, _, window, cx| page.create(window, cx)));
         let options =
             Disclosure::new("patch-options", "Options", self.options).on_toggle(cx.listener(|page, _, _, cx| {
@@ -164,8 +160,8 @@ impl NewPatchPage {
             .flex_col()
             .gap(dp(12.0))
             .child(FormField::new("Speed or size").child(div().flex().child(preset.name("Speed or size"))))
-            .child(FormField::new("Name").child(text_input(&self.name, "Name", cx)))
-            .child(FormField::new("Notes").child(Textarea::new(&self.notes).aria_label("Notes").bg(tokens(cx).surface)))
+            .child(FormField::new("Name").child(text_input(&self.name, "Name")))
+            .child(FormField::new("Notes").child(text_area(&self.notes, "Notes")))
     }
 
     /// One big line: what the patch weighs, against the whole folder.
@@ -173,13 +169,11 @@ impl NewPatchPage {
         let line = format!("{} instead of {}", format::bytes(summary.patch_bytes), format::bytes(summary.full_size));
         let path = summary.path.clone();
         let again = Button::new("patch-again")
-            .label("New patch")
-            .sized()
+            .caption("New patch")
             .on_click(cx.listener(|page, _, window, cx| page.start_over(window, cx)));
         let show = Button::new("patch-show")
             .primary()
-            .label("Show in Explorer")
-            .sized()
+            .caption("Show in Explorer")
             .track_focus(&self.primary)
             .on_click(move |_, _, cx| cx.reveal_path(&path));
         let said = div()
@@ -217,8 +211,7 @@ impl NewPatchPage {
 
     fn back_button(&self, cx: &mut Context<Self>) -> Button {
         Button::new("patch-back")
-            .label("Back")
-            .sized()
+            .caption("Back")
             .track_focus(&self.primary)
             .on_click(cx.listener(|page, _, window, cx| page.back(window, cx)))
     }

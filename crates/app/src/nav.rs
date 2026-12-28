@@ -1,5 +1,5 @@
-//! Where the app can go: pages and dialogs. Screens call these
-//! functions; the shell does the rest.
+//! Where the app can go: pages and dialogs. Screens call these functions; the
+//! shell does the rest.
 
 use std::path::PathBuf;
 
@@ -27,7 +27,7 @@ actions!(
     ]
 );
 
-/// What a tab shows. Home is always the first tab.
+/// A page.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Place {
     Home,
@@ -37,17 +37,16 @@ pub enum Place {
     },
     /// "Which two versions?", possibly with sides already chosen.
     NewPatch(PatchSides),
-    /// A patch file, if one is known already.
     /// Offering a folder to a device, or making a file for one.
     #[allow(dead_code)] // Nothing leads here until the page is built.
     Send {
         item: CollectionId,
         sides: PatchSides,
     },
+    /// A patch file, if one is known already.
     ApplyPatch {
         file: Option<PathBuf>,
     },
-    Settings(SettingsSection),
     /// `item` is the folder the page was opened for, which it begins with.
     Friends {
         item: Option<CollectionId>,
@@ -180,34 +179,13 @@ pub enum Dialog {
     },
     /// The keyboard shortcuts.
     Shortcuts,
+    Settings(SettingsSection),
 }
 
 impl Dialog {
     /// "Free up space" for one folder, or for all of them.
     pub fn cleanup(item: Option<CollectionId>) -> Self {
         Self::Cleanup { item, back_to: None }
-    }
-
-    /// Holds what somebody may have filled in, which would be lost if another
-    /// dialog took its place. In the others there is little or nothing.
-    pub fn is_form(&self) -> bool {
-        match self {
-            Self::NewAddon { .. }
-            | Self::VersionInfo { .. }
-            | Self::Relate { .. }
-            | Self::Share { .. }
-            | Self::Invite { .. }
-            | Self::AcceptInvitation { .. }
-            | Self::Group { .. }
-            | Self::LinkItem { .. } => true,
-            Self::AddFolder { .. }
-            | Self::ImportAddon { .. }
-            | Self::Preview(_)
-            | Self::Progress(_)
-            | Self::Recovery(_)
-            | Self::Cleanup { .. }
-            | Self::Shortcuts => false,
-        }
     }
 }
 
@@ -220,7 +198,7 @@ pub enum Arrival {
 
 /// Files and folders that were dropped, opened or handed over. Two folders at
 /// once start a patch between them; otherwise the first path counts. `folder` is
-/// the folder whose tab is open, which an add-on is then for.
+/// the folder of the page shown, which an add-on is then for.
 pub fn arrival(paths: &[PathBuf], folder: Option<CollectionId>) -> Option<Arrival> {
     let kind = |path: &PathBuf| {
         let extension = path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
@@ -287,12 +265,12 @@ fn with_shell(
     });
 }
 
-/// Opens a tab, or shows the one that is open already.
+/// Goes to a page, which is found as it was left.
 pub fn go(place: Place, window: &mut Window, cx: &mut App) {
     with_shell(window, cx, move |shell, window, cx| shell.go(place, window, cx));
 }
 
-/// Shows a folder's tab as it was left, or opens it. [`go`] is for one part of it.
+/// Goes to a folder's page as it was left. [`go`] is for one part of it.
 pub fn open_folder(id: CollectionId, window: &mut Window, cx: &mut App) {
     with_shell(window, cx, move |shell, window, cx| shell.open_folder(id, window, cx));
 }
@@ -305,8 +283,6 @@ pub fn apply_patch(file: Option<PathBuf>, window: &mut Window, cx: &mut App) {
     go(Place::ApplyPatch { file }, window, cx);
 }
 
-/// The page of a tab went on to something else, which its label and the next
-/// start should say.
 /// The page before this one, or Home.
 pub fn back(window: &mut Window, cx: &mut App) {
     with_shell(window, cx, |shell, window, cx| shell.back(window, cx));
@@ -326,8 +302,9 @@ pub fn open_dialog(dialog: Dialog, window: &mut Window, cx: &mut App) {
     with_shell(window, cx, move |shell, window, cx| shell.open_dialog(dialog, window, cx));
 }
 
+/// The settings lie over the page; it stays as it is.
 pub fn open_settings(section: SettingsSection, window: &mut Window, cx: &mut App) {
-    go(Place::Settings(section), window, cx);
+    open_dialog(Dialog::Settings(section), window, cx);
 }
 
 /// Goes to the page, or back from it if it is the one shown.

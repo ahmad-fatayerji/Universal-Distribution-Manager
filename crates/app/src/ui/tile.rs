@@ -5,6 +5,7 @@ use gpui_kit::*;
 
 use crate::theme::{dp, tokens};
 use crate::ui::icon;
+use crate::ui::room::Room;
 
 #[derive(IntoElement)]
 pub struct Tile {
@@ -15,23 +16,9 @@ pub struct Tile {
 
 #[allow(dead_code)] // For the pages that are built on the folder next.
 impl Tile {
-    /// 44 square.
-    pub fn new(glyph: IconName) -> Self {
-        Self { glyph, size: 44.0, quiet: false }
-    }
-
-    /// On the create and send pages: 56, or 48 when tight.
-    pub fn large(mut self, tight: bool) -> Self {
-        self.size = if tight { 48.0 } else { 56.0 };
-        self
-    }
-
-    /// In narrow windows: 40.
-    pub fn narrow(mut self, narrow: bool) -> Self {
-        if narrow {
-            self.size = 40.0;
-        }
-        self
+    /// As large as the page has them.
+    pub fn new(glyph: IconName, room: &Room) -> Self {
+        Self { glyph, size: room.tile, quiet: false }
     }
 
     /// A muted glyph, in a quiet row.

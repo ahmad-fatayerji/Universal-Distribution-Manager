@@ -22,6 +22,10 @@ impl DialogView for ChangeDialog {
         self.change.read(cx).title()
     }
 
+    fn holds_work(&self, cx: &App) -> bool {
+        self.change.read(cx).holds_work()
+    }
+
     fn footer(&mut self, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let (refused, buttons) = self.change.update(cx, |change, cx| (change.refusal(cx), change.buttons(cx)));
         answer_footer(refused, None, buttons, cx)

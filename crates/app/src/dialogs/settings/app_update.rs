@@ -165,13 +165,13 @@ impl AppUpdate {
         let install = matches!(status.state, AppUpdateState::Available { .. }).then(|| {
             Button::new("install-app")
                 .primary()
-                .label("Download and install")
-                .off(busy, &tokens(cx))
+                .caption("Download and install")
+                .main_off(busy, &tokens(cx))
                 .on_click(cx.listener(|update, _, window, cx| update.start(Work::Install, window, cx)))
         });
         let check = (!matches!(status.state, AppUpdateState::NotConfigured)).then(|| {
             Button::new("check-app")
-                .label("Check now")
+                .caption("Check now")
                 .disabled(busy)
                 .on_click(cx.listener(|update, _, window, cx| update.start(Work::Check, window, cx)))
         });

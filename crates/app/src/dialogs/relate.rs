@@ -172,7 +172,7 @@ impl RelateDialog {
                 Button::new("compared-with")
                     .w_full()
                     .justify_between()
-                    .label(words(other))
+                    .caption(words(other))
                     .accessibility_label(format!("Compared with: {}", other.title()))
                     .dropdown_caret(true)
                     .dropdown_menu(move |mut menu, _, _| {
@@ -217,12 +217,16 @@ impl DialogView for RelateDialog {
         "Newer or older".into()
     }
 
+    fn holds_work(&self, _cx: &App) -> bool {
+        self.saving.is_some() || self.choice.is_some()
+    }
+
     fn footer(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let save = Button::new("save-relation")
             .primary()
-            .label("Save")
+            .caption("Save")
             .loading(self.saving.is_some())
-            .off(self.ready().is_none(), &tokens(cx))
+            .main_off(self.ready().is_none(), &tokens(cx))
             .on_click(cx.listener(|dialog, _, window, cx| dialog.save(window, cx)));
         dialog_footer(None, [close_button("Cancel"), save])
     }

@@ -213,6 +213,20 @@ impl<B: udm_api::Backend> App<B> {
         self.act(cx, |window, cx| crate::nav::open_dialog(dialog, window, cx));
     }
 
+    /// What is open now, if anything is.
+    pub fn open_dialog(&self, cx: &mut TestAppContext) -> Option<Dialog> {
+        self.has_dialog(cx).then(|| cx.read(|cx| self.shell.read(cx).dialog().cloned())).flatten()
+    }
+
+    /// Clicks on the window beside whatever is open.
+    pub fn click_beside(&self, cx: &mut TestAppContext) {
+        self.act(cx, |window, cx| {
+            let place = point(px(12.0), window.viewport_size().height - px(12.0));
+            window.pointer_down(place, MouseButton::Left, cx);
+            window.pointer_up(place, MouseButton::Left, cx);
+        });
+    }
+
     pub fn has_dialog(&self, cx: &mut TestAppContext) -> bool {
         cx.update_window(self.window, |_, window, cx| window.has_active_dialog(cx)).expect("the window is open")
     }

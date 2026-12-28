@@ -199,14 +199,12 @@ impl Render for StartupScreen {
                     .child(
                         Button::new("retry")
                             .primary()
-                            .label("Try again")
-                            .sized()
+                            .caption("Try again")
                             .on_click(cx.listener(|screen, _, window, cx| screen.retry(window, cx))),
                     )
                     .child(
                         Button::new("save-details")
-                            .label("Save details…")
-                            .sized()
+                            .caption("Save details…")
                             .off(busy || self.saving.is_some(), &t)
                             .on_click(cx.listener(|screen, _, window, cx| screen.save_details(window, cx))),
                     ),

@@ -182,7 +182,7 @@ impl InviteDialog {
         sharing_is_off(cx).then(|| {
             Notice::info("sharing-off", "Sharing is off")
                 .text("They cannot reach this PC until you turn it on.")
-                .action(Button::new("turn-on").label("Turn on sharing").on_click(move |_, _, cx| {
+                .action(Button::new("turn-on").caption("Turn on sharing").on_click(move |_, _, cx| {
                     store.update(cx, |store, cx| store.change_settings(|s| s.sharing_enabled = true, cx));
                 }))
         })
@@ -194,12 +194,17 @@ impl DialogView for InviteDialog {
         "Invite someone".into()
     }
 
+    fn holds_work(&self, _cx: &App) -> bool {
+        // An invitation is shown once.
+        self.creating.is_some() || (self.invitation.is_some() && !self.copied)
+    }
+
     fn footer(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         if self.invitation.is_some() {
             let copy = Button::new("copy")
                 .primary()
                 .icon(if self.copied { Icons::Check } else { Icons::Copy })
-                .label(if self.copied { "Copied" } else { "Copy invitation" })
+                .caption(if self.copied { "Copied" } else { "Copy invitation" })
                 .track_focus(&self.primary)
                 .on_click(cx.listener(|dialog, _, _, cx| dialog.copy(cx)));
             let done = self.copied.then_some("Copied. Now send it to them.");
@@ -207,9 +212,9 @@ impl DialogView for InviteDialog {
         }
         let create = Button::new("create")
             .primary()
-            .label("Create invitation")
+            .caption("Create invitation")
             .loading(self.creating.is_some())
-            .off(self.groups.read(cx).ready().is_none(), &tokens(cx))
+            .main_off(self.groups.read(cx).ready().is_none(), &tokens(cx))
             .track_focus(&self.primary)
             .on_click(cx.listener(|dialog, _, _, cx| dialog.create(cx)));
         answer_footer(

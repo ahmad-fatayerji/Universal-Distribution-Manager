@@ -16,7 +16,7 @@ pub fn title_bar(sample: bool, window: &mut Window, cx: &mut App) -> impl IntoEl
         .flex()
         .items_center()
         .h(dp(TITLE_BAR))
-        .pl(dp(16.0))
+        .pl(dp(18.0))
         // What is left of the buttons is where the window is dragged.
         .child(
             div()
@@ -24,7 +24,7 @@ pub fn title_bar(sample: bool, window: &mut Window, cx: &mut App) -> impl IntoEl
                 .h_full()
                 .flex()
                 .items_center()
-                .gap(dp(10.0))
+                .gap(dp(12.0))
                 .text_support()
                 .window_control_area(WindowControlArea::Drag)
                 .child(logo(18.0, t.fg))

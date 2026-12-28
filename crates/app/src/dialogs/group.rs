@@ -150,15 +150,15 @@ impl GroupDialog {
     fn create_button(&self, cx: &mut Context<Self>) -> Button {
         Button::new("create-group")
             .primary()
-            .label("Create group")
+            .caption("Create group")
             .loading(self.creating.is_some())
-            .off(self.name.read(cx).value().trim().is_empty(), &tokens(cx))
+            .main_off(self.name.read(cx).value().trim().is_empty(), &tokens(cx))
             .on_click(cx.listener(|dialog, _, window, cx| dialog.create(window, cx)))
     }
 
     fn back_button(&self, cx: &mut Context<Self>) -> Button {
         Button::new("back")
-            .label("Back")
+            .caption("Back")
             .track_focus(&self.keep)
             .on_click(cx.listener(|dialog, _, window, cx| dialog.ask(None, window, cx)))
     }
@@ -166,13 +166,13 @@ impl GroupDialog {
     fn answer_button(label: &'static str, cx: &mut Context<Self>) -> Button {
         Button::new("answer")
             .danger()
-            .label(label)
+            .caption(label)
             .on_click(cx.listener(|dialog, _, window, cx| dialog.answer(window, cx)))
     }
 
     fn leave_button(cx: &mut Context<Self>) -> Button {
         Button::new("leave")
-            .label("Leave group…")
+            .caption("Leave group…")
             .ghost()
             .on_click(cx.listener(|dialog, _, window, cx| dialog.ask(Some(Asking::Leave), window, cx)))
     }
@@ -285,7 +285,7 @@ fn who(member: &GroupMember, cx: &App) -> Div {
 
 fn invite_button(group: GroupId, primary: bool) -> Button {
     Button::new("invite-member")
-        .label("Invite someone…")
+        .caption("Invite someone…")
         .when(primary, |button| button.primary())
         .on_click(move |_, window, cx| nav::open_dialog(Dialog::Invite { group: Some(group) }, window, cx))
 }
@@ -296,7 +296,7 @@ fn role_button(group: &GroupInfo, member: &GroupMember, dialog: WeakEntity<Group
     let (group, mine) = (group.id, group.my_role);
     let (device, role, name) = (member.device, member.role, member.name.clone());
     Button::new(SharedString::from(format!("role-{device}")))
-        .label(words::role_name(role))
+        .caption(words::role_name(role))
         // As wide for every role, so that the buttons stand in a column.
         .w(dp(136.0))
         .accessibility_label(format!("Role of {}: {}", member.name, words::role_name(role)))
@@ -331,6 +331,10 @@ impl DialogView for GroupDialog {
             _ if self.id.is_none() => "New group".into(),
             _ => "Group".into(),
         }
+    }
+
+    fn holds_work(&self, cx: &App) -> bool {
+        self.id.is_none() && !self.name.read(cx).value().trim().is_empty()
     }
 
     fn footer(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -380,7 +384,7 @@ impl DialogView for GroupDialog {
     }
 
     fn width(&self) -> f32 {
-        520.0
+        560.0
     }
 }
 
@@ -391,7 +395,7 @@ impl Render for GroupDialog {
             FormField::new("Group name")
                 .help("Members see this name.")
                 .error(error)
-                .child(text_input(&self.name, "Group name", cx))
+                .child(text_input(&self.name, "Group name"))
                 .into_any_element()
         } else {
             match (self.groups.read(cx).value().clone(), self.group(cx).cloned()) {

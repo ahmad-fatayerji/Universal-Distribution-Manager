@@ -193,9 +193,9 @@ impl DialogView for ShareDialog {
             Stage::Loading | Stage::Editing => {
                 let share = Button::new("share-version")
                     .primary()
-                    .label("Share version")
+                    .caption("Share version")
                     .loading(self.starting)
-                    .off(!self.ready(), &tokens(cx))
+                    .main_off(!self.ready(), &tokens(cx))
                     .track_focus(&self.primary)
                     .on_click(cx.listener(|dialog, _, window, cx| dialog.share(window, cx)));
                 let missing = self.form.as_ref().and_then(Form::missing);
@@ -209,11 +209,11 @@ impl DialogView for ShareDialog {
             Stage::Failed(_) => dialog_footer(None, [close_button("Close")]),
             Stage::Files(_) => {
                 let tab = Button::new("open-files")
-                    .label("Open the Files tab")
+                    .caption("Open the Files tab")
                     .on_click(cx.listener(|dialog, _, window, cx| dialog.open_files_tab(window, cx)));
                 let back = Button::new("back-to-form")
                     .primary()
-                    .label("Back to sharing")
+                    .caption("Back to sharing")
                     .track_focus(&self.primary)
                     .on_click(cx.listener(|dialog, _, _, cx| dialog.back_to_form(cx)));
                 dialog_footer(None, [tab, back])
@@ -226,7 +226,7 @@ impl DialogView for ShareDialog {
                 let mut buttons = run.controls();
                 buttons.push(close);
                 let back = failed.then(|| {
-                    Button::new("back").label("Back").on_click(cx.listener(|dialog, _, _, cx| {
+                    Button::new("back").caption("Back").on_click(cx.listener(|dialog, _, _, cx| {
                         dialog.stage = Stage::Editing;
                         cx.notify();
                     }))
@@ -249,7 +249,7 @@ impl DialogView for ShareDialog {
     }
 
     fn width(&self) -> f32 {
-        544.0
+        560.0
     }
 }
 

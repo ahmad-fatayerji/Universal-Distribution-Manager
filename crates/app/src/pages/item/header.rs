@@ -104,21 +104,17 @@ impl ItemPage {
             .gap(dp(8.0))
             .child(
                 Button::new("create-patch")
-                    .label("Create patch")
-                    .sized()
-                    .when(leads, |button| button.primary())
-                    .off(!idle, &t)
+                    .caption("Create patch")
+                    .map(|button| match leads {
+                        true => button.primary().main_off(!idle, &t),
+                        false => button.off(!idle, &t),
+                    })
                     .on_click(move |_, window, cx| nav::new_patch(sides.clone(), window, cx)),
             )
             .children(sharing_is_on(cx).then(|| {
-                Button::new("share")
-                    .label("Share")
-                    .accessibility_label("Share this folder")
-                    .sized()
-                    .off(!idle, &t)
-                    .on_click(move |_, window, cx| {
-                        nav::open_dialog(Dialog::Share { item: id, with: Vec::new() }, window, cx)
-                    })
+                Button::new("share").caption("Share").accessibility_label("Share this folder").off(!idle, &t).on_click(
+                    move |_, window, cx| nav::open_dialog(Dialog::Share { item: id, with: Vec::new() }, window, cx),
+                )
             }))
             .child(self.more_button(item, cx))
     }
@@ -184,17 +180,17 @@ impl ItemPage {
             .gap(dp(8.0))
             .pb(dp(4.0))
             .on_action(cx.listener(|page, _: &Escape, _, cx| page.cancel_rename(cx)))
-            .child(div().flex_1().min_w(dp(200.0)).child(text_input(input, "Folder name", cx)))
+            .child(div().flex_1().min_w(dp(200.0)).child(text_input(input, "Folder name")))
             .child(
                 Button::new("save-name")
                     .primary()
-                    .label("Save name")
-                    .off(empty, &tokens(cx))
+                    .caption("Save name")
+                    .main_off(empty, &tokens(cx))
                     .on_click(cx.listener(|page, _, window, cx| page.finish_rename(window, cx))),
             )
             .child(
                 Button::new("cancel-name")
-                    .label("Cancel")
+                    .caption("Cancel")
                     .on_click(cx.listener(|page, _, _, cx| page.cancel_rename(cx))),
             )
     }

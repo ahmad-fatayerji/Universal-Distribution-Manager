@@ -8,7 +8,7 @@ use udm_api::{AccentChoice, AppUpdateState, Backend, JobKind, RetentionPolicy, T
 
 use super::storage::StorageSettings;
 use crate::cli::{DemoState, PageArg};
-use crate::nav::{Place, SettingsSection};
+use crate::nav::{Dialog, Place, SettingsSection};
 use crate::shell::Start;
 use crate::testing::App;
 
@@ -29,18 +29,71 @@ async fn f1_and_the_settings_button_show_the_shortcuts(cx: &mut TestAppContext) 
     app.press(cx, "ctrl-,");
     app.click(cx, "About & updates");
     app.click(cx, "Show shortcuts");
-    assert!(app.has_dialog(cx));
+    assert_eq!(app.open_dialog(cx), Some(Dialog::Shortcuts));
+    app.press(cx, "escape");
+    let about = Dialog::Settings(SettingsSection::About);
+    assert_eq!(app.open_dialog(cx), Some(about), "back in the settings it was opened from");
+    app.press(cx, "escape");
+    assert!(!app.has_dialog(cx), "and then they are closed");
+}
+
+#[gpui_kit::test]
+async fn the_settings_are_closed_by_a_click_beside_them_and_one_is_where_one_was(cx: &mut TestAppContext) {
+    let app = App::start(cx, DemoState::Full, Start::default(), 1120.0, 740.0).await;
+    let folder = Place::Folder { id: app.meridian(), tab: Default::default() };
+    app.go(cx, folder.clone());
+    for close in ["beside", "escape", "ctrl-,", "button"] {
+        app.press(cx, "ctrl-,");
+        assert!(matches!(app.open_dialog(cx), Some(Dialog::Settings(_))), "{close}");
+        match close {
+            "beside" => app.click_beside(cx),
+            "button" => app.click(cx, "Close dialog"),
+            key => app.press(cx, key),
+        }
+        assert!(!app.has_dialog(cx), "{close}");
+        assert_eq!(app.place(cx), folder, "{close}");
+    }
+}
+
+#[gpui_kit::test]
+async fn a_value_typed_halfway_is_kept_when_the_settings_are_closed(cx: &mut TestAppContext) {
+    for close in ["beside", "escape", "ctrl-,"] {
+        let app = settings(cx, "sharing").await;
+        // Leaving a field is only noticed in the window that is in use.
+        app.act(cx, |window, _| window.activate_window());
+        app.click(cx, "Download limit");
+        app.act(cx, |window, cx| window.input("5", cx));
+        match close {
+            "beside" => app.click_beside(cx),
+            key => app.press(cx, key),
+        }
+        assert!(!app.has_dialog(cx), "{close}");
+        let limit = app.backend.settings().expect("settings").download_limit;
+        assert_eq!(limit, Some(5 * 1024 * 1024), "{close}");
+    }
+}
+
+#[gpui_kit::test]
+async fn the_keys_go_through_the_sections(cx: &mut TestAppContext) {
+    let app = settings(cx, "general").await;
+    app.tab_to(cx, "General");
+    app.press(cx, "down");
+    assert!(app.has_focus(cx, "Storage") && app.shows(cx, "Free up space…"));
+    app.press(cx, "end");
+    assert!(app.has_focus(cx, "About & updates") && app.shows(cx, "Check now"));
+    app.press(cx, "home");
+    assert!(app.has_focus(cx, "General") && app.shows(cx, "Reduce motion"));
 }
 
 #[gpui_kit::test]
 async fn shortcuts_never_throw_away_an_open_dialog(cx: &mut TestAppContext) {
-    let app = settings(cx, "general").await;
+    let app = App::start(cx, DemoState::Full, Start::default(), 1120.0, 740.0).await;
     app.press(cx, "ctrl-d");
     assert!(app.has_dialog(cx));
-    for key in ["f1", "ctrl-n", "ctrl-o", "ctrl-f", "ctrl-w"] {
+    for key in ["f1", "ctrl-n", "ctrl-o", "ctrl-f", "ctrl-w", "ctrl-,"] {
         app.press(cx, key);
-        assert!(app.has_dialog(cx), "{key}");
-        assert_eq!(app.place(cx), Place::Settings(SettingsSection::General), "{key}");
+        assert!(matches!(app.open_dialog(cx), Some(Dialog::AddFolder { .. })), "{key}");
+        assert_eq!(app.place(cx), Place::Home, "{key}");
     }
 }
 
@@ -126,14 +179,14 @@ async fn a_search_that_runs_already_is_not_called_a_download(cx: &mut TestAppCon
     let app = App::start(cx, DemoState::Calm, Start::default(), 1120.0, 1080.0).await;
     app.backend.check_for_app_update().expect("started");
     app.advance(cx, 0.5);
-    app.go(cx, Place::Settings(SettingsSection::About));
+    app.dialog(cx, Dialog::Settings(SettingsSection::About));
     assert!(app.is_disabled(cx, "Check now"), "it is being done");
     assert!(!app.shows(cx, "Progress"));
     app.advance(cx, 2.0);
-    app.press(cx, "alt-left");
+    app.press(cx, "escape");
     app.backend.install_app_update().expect("started");
     app.advance(cx, 0.5);
-    app.go(cx, Place::Settings(SettingsSection::About));
+    app.dialog(cx, Dialog::Settings(SettingsSection::About));
     assert!(app.shows(cx, "Progress"));
 }
 
@@ -230,22 +283,21 @@ async fn kept_versions_are_never_stored_inside_a_library_folder(cx: &mut TestApp
 #[gpui_kit::test]
 async fn freeing_space_lists_what_goes_and_never_happens_on_enter(cx: &mut TestAppContext) {
     let app = settings(cx, "storage").await;
-    let storage = Place::Settings(SettingsSection::Storage);
-    assert_eq!(app.place(cx), storage);
+    let storage = Some(Dialog::Settings(SettingsSection::Storage));
+    assert_eq!(app.open_dialog(cx), storage);
     let cleaning = |app: &App| app.backend.jobs().expect("jobs").iter().any(|job| job.kind == JobKind::CleanUp);
     app.click(cx, "Free up space…");
-    assert!(app.has_dialog(cx));
     assert!(app.shows(cx, "Versions that will be removed: 1"));
     // Cancel has the focus.
     app.press(cx, "enter");
-    assert!(!app.has_dialog(cx) && !cleaning(&app));
-    assert_eq!(app.place(cx), storage);
+    assert!(!cleaning(&app));
+    assert_eq!(app.open_dialog(cx), storage);
 
     app.click(cx, "Free up space…");
     let freed = app.backend.preview_cleanup(None).expect("preview").freed_bytes;
     app.click(cx, &format!("Free up {}", udm_api::format::bytes(freed)));
-    assert!(!app.has_dialog(cx) && cleaning(&app));
-    assert_eq!(app.place(cx), storage);
+    assert!(cleaning(&app));
+    assert_eq!(app.open_dialog(cx), storage);
     app.advance(cx, 5.0);
     assert_eq!(app.backend.preview_cleanup(None).expect("preview").freed_bytes, 0);
 }
@@ -257,7 +309,7 @@ async fn freeing_space_that_fails_keeps_the_dialog_and_says_why(cx: &mut TestApp
     app.click(cx, "Free up space…");
     app.backend.set_mode(DemoState::Error);
     app.click(cx, &format!("Free up {}", udm_api::format::bytes(freed)));
-    assert!(app.has_dialog(cx));
+    assert!(matches!(app.open_dialog(cx), Some(Dialog::Cleanup { .. })));
     let toasts = cx.update_window(app.window, |_, window, cx| window.notifications(cx).len()).expect("open");
     assert_eq!(toasts, 0, "the reason belongs into the dialog");
 }

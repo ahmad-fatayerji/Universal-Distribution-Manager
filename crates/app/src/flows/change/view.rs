@@ -124,8 +124,7 @@ impl Change {
     fn notice(&self, preview: &UpdatePreview, choices: Choices, cx: &mut Context<Self>) -> Option<AnyElement> {
         let again = |cx: &mut Context<Self>| {
             Button::new("check-again")
-                .label("Check again")
-                .slim()
+                .caption("Check again")
                 .on_click(cx.listener(|change, _, window, cx| change.compare_again(window, cx)))
         };
         let issue = model::issue(preview, choices);
@@ -154,8 +153,7 @@ impl Change {
                     .text(space_shortage(preview, choices.keep_previous).unwrap_or_default())
                     .action(
                         Button::new("free-space")
-                            .label("Free up space…")
-                            .slim()
+                            .caption("Free up space…")
                             .on_click(move |_, window, cx| nav::open_dialog(cleanup.clone(), window, cx)),
                     )
             }

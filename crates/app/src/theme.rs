@@ -1,6 +1,6 @@
-//! The colours, type and measures of `docs/design/MASTER.md`. This is the only file with literal colours. The tokens are
-//! written onto gpui-component's theme so that its controls follow them, and are
-//! read through [`tokens`].
+//! The colours, type and measures of `docs/design/MASTER.md`. This is the only
+//! file with literal colours. The tokens are written onto gpui-component's theme
+//! so that its controls follow them, and are read through [`tokens`].
 
 use std::sync::{Arc, LazyLock};
 
@@ -251,11 +251,6 @@ impl Tokens {
         self.surface.blend(self.hover)
     }
 
-    /// The surface of a group of rows inside a dialog.
-    pub fn raised_card(&self) -> Hsla {
-        self.surface_raised.blend(self.fg.opacity(0.02))
-    }
-
     /// The overlay for a hovered control, `amount` of the way in.
     pub fn hover_fill(&self, amount: f32) -> Hsla {
         let hover = if self.dark { self.pressed } else { self.hover };
@@ -278,6 +273,25 @@ impl Tokens {
             inset: true,
         }]
     }
+    /// Under menus and toasts, which lie above the page.
+    pub fn float_shadow(&self) -> Vec<BoxShadow> {
+        shadow(8., 24., if self.dark { 0x00000066 } else { 0x0000002e })
+    }
+
+    /// Under dialogs, over the dimmed page.
+    pub fn dialog_shadow(&self) -> Vec<BoxShadow> {
+        shadow(32., 64., 0x00000047)
+    }
+}
+
+fn shadow(down: f32, blur: f32, color: u32) -> Vec<BoxShadow> {
+    vec![BoxShadow {
+        color: alpha(color),
+        offset: point(px(0.), px(down)),
+        blur_radius: px(blur),
+        spread_radius: px(0.),
+        inset: false,
+    }]
 }
 
 fn apply_colors(c: &mut ThemeColor, t: &Tokens) {

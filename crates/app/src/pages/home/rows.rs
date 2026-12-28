@@ -17,23 +17,28 @@ use crate::flows::recovery::way_in;
 use crate::nav::{self, Dialog, PatchSides};
 use crate::pages::actions::{is_single_file, locate};
 use crate::store::{Loaded, StoreEvent, perform};
-use crate::theme::{TextRole as _, dp, tokens};
+use crate::theme::{TITLE_BAR, TextRole as _, dp, tokens};
 use crate::ui::chain::{VersionChain, chain};
-use crate::ui::folder::own_click;
-use crate::ui::room::Room;
+use crate::ui::folder::{own_click, travel};
+use crate::ui::room::{Room, Step};
 use crate::ui::seam::SmallSeam;
 use crate::ui::{IconButton, Tile, dot, key_hint, neutral_button, phase_amounts};
 
 /// Rows are no higher than this, however much room there is.
 const HIGHEST: f32 = 96.0;
-/// Above the list: the header and the space under it. Below: the lower edge.
-const HEADER: f32 = 48.0;
+/// The buttons at the lower edge, and the space between them and the last row.
 const LOWER: f32 = 36.0;
-const TITLE_BAR: f32 = crate::theme::TITLE_BAR;
+const ABOVE_LOWER: f32 = 18.0;
 
-/// Between the list and the lower edge.
-pub fn below(_: &Room) -> f32 {
-    14.0
+/// Between the header and the list.
+pub fn above(room: &Room) -> f32 {
+    if room.tight() { 12.0 } else { 16.0 }
+}
+
+/// Between the list and the lower edge. Every row has its gap below it, the last
+/// one too.
+pub fn below(room: &Room) -> f32 {
+    ABOVE_LOWER - gap(room)
 }
 
 fn gap(room: &Room) -> f32 {
@@ -42,16 +47,15 @@ fn gap(room: &Room) -> f32 {
 
 /// The rows share the height that is there.
 pub fn height(room: &Room, count: usize) -> f32 {
-    let around = TITLE_BAR + room.top() + 10.0 + HEADER + room.gap + below(room) + LOWER + room.edge;
-    // Every row has its gap below it, the last one too.
+    let around = TITLE_BAR + room.top() + room.tab_row() + above(room) + below(room) + LOWER + room.edge;
     let each = (room.height - around) / count.max(1) as f32 - gap(room);
     each.floor().clamp(room.row, HIGHEST.max(room.row))
 }
 
 /// The box of a row, the same for a folder and for what one can do without one.
-fn frame(id: impl Into<ElementId>, height: f32, name: String, cx: &App) -> Stateful<Div> {
+fn frame(id: impl Into<ElementId>, room: &Room, height: f32, name: String, cx: &App) -> Stateful<Div> {
     let t = tokens(cx);
-    let (hover, ring, strong, pressed) = (t.piece_hover, t.focus_ring_inside(), t.border_strong, t.pressed);
+    let (hover, ring, strong, pressed) = (t.tile, t.focus_ring_inside(), t.border_strong, t.pressed);
     div()
         .id(id)
         .role(Role::ListItem)
@@ -60,7 +64,9 @@ fn frame(id: impl Into<ElementId>, height: f32, name: String, cx: &App) -> State
         .items_center()
         .w_full()
         .h(dp(height))
-        .px(dp(27.0))
+        // The outline is part of the padding.
+        .px(dp(room.pad - 1.0))
+        .gap(dp(20.0))
         .rounded(px(14.0))
         .border_1()
         .border_color(t.border)
@@ -69,6 +75,12 @@ fn frame(id: impl Into<ElementId>, height: f32, name: String, cx: &App) -> State
         .hover(move |s| s.bg(hover).border_color(strong))
         .active(move |s| s.bg(pressed))
         .focus_visible(move |s| s.shadow(ring))
+}
+
+/// Where the name of a row stands: on the text line of the pages, which in a
+/// narrow window is nearer to the tile.
+fn words(room: &Room) -> Div {
+    div().min_w_0().when(room.narrow(), |words| words.ml(dp(-8.0)))
 }
 
 /// What the running work of a row has done, if it says.
@@ -165,32 +177,50 @@ impl HomePage {
             .text_color(t.fg_muted)
             .children(said.urgent.then(|| dot(t.warning)))
             .child(div().min_w_0().truncate().child(said.second));
+        // With very little room the name needs it more than the chain, or while
+        // work runs, than the size.
+        let small = room.step == Step::Small;
+        let middle = (!small || job.is_some()).then_some(middle);
+        let size = (!small || job.is_none()).then_some(size);
+        let coming = self.homecoming.as_ref().is_some_and(|coming| coming.id == id);
+        let (rows, names) = (self.rows.clone(), self.rows.clone());
         let (chain_width, action_width, size_width) = if tight { (130.0, 170.0, 56.0) } else { (160.0, 200.0, 64.0) };
-        frame(SharedString::from(format!("folder-{id}")), height, name, cx)
-            .gap(dp(if tight { 16.0 } else { 20.0 }))
+        frame(SharedString::from(format!("folder-{id}")), room, height, name, cx)
             .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
-            .on_click(move |_, window, cx| nav::open_folder(id, window, cx))
-            .child(Tile::new(glyph))
+            .on_click(cx.listener(move |home, _, window, cx| home.open(id, window, cx)))
+            .relative()
+            .child(travel::measure(move |bounds| rows.borrow_mut().entry(id).or_default().row = bounds.dilate(px(1.0))))
+            .child(Tile::new(glyph, room))
             .child(
-                div()
+                words(room)
                     .flex_grow(1.15)
                     .flex_shrink(1.0)
                     .flex_basis(px(0.0))
-                    .min_w_0()
-                    .child(div().truncate().text_item_name().child(item.name.clone()))
+                    .child(
+                        div()
+                            .relative()
+                            .child(travel::measure(move |bounds| {
+                                names.borrow_mut().entry(id).or_default().name = bounds;
+                            }))
+                            // On its way back from the page's tab.
+                            .when(coming, |name| name.opacity(0.0))
+                            .child(div().truncate().text_item_name().child(item.name.clone())),
+                    )
                     .child(second),
             )
-            .child(div().flex_none().w(dp(chain_width)).overflow_hidden().child(middle))
+            .children(middle.map(|middle| div().flex_none().w(dp(chain_width)).overflow_hidden().child(middle)))
             .child(
                 div()
                     .flex()
                     .justify_end()
-                    .flex_grow(if tight { 0.0 } else { 1.0 })
-                    .flex_shrink(0.0)
-                    .flex_basis(dp(action_width))
+                    .flex_none()
+                    .when(!small, |action| action.min_w(dp(action_width)))
+                    .when(!tight, |action| action.flex_grow(1.0).flex_basis(px(0.0)))
                     .children(action),
             )
-            .child(div().flex_none().w(dp(size_width)).text_right().text_color(t.fg_muted).child(size))
+            .children(
+                size.map(|size| div().flex_none().w(dp(size_width)).text_right().text_color(t.fg_muted).child(size)),
+            )
             .test_support()
     }
 }
@@ -266,23 +296,18 @@ fn orphan(update: &InterruptedUpdate, room: &Room, height: f32, cx: &App) -> imp
         .text_color(t.fg_muted)
         .child(dot(t.warning))
         .child("Update interrupted");
-    frame("interrupted", height, name, cx)
-        .gap(dp(if room.tight() { 16.0 } else { 20.0 }))
+    frame("interrupted", room, height, name, cx)
         .on_click(move |_, window, cx| open(window, cx))
-        .child(Tile::new(IconName::Folder))
+        .child(Tile::new(IconName::Folder, room))
         .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .child(div().truncate().text_item_name().child(update.item_name.clone()))
-                .child(second),
+            words(room).flex_1().child(div().truncate().text_item_name().child(update.item_name.clone())).child(second),
         )
         .child(own_click(neutral_button("recover", way_in(update)).on_click(move |_, window, cx| open(window, cx))))
         .test_support()
 }
 
 /// Home before there is a folder: the three ways to begin.
-pub fn nothing_yet(cx: &App) -> Div {
+pub fn nothing_yet(room: &Room, cx: &App) -> Div {
     let t = tokens(cx);
     let start = |id: &'static str,
                  glyph: IconName,
@@ -290,16 +315,14 @@ pub fn nothing_yet(cx: &App) -> Div {
                  line: &'static str,
                  keys: &'static str,
                  open: fn(&mut Window, &mut App)| {
-        frame(id, HIGHEST, format!("{name}, {line}"), cx)
+        frame(id, room, if room.tight() { 80.0 } else { HIGHEST }, format!("{name}, {line}"), cx)
             .focusable()
             .tab_stop(true)
-            .gap(dp(20.0))
             .on_click(move |_, window, cx| open(window, cx))
-            .child(Tile::new(glyph))
+            .child(Tile::new(glyph, room))
             .child(
-                div()
+                words(room)
                     .flex_1()
-                    .min_w_0()
                     .child(div().text_item_name().child(name))
                     .child(div().mt(dp(3.0)).text_support().text_color(t.fg_muted).child(line)),
             )

@@ -48,8 +48,7 @@ impl ApplyPatchPage {
         .height(layout.height())
         .action(
             Button::new("apply-choose-patch")
-                .label("Choose patch")
-                .sized()
+                .caption("Choose patch")
                 .track_focus(&self.choose_patch)
                 .on_click(cx.listener(|page, _, window, cx| page.browse_patch(window, cx))),
         )
@@ -87,8 +86,7 @@ impl ApplyPatchPage {
         .height(layout.height())
         .action(
             Button::new("apply-choose-folder")
-                .label("Choose folder")
-                .sized()
+                .caption("Choose folder")
                 .track_focus(&self.choose_folder)
                 .on_click(cx.listener(|page, _, window, cx| page.browse_folder(window, cx))),
         );
@@ -98,7 +96,7 @@ impl ApplyPatchPage {
         // The folders that fit come first.
         let mut choices = library;
         choices.sort_by_key(|folder| !folder.fits);
-        zone.action(Button::new("apply-library").label("Your folders").dropdown_caret(true).sized().dropdown_menu(
+        zone.action(Button::new("apply-library").caption("Your folders").dropdown_caret(true).dropdown_menu(
             move |menu, _, _| {
                 let mut menu = menu.scrollable(true);
                 for folder in &choices {

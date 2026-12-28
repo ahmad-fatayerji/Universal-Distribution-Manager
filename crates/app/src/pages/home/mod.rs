@@ -17,13 +17,15 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use udm_api::{CollectionId, InterruptedUpdate, JobKind, JobState, LibraryItem, VersionInfo, format};
 
+use crate::motion;
 use crate::nav::{self, Dialog, PatchSides, SettingsSection};
 use crate::store::{Loadable, Loaded, StoreEvent};
 use crate::theme::{TextRole as _, dp, tokens};
+use crate::ui::folder::travel::{self, Homecoming, Rows};
 use crate::ui::room::{LIMIT, Room};
 use crate::ui::{
-    self, ErrorNotice, IconButton, OpenSelected, SelectNext, SelectPrevious, ghost_logo, main_button, neutral_button,
-    quiet_button, text_input,
+    self, ErrorNotice, IconButton, OpenSelected, SelectNext, SelectPrevious, far_step, ghost_logo, main_button,
+    neutral_button, quiet_button, text_input,
 };
 
 /// From this many folders on a magnifier is there; `Ctrl+F` works always.
@@ -58,6 +60,9 @@ pub struct HomePage {
     versions: HashMap<CollectionId, Versions>,
     /// Reading has taken long enough to show placeholders.
     slow: bool,
+    /// Where the rows are, for the folder that grows out of one or goes back.
+    rows: Rows,
+    homecoming: Option<Homecoming>,
     freed: Option<String>,
     forget_freed: Option<Task<()>>,
     /// The focus of the chosen row: one tab stop for the whole list.
@@ -80,7 +85,7 @@ impl HomePage {
                 InputEvent::PressEnter { .. } => home.open_selected(window, cx),
                 _ => {}
             }),
-            cx.subscribe_in(&store, window, |home, store, event: &StoreEvent, window, cx| match event {
+            cx.subscribe_in(&store, window, |home, _, event: &StoreEvent, window, cx| match event {
                 StoreEvent::Library | StoreEvent::Jobs => home.rebuild(cx),
                 StoreEvent::Job(_) | StoreEvent::Settings | StoreEvent::Sharing => cx.notify(),
                 StoreEvent::JobFinished(job) => {
@@ -89,7 +94,6 @@ impl HomePage {
                     {
                         home.say_freed(format!("Freed {}", format::bytes(*freed_bytes)), window, cx);
                     }
-                    let _ = store;
                 }
                 _ => {}
             }),
@@ -111,6 +115,8 @@ impl HomePage {
             scroll: UniformListScrollHandle::new(),
             versions: HashMap::new(),
             slow: false,
+            rows: Rows::default(),
+            homecoming: None,
             freed: None,
             forget_freed: None,
             list_focus: cx.focus_handle().tab_stop(true),
@@ -124,6 +130,22 @@ impl HomePage {
 
     pub fn focus(&self, window: &mut Window, cx: &mut App) {
         self.focus.focus(window, cx);
+    }
+
+    /// One comes to Home, perhaps from the page of a folder.
+    pub fn arrive(&mut self, from: Option<CollectionId>, cx: &mut Context<Self>) {
+        self.homecoming = from.and_then(|id| Homecoming::new(id, self.rows.clone(), cx));
+        travel::forget(cx);
+        cx.notify();
+    }
+
+    /// Goes to the page of a folder, which grows out of its row.
+    fn open(&self, id: CollectionId, window: &mut Window, cx: &mut App) {
+        let place = self.rows.borrow().get(&id).copied();
+        if let Some(place) = place {
+            travel::leave_row(place, window, cx);
+        }
+        nav::open_folder(id, window, cx);
     }
 
     /// Ctrl+F, or the magnifier.
@@ -191,11 +213,10 @@ impl HomePage {
 
     fn select(&mut self, step: isize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(last) = self.shown.len().checked_sub(1) else { return };
-        let at = if self.list_focus.is_focused(window) {
-            self.cursor().saturating_add_signed(step).min(last)
-        } else {
-            // The first press only shows where the list is.
-            self.cursor()
+        // The first press of an arrow only shows where the list is.
+        let at = match self.list_focus.is_focused(window) || step.unsigned_abs() > 1 {
+            true => self.cursor().saturating_add_signed(step).min(last),
+            false => self.cursor(),
         };
         self.selected = self.id_of(self.shown[at]);
         self.scroll.scroll_to_item(at, ScrollStrategy::Center);
@@ -205,7 +226,7 @@ impl HomePage {
 
     fn open_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.shown.get(self.cursor()) {
-            Some(&Line::Folder(at)) => nav::open_folder(self.items[at].id, window, cx),
+            Some(&Line::Folder(at)) => self.open(self.items[at].id, window, cx),
             Some(&Line::Interrupted(at)) => {
                 nav::open_dialog(Dialog::Recovery(self.interrupted[at].id), window, cx);
             }
@@ -239,7 +260,7 @@ impl HomePage {
                 .flex()
                 .items_center()
                 .gap(dp(4.0))
-                .child(div().w(dp(280.0)).child(text_input(&self.search, "Search folders", cx)))
+                .child(div().w(dp(280.0)).child(text_input(&self.search, "Search folders")))
                 .child(
                     IconButton::new("close-search", IconName::X, "Close search")
                         .on_click(cx.listener(|home, _, window, cx| home.close_search(window, cx))),
@@ -272,7 +293,7 @@ impl HomePage {
             .items_center()
             .justify_between()
             .gap(dp(room.gap))
-            .h(dp(48.0))
+            .h(dp(room.tab_row()))
             .child(
                 div()
                     .min_w_0()
@@ -375,7 +396,10 @@ impl Render for HomePage {
         let failure = store.library().failure().cloned();
         let loading = matches!(store.library(), Loadable::Loading);
         let empty = !loading && failure.is_none() && self.items.is_empty() && self.shown.is_empty();
-        let top = room.top() + 10.0;
+        if self.homecoming.as_ref().is_some_and(Homecoming::is_over) {
+            self.homecoming = None;
+        }
+        self.rows.borrow_mut().clear();
         let header = self.header(&room, cx);
         let body = if let Some(failure) = failure {
             ErrorNotice::new("library-error", failure)
@@ -386,14 +410,26 @@ impl Render for HomePage {
                 (0..3).map(|_| div().h(dp(room.row)).rounded(px(14.0)).bg(t.panel).border_1().border_color(t.border));
             div().flex().flex_col().gap(dp(12.0)).when(self.slow, |list| list.children(rows)).into_any_element()
         } else if empty {
-            rows::nothing_yet(cx).into_any_element()
+            rows::nothing_yet(&room, cx).into_any_element()
         } else if self.shown.is_empty() {
             let query = self.search.read(cx).value();
             let text = format!("No folder is called \u{201c}{query}\u{201d}.");
-            div().pl(dp(room.text - 8.0)).text_color(t.fg_muted).child(text).into_any_element()
+            div().pl(dp(room.text)).text_color(t.fg_muted).child(text).into_any_element()
         } else {
             self.list(&room, cx).into_any_element()
         };
+        let coming = self.homecoming.as_ref().map(|coming| {
+            let name = self.items.iter().find(|item| item.id == coming.id).map(|item| item.name.clone());
+            (coming.folder(), coming.name(name.unwrap_or_default().into()))
+        });
+        let (folder, name) = coming.unzip();
+        let content = div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .child(header)
+            .child(div().flex_1().min_h_0().mt(dp(rows::above(&room))).child(body))
+            .child(div().mt(dp(rows::below(&room))).child(self.lower_edge(cx)));
         div()
             .id("home")
             // On the whole page, so that an arrow key goes from the search to the list.
@@ -410,29 +446,34 @@ impl Render for HomePage {
                 }
             }))
             .on_key_down(cx.listener(|home, event: &KeyDownEvent, window, cx| {
+                let on_row = home.list_focus.is_focused(window);
                 if event.keystroke.key == "escape" && home.searching {
                     cx.stop_propagation();
                     home.close_search(window, cx);
+                } else if event.keystroke.key == "space" && on_row {
+                    cx.stop_propagation();
+                    home.open_selected(window, cx);
+                } else if let Some(step) = far_step(event) {
+                    cx.stop_propagation();
+                    home.select(step, window, cx);
                 }
             }))
             .relative()
             .size_full()
             .child(ghost_logo(cx))
+            .children(folder)
             .child(
                 div().relative().size_full().flex().justify_center().child(
                     div()
-                        .flex()
-                        .flex_col()
                         .size_full()
                         .max_w(dp(LIMIT + 2.0 * room.edge))
                         .px(dp(room.edge))
-                        .pt(dp(top))
+                        .pt(dp(room.top()))
                         .pb(dp(room.edge))
-                        .child(header)
-                        .child(div().flex_1().min_h_0().mt(dp(room.gap)).child(body))
-                        .child(div().mt(dp(rows::below(&room))).child(self.lower_edge(cx))),
+                        .child(motion::content_in("content", content)),
                 ),
             )
+            .children(name)
             .test_support()
     }
 }

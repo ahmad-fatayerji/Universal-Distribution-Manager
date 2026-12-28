@@ -4,9 +4,10 @@
 
 use std::rc::Rc;
 
+use gpui_kit::TestSupportExt as _;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::WindowExt as _;
-use gpui_kit::component::button::Button;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -42,42 +43,45 @@ impl Toast {
             .autohide(passes)
             // The library's own X shows only under the pointer.
             .closable(false)
-            .py(dp(8.))
-            .pl(dp(12.))
-            .pr(dp(6.))
+            .py(dp(10.))
+            .pl(dp(20.))
+            .pr(dp(12.))
             .rounded(px(14.))
             .min_h(dp(56.))
             .bg(t.surface_raised)
-            .border_color(t.border.blend(ink.opacity(0.3)))
+            .border_color(t.border)
+            .shadow(t.float_shadow())
             .content(move |_, _, cx| {
                 let t = tokens(cx);
                 let button = action.clone().map(|(label, act)| {
-                    Button::new("toast-action").label(label).slim().on_click(cx.listener(
+                    Button::new("toast-action").ghost().caption(label).px(dp(14.)).on_click(cx.listener(
                         move |note: &mut Notification, _, window, cx| {
                             note.dismiss(window, cx);
                             act(window, cx);
                         },
                     ))
                 });
-                let line = |words: SharedString| div().text_support().child(words);
+                let line = |words: SharedString| div().text_body().child(words);
+                let said = [title.as_ref(), Some(&text)].into_iter().flatten().map(|words| words.as_ref());
+                let said = said.collect::<Vec<_>>().join(" ");
                 div()
                     .flex()
                     .items_center()
-                    .gap(dp(10.))
+                    .gap(dp(12.))
                     .text_color(t.fg)
-                    .child(icon(glyph, 16., ink))
-                    .child(div().flex_1().min_w_0().map(|lines| {
+                    .child(icon(glyph, 18., ink))
+                    .child(div().id("toast-text").role(Role::Status).aria_label(said).flex_1().min_w_0().map(|lines| {
                         match title.clone() {
                             Some(title) => lines
-                                .child(line(title).font_weight(FontWeight::MEDIUM))
-                                .child(line(text.clone()).text_color(t.fg_muted)),
+                                .child(line(title).font_weight(FontWeight::SEMIBOLD))
+                                .child(div().text_support().text_color(t.fg_muted).child(text.clone())),
                             None => lines.child(line(text.clone())),
                         }
+                        .test_support()
                     }))
                     .children(button)
                     .child(
                         IconButton::new("toast-close", IconName::X, "Dismiss")
-                            .small()
                             .on_click(cx.listener(|note: &mut Notification, _, window, cx| note.dismiss(window, cx))),
                     )
                     .into_any_element()
@@ -106,7 +110,7 @@ pub fn toast_open(window: &mut Window, cx: &mut App, text: impl Into<SharedStrin
         Arrival::Place(place) => nav::go(place, window, cx),
         Arrival::Dialog(dialog) => nav::open_dialog(dialog, window, cx),
     });
-    Toast { tone: Tone::Info, title: None, text: text.into(), action: Some(("Open", open)), passes: false }
+    Toast { tone: Tone::Info, title: None, text: text.into(), action: Some(("Open it now", open)), passes: false }
         .show(window, cx);
 }
 

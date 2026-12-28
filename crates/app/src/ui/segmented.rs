@@ -1,4 +1,4 @@
-//! Veil's segmented control: one raised thumb whose edges follow two springs.
+//! The segmented control: one raised thumb whose edges follow two springs.
 //! The leading edge runs ahead and the trailing one catches up, so the thumb
 //! stretches toward its new option.
 
@@ -24,7 +24,7 @@ type Select = Rc<dyn Fn(usize, &mut Window, &mut App)>;
 
 /// A few exclusive options side by side: `[ Fast | Balanced | Smallest ]`.
 /// One tab stop, on the chosen option or, without one, on the first. The arrow
-/// keys choose the neighbour.
+/// keys choose the neighbour, `Home` and `End` the first and the last.
 #[derive(IntoElement)]
 pub struct Segmented {
     id: &'static str,
@@ -90,7 +90,7 @@ impl RenderOnce for Segmented {
             let (left, right) = edges[selected];
             let (left_spring, right_spring) =
                 if rightward { (motion::TRAIL, motion::LEAD) } else { (motion::LEAD, motion::TRAIL) };
-            let fill = div().size_full().rounded(px(4.)).bg(t.surface_raised).border_1().border_color(t.border);
+            let fill = div().size_full().rounded(px(8.)).bg(t.button).border_1().border_color(t.border);
             let right_edge = div().size_full().child(fill).with_spring(
                 SharedString::from(format!("{key}-right")),
                 SpringAnimation::new(right_spring).to(total - right),
@@ -125,20 +125,18 @@ impl RenderOnce for Segmented {
                 .role(Role::RadioButton)
                 .aria_label(spoken)
                 .aria_toggled(if on { accesskit::Toggled::True } else { accesskit::Toggled::False })
-                .h(dp(28.))
-                .px(dp(12.))
+                .h(dp(30.))
+                .px(dp(16.))
                 .flex()
                 .items_center()
                 .justify_center()
-                .rounded(px(4.))
-                .text_support()
+                .rounded(px(8.))
+                .text_body()
+                .font_weight(FontWeight::MEDIUM)
                 .cursor_pointer()
                 .focus_visible(move |s| s.shadow(ring))
                 .map(|segment| match on {
-                    true => segment
-                        .text_color(t.fg)
-                        .font_weight(FontWeight::MEDIUM)
-                        .when(!measured, |segment| segment.bg(t.surface_raised)),
+                    true => segment.text_color(t.fg).when(!measured, |segment| segment.bg(t.button)),
                     false => segment.text_color(t.fg_muted).hover(move |s| s.text_color(t.fg)),
                 })
                 .on_click(move |_, window, cx| {
@@ -149,6 +147,8 @@ impl RenderOnce for Segmented {
                     let next = match event.keystroke.key.as_str() {
                         "left" | "up" => at.checked_sub(1),
                         "right" | "down" => Some(at + 1).filter(|next| *next < count),
+                        "home" | "pageup" => Some(0).filter(|next| *next != at),
+                        "end" | "pagedown" => count.checked_sub(1).filter(|next| *next != at),
                         _ => return,
                     };
                     cx.stop_propagation();
@@ -160,8 +160,9 @@ impl RenderOnce for Segmented {
                 .test_support()
                 .when_some(stop, |segment, focus| segment.track_focus(&focus))
         });
-        div().flex().flex_none().self_start().p(px(2.)).rounded(px(6.)).bg(t.surface_sunken).child(
-            div().relative().flex().flex_1().gap(px(2.)).children(thumb).children(segments).on_children_prepainted(
+        let frame = div().flex().flex_none().self_start().p(px(2.)).rounded(px(10.)).bg(t.surface_sunken);
+        frame.border_1().border_color(t.border).child(
+            div().relative().flex().flex_1().children(thumb).children(segments).on_children_prepainted(
                 move |bounds, _, cx| {
                     // The thumb, when there is one, comes before the options.
                     let Some(segments) = bounds.get(bounds.len().saturating_sub(count)..) else { return };

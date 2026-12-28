@@ -10,7 +10,6 @@ use gpui_kit::*;
 
 use crate::motion;
 use crate::theme::{dp, tokens};
-use crate::ui::folder::Pose;
 
 /// How long the thread takes to reach a newly reported amount.
 const FOLLOW: Duration = Duration::from_millis(300);
@@ -20,7 +19,13 @@ const CALM_DELAY: Duration = Duration::from_millis(150);
 const CALMING: Duration = Duration::from_millis(900);
 const JOINING: Duration = Duration::from_millis(300);
 const BREATH: f32 = 2.4;
+/// Breathing can last for a long time, and is as calm at this rate.
+pub const BREATHS_A_SECOND: f32 = 30.0;
+/// A step of the thread shorter than this many pixels is made at once: it takes
+/// one picture instead of eighteen, and nobody sees a difference.
+const STRIDE: f32 = 2.0;
 
+/// What the seam of a cut folder shows.
 #[allow(dead_code)] // For the pages that are built on the folder next.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum SeamState {
@@ -60,12 +65,28 @@ pub struct Stitching {
 }
 
 impl Stitching {
-    pub fn of(pose: Pose, body_height: f32) -> Self {
-        let (k, thickness, length, pitch, corner, thread) = match pose {
-            Pose::Steep { .. } => ((body_height / 330.0).clamp(0.62, 1.3), 21.0, 68.0, 43.0, 0.3, 4.0),
-            Pose::Flat => ((body_height / 486.0).clamp(0.75, 1.3), 32.0, 104.0, 72.0, 0.22, 6.0),
-        };
-        Self { thickness: thickness * k, length: length * k, pitch: pitch * k, corner: corner * thickness * k, thread }
+    fn steep(body_height: f32) -> Self {
+        let k = (body_height / 330.0).clamp(0.62, 1.3);
+        Self { thickness: 21.0 * k, length: 68.0 * k, pitch: 43.0 * k, corner: 0.3 * 21.0 * k, thread: 4.0 }
+    }
+
+    fn flat(body_height: f32) -> Self {
+        let k = (body_height / 486.0).clamp(0.75, 1.3);
+        Self { thickness: 32.0 * k, length: 104.0 * k, pitch: 72.0 * k, corner: 0.22 * 32.0 * k, thread: 6.0 }
+    }
+
+    /// `flat` is 0 for the steep seam and 1 for the flat one, and between them
+    /// while one becomes the other.
+    pub fn of(flat: f32, body_height: f32) -> Self {
+        let (from, to) = (Self::steep(body_height), Self::flat(body_height));
+        let mix = |from: f32, to: f32| from + (to - from) * flat;
+        Self {
+            thickness: mix(from.thickness, to.thickness),
+            length: mix(from.length, to.length),
+            pitch: mix(from.pitch, to.pitch),
+            corner: mix(from.corner, to.corner),
+            thread: mix(from.thread, to.thread),
+        }
     }
 
     /// The middle of one of the four stitches, from the middle of the line.
@@ -138,25 +159,31 @@ pub struct SeamMotion {
     thread: Glide,
     done_since: Option<Instant>,
     worked: bool,
+    /// Nothing was drawn yet: a page that opens shows how far the work is.
+    fresh: bool,
 }
 
 impl SeamMotion {
     pub fn new(now: Instant) -> Self {
-        Self { thread: Glide::still(0.0, now), done_since: None, worked: false }
+        Self { thread: Glide::still(0.0, now), done_since: None, worked: false, fresh: true }
     }
 
     /// `line` is the length of the seam in pixels: what would move the end of
     /// the thread by less than half a pixel is not animated.
     pub fn draw(&mut self, state: SeamState, line: f32, reduced: bool, now: Instant) -> Drawn {
+        let fresh = std::mem::take(&mut self.fresh);
         match state {
             SeamState::Sewing(amount) | SeamState::Paused(amount) => {
                 self.done_since = None;
                 self.worked = true;
                 // Never back, never ahead.
                 let target = amount.clamp(0.0, 1.0).max(self.thread.to);
+                let step = (target - self.thread.to) * line;
                 if reduced {
                     self.thread = Glide::still(quarters(target), now);
-                } else if (target - self.thread.to) * line >= 0.5 {
+                } else if fresh || ((0.5..STRIDE).contains(&step) && !self.thread.moving(now)) {
+                    self.thread = Glide::still(target, now);
+                } else if step >= 0.5 {
                     self.thread.aim(target, FOLLOW, now);
                 }
                 Drawn { thread: self.thread.at(now), calm: 0.0, whole: 0.0, moving: self.thread.moving(now) }
@@ -188,7 +215,7 @@ impl SeamMotion {
                 Drawn { thread: self.thread.at(now), calm: 0.0, whole: 0.0, moving }
             }
             SeamState::None | SeamState::Waiting | SeamState::Stopped => {
-                *self = Self::new(now);
+                *self = Self { fresh: false, ..Self::new(now) };
                 let thread = if state == SeamState::Stopped { 0.5 } else { 0.0 };
                 let whole = if state == SeamState::None { 1.0 } else { 0.0 };
                 let moving = state == SeamState::Waiting && !reduced;
@@ -253,7 +280,7 @@ impl RenderOnce for SmallSeam {
                 () if breathe => stitch
                     .with_animation(
                         at,
-                        Animation::new(Duration::from_secs_f32(BREATH)).repeat(),
+                        Animation::new(Duration::from_secs_f32(BREATH)).repeat().with_max_fps(BREATHS_A_SECOND),
                         move |stitch, done| stitch.opacity(breath(done * BREATH, at)),
                     )
                     .into_any_element(),
@@ -290,9 +317,9 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use super::{SeamMotion, SeamState, SmallSeam, Stitching, quarters};
-    use crate::ui::folder::Pose;
 
-    const STEEP: Pose = Pose::Steep { at: 0.5 };
+    const STEEP: f32 = 0.0;
+    const FLAT: f32 = 1.0;
 
     #[test]
     fn stitches_close_where_the_thread_passes() {
@@ -314,10 +341,9 @@ mod tests {
 
     #[test]
     fn stitches_keep_their_size_within_bounds() {
-        for (pose, low, high) in [(STEEP, 0.62, 1.3), (Pose::Flat, 0.75, 1.3)] {
-            let base = if pose == Pose::Flat { 32.0 } else { 21.0 };
-            assert!((Stitching::of(pose, 10.0).thickness - base * low).abs() < 0.01);
-            assert!((Stitching::of(pose, 4000.0).thickness - base * high).abs() < 0.01);
+        for (flat, base, low, high) in [(STEEP, 21.0, 0.62, 1.3), (FLAT, 32.0, 0.75, 1.3)] {
+            assert!((Stitching::of(flat, 10.0).thickness - base * low).abs() < 0.01);
+            assert!((Stitching::of(flat, 4000.0).thickness - base * high).abs() < 0.01);
         }
         // Four stitches fit on the seam of the smallest window.
         let small = Stitching::of(STEEP, 250.0);
@@ -342,6 +368,22 @@ mod tests {
         assert_eq!(seam.draw(SeamState::Paused(0.5), 400.0, false, at(700)).thread, 0.5);
         assert!(seam.draw(SeamState::Rest, 400.0, false, at(800)).moving);
         assert_eq!(seam.draw(SeamState::Rest, 400.0, false, at(1200)).thread, 0.0);
+    }
+
+    #[test]
+    fn small_steps_and_a_page_that_opens_take_one_picture() {
+        let start = Instant::now();
+        let mut seam = SeamMotion::new(start);
+        let opened = seam.draw(SeamState::Sewing(0.6), 400.0, false, start);
+        assert_eq!((opened.thread, opened.moving), (0.6, false));
+        // One pixel of the thread.
+        let stepped = seam.draw(SeamState::Sewing(0.6025), 400.0, false, start + Duration::from_millis(100));
+        assert_eq!((stepped.thread, stepped.moving), (0.6025, false));
+        let strode = seam.draw(SeamState::Sewing(0.7), 400.0, false, start + Duration::from_millis(200));
+        assert!(strode.moving);
+        // On its way it takes a small step along.
+        let on = seam.draw(SeamState::Sewing(0.7025), 400.0, false, start + Duration::from_millis(300));
+        assert!(on.moving && on.thread < 0.7);
     }
 
     #[test]

@@ -217,10 +217,9 @@ impl VersionsTab {
             .child(
                 Button::new("patch-between")
                     .primary()
-                    .label("Create patch")
+                    .caption("Create patch")
                     .accessibility_label("Create patch between the ticked versions")
-                    .sized()
-                    .off(missing.is_some(), &t)
+                    .main_off(missing.is_some(), &t)
                     .on_click(move |_, window, cx| {
                         let sides = PatchSides {
                             from: Some(PatchBase::KnownVersion { item, build: from_build }),

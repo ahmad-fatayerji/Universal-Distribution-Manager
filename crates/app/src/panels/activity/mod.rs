@@ -230,16 +230,14 @@ impl ActivityPanel {
         let text = words::ending(job);
         let space = (failure.kind == ErrorKind::InsufficientSpace).then(|| {
             Button::new(row_key("free", id))
-                .label("Free up space…")
+                .caption("Free up space…")
                 .accessibility_label(format!("Free up space: {title}"))
-                .slim()
                 .on_click(|_, window, cx| nav::open_dialog(Dialog::cleanup(None), window, cx))
         });
         let again = job.can_retry.then(|| {
             Button::new(row_key("retry", id))
-                .label("Try again")
+                .caption("Try again")
                 .accessibility_label(format!("Try again: {title}"))
-                .slim()
                 .disabled(self.acting.contains_key(&id))
                 .on_click(cx.listener(move |panel, _, window, cx| {
                     panel.act(id, move |b| b.retry_job(id).map(Some), window, cx)
@@ -309,9 +307,8 @@ impl ActivityPanel {
         let id = update.id;
         let title = format!("Updating {} was interrupted", update.item_name);
         let resume = Button::new(("decide", id.0.as_u128() as u64))
-            .label(way_in(update))
+            .caption(way_in(update))
             .accessibility_label(format!("{}: {}", way_in(update).trim_end_matches('…'), update.item_name))
-            .slim()
             .on_click(move |_, window, cx| nav::open_dialog(Dialog::Recovery(id), window, cx));
         div()
             .flex()
@@ -360,7 +357,7 @@ impl ActivityPanel {
             div()
                 .flex()
                 .ml(dp(-8.0))
-                .child(Button::new("clear-finished").ghost().slim().label("Clear finished").on_click(clear))
+                .child(Button::new("clear-finished").ghost().caption("Clear finished").on_click(clear))
         });
         body.children(rows).children(clear)
     }

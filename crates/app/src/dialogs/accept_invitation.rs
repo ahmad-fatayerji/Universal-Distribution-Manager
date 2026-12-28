@@ -215,10 +215,10 @@ impl AcceptInvitationDialog {
             div()
                 .flex()
                 .gap(dp(8.0))
-                .child(div().flex_1().min_w_0().child(text_input(&self.input, "Invitation text", cx)))
+                .child(div().flex_1().min_w_0().child(text_input(&self.input, "Invitation text")))
                 .child(
                     Button::new("paste")
-                        .label("Paste")
+                        .caption("Paste")
                         .icon(Icons::ClipboardPaste)
                         .on_click(cx.listener(|dialog, _, window, cx| dialog.paste(window, cx))),
                 ),
@@ -250,14 +250,18 @@ impl DialogView for AcceptInvitationDialog {
         "Accept invitation".into()
     }
 
+    fn holds_work(&self, cx: &App) -> bool {
+        matches!(self.stage, Stage::Entering) && !self.input.read(cx).value().trim().is_empty()
+    }
+
     fn footer(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         match &self.stage {
             Stage::Entering => {
                 let accept = Button::new("accept-invitation")
                     .primary()
-                    .label("Accept invitation")
+                    .caption("Accept invitation")
                     .loading(self.accepting)
-                    .off(self.usable().is_none(), &tokens(cx))
+                    .main_off(self.usable().is_none(), &tokens(cx))
                     .track_focus(&self.primary)
                     .on_click(cx.listener(|dialog, _, window, cx| dialog.accept(window, cx)));
                 answer_footer(
@@ -269,7 +273,7 @@ impl DialogView for AcceptInvitationDialog {
             }
             Stage::Waiting { job } => {
                 let job = *job;
-                let stop = Button::new("stop").label("Stop waiting").on_click(move |_, window, cx| {
+                let stop = Button::new("stop").caption("Stop waiting").on_click(move |_, window, cx| {
                     perform(window, cx, None, move |b| b.cancel_job(job));
                 });
                 dialog_footer(Some(stop), [close_button("Close").track_focus(&self.primary)])

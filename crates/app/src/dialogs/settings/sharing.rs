@@ -159,7 +159,7 @@ impl SharingSettings {
             .flex()
             .items_center()
             .gap(dp(8.0))
-            .child(div().w(dp(104.0)).child(text_input(&limit.input, label, cx)))
+            .child(div().w(dp(104.0)).child(text_input(&limit.input, label)))
             .child(choices(unit_name, &Unit::ALL, limit.unit, pick));
         checked(row(label, None, field, cx), limit.problem, cx)
     }
@@ -199,7 +199,7 @@ impl SharingSettings {
         });
         let news = row("Tell me about new versions", None, news, cx).into_any_element();
         let Some(me) = self.me.read(cx).ready() else { return vec![news] };
-        let field = div().w(dp(220.0)).child(text_input(&self.name, "Name of this PC", cx));
+        let field = div().w(dp(220.0)).child(text_input(&self.name, "Name of this PC"));
         let problem = self.name_missing.then_some("Enter a name, so that friends know who you are.");
         let name = checked(row("Name of this PC", Some("Friends see this name.".into()), field, cx), problem, cx);
         // Only as fresh as the last load; the switch is at once.

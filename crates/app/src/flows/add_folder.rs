@@ -240,16 +240,14 @@ impl AddFolderDialog {
             })
             .action(
                 Button::new("add-choose-folder")
-                    .label("Choose folder")
-                    .sized()
+                    .caption("Choose folder")
                     .track_focus(&self.choose)
                     .on_click(cx.listener(|dialog, _, window, cx| dialog.browse(Pick::Folder, window, cx))),
             )
             .action(
                 Button::new("add-choose-file")
                     .ghost()
-                    .label("Choose a file")
-                    .sized()
+                    .caption("Choose a file")
                     .on_click(cx.listener(|dialog, _, window, cx| dialog.browse(Pick::AnyFile, window, cx))),
             )
             .into_any_element();
@@ -305,7 +303,7 @@ impl AddFolderDialog {
                 let empty = self.name.read(cx).value().trim().is_empty();
                 FormField::new("Name")
                     .error(empty.then_some("Give it a name"))
-                    .child(text_input(&self.name, "Name", cx))
+                    .child(text_input(&self.name, "Name"))
                     .into_any_element()
             }
         })
@@ -371,6 +369,10 @@ impl DialogView for AddFolderDialog {
         }
     }
 
+    fn holds_work(&self, _cx: &App) -> bool {
+        matches!(self.stage, Stage::Choosing) && self.path.is_some()
+    }
+
     fn footer(&mut self, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let refused = self.refused.clone().map(|failure| ErrorNotice::new("add-error", failure));
         match &self.stage {
@@ -378,15 +380,15 @@ impl DialogView for AddFolderDialog {
                 let main = match self.found().and_then(|found| found.already_added) {
                     Some(existing) => Button::new("add-open")
                         .primary()
-                        .label("Open it")
+                        .caption("Open it")
                         .on_click(move |_, window, cx| show_folder(existing, window, cx)),
                     None => {
                         let ready = self.request(cx).is_some();
                         Button::new("add-folder")
                             .primary()
-                            .label("Add")
+                            .caption("Add")
                             .loading(self.adding)
-                            .off(!ready || self.adding, &tokens(cx))
+                            .main_off(!ready || self.adding, &tokens(cx))
                             .on_click(cx.listener(|dialog, _, window, cx| dialog.add(window, cx)))
                     }
                 };
@@ -399,7 +401,7 @@ impl DialogView for AddFolderDialog {
                 let scan = run.job().map(|job| job.id);
                 let mut buttons = Vec::new();
                 if !run.has_succeeded() {
-                    buttons.push(Button::new("add-stop").label("Stop adding").on_click(move |_, window, cx| {
+                    buttons.push(Button::new("add-stop").caption("Stop adding").on_click(move |_, window, cx| {
                         window.close_dialog(cx);
                         // Forgets the item; the files were only read.
                         perform(window, cx, Some("Stopped. Nothing was changed"), move |backend| {
@@ -408,7 +410,7 @@ impl DialogView for AddFolderDialog {
                     }));
                 }
                 let open = Button::new("add-open-item")
-                    .label(if active { "Hide" } else { "Open folder" })
+                    .caption(if active { "Hide" } else { "Open folder" })
                     .track_focus(&self.close)
                     .on_click(move |_, window, cx| show_folder(item, window, cx));
                 buttons.push(if active { open } else { open.primary() });

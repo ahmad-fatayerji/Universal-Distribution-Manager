@@ -20,7 +20,7 @@ use std::time::Duration;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::live_region::LiveRegion;
 use gpui_kit::*;
-use udm_api::{CollectionId, JobInfo, JobState, Settings, TextScale, ThemeChoice};
+use udm_api::{CollectionId, JobInfo, JobKind, JobState, Settings, TextScale, ThemeChoice};
 
 pub use start::{DIALOG_NAMES, Start};
 pub use startup::{Ready, StartupScreen};
@@ -33,10 +33,10 @@ pub use self::pages::View;
 use self::pages::View;
 use self::session::Session;
 use crate::backend::Lifecycle;
+use crate::dialogs::Opened;
 use crate::instance::Request;
-use crate::nav::{self, Arrival, Dialog, Panel, PatchSides, Place};
-use crate::pages::new_patch::LastPatchFolder;
-use crate::store::{AppStore, StoreEvent};
+use crate::nav::{self, Arrival, Dialog, Panel, PatchSides, Place, SettingsSection};
+use crate::store::{AppStore, StoreEvent, run_in};
 use crate::theme::{TextRole as _, tokens};
 use crate::ui;
 
@@ -65,6 +65,13 @@ pub struct Shell {
     saving: Option<Task<()>>,
     /// The dialog that was opened last, which may be closed by now.
     dialog: Option<Dialog>,
+    /// The dialog on screen.
+    opened: Option<Opened>,
+    /// Those that have just closed, until the frame without them is drawn.
+    leaving: Vec<AnyView>,
+    /// The settings that the open dialog took the place of. They come back when it
+    /// closes.
+    settings_below: Option<SettingsSection>,
     /// The latest news for screen readers.
     announcement: SharedString,
     /// The order of the folders when Ctrl+Tab began to go through them: showing
@@ -114,6 +121,9 @@ impl Shell {
             saved: String::new(),
             saving: None,
             dialog: None,
+            opened: None,
+            leaving: Vec::new(),
+            settings_below: None,
             announcement: SharedString::default(),
             window_title: SharedString::default(),
             lifecycle: start.lifecycle.clone(),
@@ -132,7 +142,6 @@ impl Shell {
 
     fn restore(&mut self, session: Session, window: &mut Window, cx: &mut Context<Self>) {
         crate::app::store(cx).update(cx, |store, cx| store.restore_recent(session.recent, cx));
-        cx.set_global(LastPatchFolder(session.patch_folder));
         self.pages.replace(Place::Home, window, cx);
         self.arrived(window, cx);
     }
@@ -188,14 +197,25 @@ impl Shell {
     /// Shows a page, remembering the way there.
     pub fn go(&mut self, place: Place, window: &mut Window, cx: &mut Context<Self>) {
         self.close_dialogs(window, cx);
+        let from = self.pages.folder();
         self.pages.go(place, window.focused(cx), window, cx);
+        self.come_home(from, cx);
         self.arrived(window, cx);
     }
 
     pub fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_dialogs(window, cx);
+        let from = self.pages.folder();
         self.pages.back(window.focused(cx), window, cx);
+        self.come_home(from, cx);
         self.arrived(window, cx);
+    }
+
+    /// At Home, the folder of the page left goes back into its row.
+    fn come_home(&mut self, from: Option<CollectionId>, cx: &mut Context<Self>) {
+        if let Some(View::Home(home)) = self.pages.view() {
+            home.update(cx, |home, cx| home.arrive(from, cx));
+        }
     }
 
     /// Shows a folder's page as it was left, or opens it.
@@ -301,14 +321,44 @@ impl Shell {
     }
 
     fn close_dialogs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings_below = None;
         window.close_all_dialogs(cx);
     }
 
-    /// Dialogs never stack: the new one replaces any open one.
+    /// Dialogs never stack: the new one replaces any open one. Only the settings
+    /// come back after what was opened from them.
     pub fn open_dialog(&mut self, dialog: Dialog, window: &mut Window, cx: &mut Context<Self>) {
+        let from_settings = window.has_active_dialog(cx) && matches!(self.dialog, Some(Dialog::Settings(_)));
+        self.settings_below = match dialog {
+            Dialog::Cleanup { .. } if from_settings => Some(SettingsSection::Storage),
+            Dialog::Shortcuts if from_settings => Some(SettingsSection::About),
+            _ => None,
+        };
         window.close_all_dialogs(cx);
         self.dialog = Some(dialog.clone());
-        crate::dialogs::open(dialog, window, cx);
+        let opened = crate::dialogs::open(dialog, window, cx);
+        self.leaving.extend(self.opened.replace(opened).map(|before| before.view));
+        cx.notify();
+    }
+
+    /// What follows from a dialog being gone, however it was closed. Not while
+    /// drawing: the dialog is above this view.
+    fn dialog_closed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !window.has_active_dialog(cx) {
+            self.leaving.extend(self.opened.take().map(|closed| closed.view));
+            if let Some(section) = self.settings_below.take() {
+                cx.defer_in(window, move |shell, window, cx| {
+                    shell.open_dialog(Dialog::Settings(section), window, cx);
+                });
+            }
+        }
+        if !self.leaving.is_empty() {
+            // After this frame, which tells its fields that they lost the focus, and
+            // after what they do about it.
+            cx.defer_in(window, |_, window, cx| {
+                cx.defer_in(window, |shell, _, _| shell.leaving.clear());
+            });
+        }
     }
 
     /// Says at the lower edge that something ended.
@@ -333,8 +383,7 @@ impl Shell {
     fn remember(&mut self, cx: &mut Context<Self>) {
         let Some(path) = self.session.clone() else { return };
         let store = crate::app::store(cx);
-        let patches = cx.try_global::<LastPatchFolder>().and_then(|last| last.0.as_deref());
-        let text = Session::write(store.read(cx).recent(), patches);
+        let text = Session::write(store.read(cx).recent());
         if text == self.saved {
             return;
         }
@@ -357,7 +406,7 @@ impl Shell {
             StoreEvent::SettingsNotSaved(failure) => ui::toast_failure(window, cx, failure),
             StoreEvent::Library => {
                 let store = store.read(cx);
-                let lost = store.library().ready().is_some() && self.pages.prune(|id| store.item(id).is_some());
+                let lost = store.library().ready().is_some() && self.pages.prune(|id| store.item(id).is_some(), cx);
                 if lost {
                     self.back(window, cx);
                 } else {
@@ -366,12 +415,7 @@ impl Shell {
                     cx.notify();
                 }
             }
-            StoreEvent::Jobs => {
-                // A new patch changes where the next one is offered to go.
-                self.remember(cx);
-                cx.notify();
-            }
-            StoreEvent::Job(_) => cx.notify(),
+            StoreEvent::Jobs | StoreEvent::Job(_) => cx.notify(),
             StoreEvent::JobFinished(job) => {
                 // Whoever shows the job already says how it ended.
                 let on_screen = (store.read(cx).is_watched(job.id) && !self.pages.hide(job.id, cx))
@@ -406,7 +450,7 @@ impl Shell {
     fn job_ended(&mut self, job: &JobInfo, on_screen: bool, window: &mut Window, cx: &mut Context<Self>) {
         if let JobState::Failed(failure) = &job.state {
             // Previews are answered in their own dialog.
-            if job.kind != udm_api::JobKind::Preview {
+            if job.kind != JobKind::Preview {
                 self.keep_result(format!("{} failed", ui::job_title(job)).into(), window, cx);
                 if !on_screen {
                     ui::toast_failed(window, cx, failure, Place::Activity);
@@ -414,14 +458,42 @@ impl Shell {
             }
             self.announce(format!("{} failed. {}", ui::job_title(job), failure.title), cx);
         } else if let Some((news, good)) = ui::finished_news(job) {
-            if !on_screen {
-                match good {
-                    true => ui::toast_done(window, cx, news.clone(), job),
-                    false => ui::toast_warning(window, cx, news.clone()),
-                }
+            let changed = matches!(job.kind, JobKind::Download | JobKind::InstallPatch | JobKind::SwitchVersion);
+            let job = job.clone();
+            match job.collection.filter(|_| changed) {
+                // The version it has now says more than the way it got there.
+                Some(id) => run_in(
+                    window,
+                    cx,
+                    move |backend| backend.versions(id),
+                    move |shell, versions, window, cx| {
+                        let now = versions.ok().and_then(|versions| versions.into_iter().find(|one| one.is_current));
+                        let title = now.and_then(|version| version.title);
+                        let news = title.map_or(news, |title| format!("{} is now {title}", job.subject));
+                        shell.tell(news, good, &job, on_screen, window, cx);
+                    },
+                )
+                .detach(),
+                None => self.tell(news, good, &job, on_screen, window, cx),
             }
-            self.keep_result(news.into(), window, cx);
         }
+    }
+
+    fn tell(
+        &mut self,
+        news: String,
+        good: bool,
+        job: &JobInfo,
+        on_screen: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match (on_screen, good) {
+            (true, _) => {}
+            (false, true) => ui::toast_done(window, cx, news.clone(), job),
+            (false, false) => ui::toast_warning(window, cx, news.clone()),
+        }
+        self.keep_result(news.into(), window, cx);
     }
 
     fn announce(&mut self, text: String, cx: &mut Context<Self>) {
@@ -468,10 +540,10 @@ impl Shell {
             paths.iter().map(|path| std::path::absolute(path).unwrap_or_else(|_| path.clone())).collect();
         let Some(arrival) = nav::arrival(&paths, self.pages.folder()) else { return };
         // What somebody is filling in is theirs to give up.
-        let typing = window.has_active_dialog(cx) && self.dialog.as_ref().is_some_and(Dialog::is_form);
+        let typing = window.has_active_dialog(cx) && self.opened.as_ref().is_some_and(|open| open.holds_work(cx));
         let name = paths.first().and_then(|path| path.file_name()).map(|name| name.to_string_lossy().into_owned());
         match name {
-            Some(name) if typing => ui::toast_open(window, cx, format!("{name} is waiting. Open it now?"), arrival),
+            Some(name) if typing => ui::toast_open(window, cx, format!("{name} is waiting."), arrival),
             _ => match arrival {
                 Arrival::Place(place) => self.go(place, window, cx),
                 Arrival::Dialog(dialog) => self.open_dialog(dialog, window, cx),
@@ -507,6 +579,7 @@ impl Render for Shell {
             window.set_window_title(&format!("{name} — UDM"));
             self.window_title = name.clone();
         }
+        self.dialog_closed(window, cx);
         let view = self.pages.view().cloned();
         let page = view.as_ref().map(|view| match view {
             // Cached, so that the frame around the content never redraws it.
@@ -532,7 +605,9 @@ impl Render for Shell {
             .on_action(
                 cx.listener(|s, _: &nav::AddFolder, w, cx| s.open_dialog(Dialog::AddFolder { path: None }, w, cx)),
             )
-            .on_action(cx.listener(|s, _: &nav::OpenSettings, w, cx| s.go(Place::Settings(Default::default()), w, cx)))
+            .on_action(cx.listener(|s, _: &nav::OpenSettings, w, cx| {
+                s.open_dialog(Dialog::Settings(Default::default()), w, cx);
+            }))
             .on_action(cx.listener(|s, _: &nav::ShowActivity, w, cx| s.go(Place::Activity, w, cx)))
             .on_action(cx.listener(|s, _: &nav::ShowShortcuts, w, cx| s.open_dialog(Dialog::Shortcuts, w, cx)))
             .on_action(cx.listener(|s, _: &nav::GoHome, w, cx| s.go(Place::Home, w, cx)))
@@ -590,7 +665,6 @@ impl Shell {
             Place::NewPatch(_) => "Create a patch".into(),
             Place::Send { .. } => "Send to a device".into(),
             Place::ApplyPatch { .. } => "Apply a patch".into(),
-            Place::Settings(_) => "Settings".into(),
             Place::Friends { .. } => "Friends".into(),
             Place::Activity => "Activity".into(),
         }

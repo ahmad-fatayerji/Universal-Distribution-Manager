@@ -33,16 +33,14 @@ impl ImportAddonDialog {
         })
         .action(
             Button::new("addon-folder")
-                .label("Choose folder")
-                .sized()
+                .caption("Choose folder")
                 .track_focus(&self.primary)
                 .on_click(cx.listener(|dialog, _, window, cx| dialog.browse(Source::Folder, window, cx))),
         )
         .action(
             Button::new("addon-other")
-                .label("Other ways")
+                .caption("Other ways")
                 .accessibility_label("Other ways to add one")
-                .sized()
                 .dropdown_caret(true)
                 .dropdown_menu(move |menu, _, _| {
                     let entry = |label: &'static str, source: Source| -> PopupMenuItem {
@@ -94,7 +92,7 @@ impl ImportAddonDialog {
                     .child(say("addon-total", total.words(count)).test_support())
                     .children(private.then(|| muted("Private-looking files are left out unless ticked.", cx))),
             )
-            .child(FormField::new("Name").child(text_input(&self.name, "Name", cx)))
+            .child(FormField::new("Name").child(text_input(&self.name, "Name")))
     }
 
     fn adding_body(&self, run: &Entity<super::super::run::JobRun>, cx: &mut Context<Self>) -> Div {
@@ -117,15 +115,19 @@ impl DialogView for ImportAddonDialog {
         "Add an add-on".into()
     }
 
+    fn holds_work(&self, _cx: &App) -> bool {
+        matches!(self.stage, Stage::Reading | Stage::Review(_))
+    }
+
     fn footer(&mut self, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let failure = self.failure.clone().map(|failure| ErrorNotice::new("import-error", failure));
         let back = |cx: &mut Context<Self>| {
             Button::new("import-back")
-                .label("Back")
+                .caption("Back")
                 .on_click(cx.listener(|dialog, _, window, cx| dialog.back(window, cx)))
         };
         let primary = |label: &'static str, focus: &FocusHandle| {
-            Button::new("import-next").primary().label(label).track_focus(focus)
+            Button::new("import-next").primary().caption(label).track_focus(focus)
         };
         let mut reason = None;
         let buttons = match &self.stage {
@@ -148,7 +150,7 @@ impl DialogView for ImportAddonDialog {
                     buttons.push(
                         primary("Add add-on", &self.primary)
                             .loading(busy)
-                            .off(reason.is_some() || busy, &tokens(cx))
+                            .main_off(reason.is_some() || busy, &tokens(cx))
                             .on_click(cx.listener(|dialog, _, window, cx| dialog.add(window, cx))),
                     );
                 }
@@ -175,7 +177,7 @@ impl DialogView for ImportAddonDialog {
                         After::Added(_) => {
                             let item = self.item;
                             buttons.push(close_button("Done").track_focus(&self.primary));
-                            buttons.push(Button::new("import-show").label("Show add-ons").on_click(
+                            buttons.push(Button::new("import-show").caption("Show add-ons").on_click(
                                 move |_, window, cx| {
                                     window.close_dialog(cx);
                                     if let Some(id) = item {

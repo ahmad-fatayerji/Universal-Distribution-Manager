@@ -31,6 +31,7 @@ mod tests;
 mod tile;
 mod time;
 mod toast;
+mod toggle;
 mod version;
 
 pub use brand::{Assets, ghost_logo, logo};
@@ -40,14 +41,14 @@ pub use brand::ghost_in_folder;
 pub use buttons::{dialog_footer, explained_footer, main_button, menu_item, neutral_button, quiet_button};
 // For the folder, create, send and apply pages, which are built on it next.
 #[allow(unused_imports)]
-pub use buttons::{big, line_button};
+pub use buttons::{big, dropdown, line_button};
 pub use confirm::{ConfirmSpec, confirm};
 pub use controls::{ButtonExt, dot, key_hint, link, section_label};
 pub use data_bar::{DataBar, Segment};
 pub use dialog::{answer_footer, dialog_body, dialog_frame, dialog_part, dialog_title, hint};
 pub use disclosure::Disclosure;
 pub use drop_zone::DropZone;
-pub use form::{FormField, PathChanged, PathField, text_input};
+pub use form::{FormField, PathChanged, PathField, text_area, text_input};
 pub use icon::{IconButton, icon};
 pub use job::{
     JobProgressBar, cancelled_words, finished_news, job_title, moves_kept_versions, percent, phase_amounts,
@@ -57,7 +58,7 @@ pub use job::{
 #[allow(unused_imports)]
 pub use job::progress_line;
 pub use layout::{KeyValueList, card, page_body};
-pub use list::{OpenSelected, SelectNext, SelectPrevious, surface};
+pub use list::{OpenSelected, SelectNext, SelectPrevious, far_step, surface};
 // For the folder, create, send and apply pages, which are built on it next.
 #[allow(unused_imports)]
 pub use list::Row;
@@ -69,6 +70,7 @@ pub use status::Tone;
 pub use tile::Tile;
 pub use time::{date_words, day_label, local_day, local_offset_seconds, time_at};
 pub use toast::{toast_done, toast_failed, toast_failure, toast_info, toast_news, toast_open, toast_warning};
+pub use toggle::Toggle;
 pub use version::{CHANNELS, VersionTitle, channel_name};
 
 use gpui_kit::App;

@@ -1,10 +1,12 @@
 //! What the window itself does: its pages and the way back, what goes on while
 //! they are left, and drops.
 
-use gpui_kit::TestAppContext;
-use udm_api::{Backend as _, JobState};
+use gpui_kit::test::TestEventExt as _;
+use gpui_kit::{EntityId, MouseButton, NavigationDirection, TestAppContext, px};
+use udm_api::{Backend as _, JobState, PatchBase, PatchTarget};
 
-use super::Shell;
+use super::{Shell, Start};
+use crate::cli::DemoState;
 use crate::nav::{ItemTab, Panel, PatchSides, Place};
 use crate::testing::App;
 
@@ -26,7 +28,7 @@ async fn back_leads_through_the_pages_and_home_forgets_the_way(cx: &mut TestAppC
     let id = app.meridian();
     app.go(cx, folder(id));
     app.press(cx, "ctrl-n");
-    app.press(cx, "ctrl-,");
+    app.press(cx, "ctrl-j");
     let new = Place::NewPatch(PatchSides::default());
     assert_eq!(places(&app, cx)[..3], [Place::Home, folder(id), new.clone()]);
     app.press(cx, "alt-left");
@@ -38,6 +40,18 @@ async fn back_leads_through_the_pages_and_home_forgets_the_way(cx: &mut TestAppC
     assert_eq!(places(&app, cx), [Place::Home]);
     app.press(cx, "alt-left");
     assert_eq!(app.place(cx), Place::Home, "there is nothing before Home");
+}
+
+#[gpui_kit::test]
+async fn the_back_button_of_the_mouse_goes_back(cx: &mut TestAppContext) {
+    let app = App::open(cx, 760.0).await;
+    app.go(cx, folder(app.meridian()));
+    app.act(cx, |window, cx| {
+        let back = MouseButton::Navigate(NavigationDirection::Back);
+        window.pointer_down(gpui_kit::point(px(400.0), px(500.0)), back, cx);
+        window.pointer_up(gpui_kit::point(px(400.0), px(500.0)), back, cx);
+    });
+    assert_eq!(app.place(cx), Place::Home);
 }
 
 #[gpui_kit::test]
@@ -98,6 +112,53 @@ async fn the_page_of_a_removed_folder_is_left(cx: &mut TestAppContext) {
     assert_eq!(places(&app, cx), [Place::Home]);
 }
 
+/// The create page of a folder, with its installed version as the new side.
+fn create(app: &App, from: Option<PatchBase>) -> Place {
+    let id = app.meridian();
+    let build = app
+        .backend
+        .library()
+        .expect("library")
+        .iter()
+        .find(|item| item.id == id)
+        .and_then(|item| item.version.as_ref().map(|version| version.build));
+    let to = Some(PatchTarget::KnownVersion { item: id, build: build.expect("a version") });
+    Place::NewPatch(PatchSides { from, to })
+}
+
+fn view(app: &App, cx: &mut TestAppContext) -> EntityId {
+    cx.read(|cx| app.shell.read(cx).view().expect("a page").any().entity_id())
+}
+
+#[gpui_kit::test]
+async fn a_create_page_is_there_as_it_was_left_until_other_sides_are_asked_for(cx: &mut TestAppContext) {
+    let app = App::open(cx, 760.0).await;
+    let asked = create(&app, None);
+    app.go(cx, asked.clone());
+    let page = view(&app, cx);
+    // One side is chosen on the page.
+    let chosen = create(&app, Some(PatchBase::OldFolder("D:/Old".into())));
+    app.act(cx, |window, cx| crate::nav::page_shows(page, chosen.clone(), window, cx));
+    app.press(cx, "ctrl-w");
+    app.go(cx, asked);
+    assert_eq!((view(&app, cx), app.place(cx)), (page, chosen));
+    app.press(cx, "ctrl-w");
+    app.go(cx, create(&app, Some(PatchBase::OldFolder("D:/Other".into()))));
+    assert_ne!(view(&app, cx), page);
+}
+
+#[gpui_kit::test]
+async fn the_create_page_of_a_removed_folder_goes_with_it(cx: &mut TestAppContext) {
+    let app = App::open(cx, 760.0).await;
+    let id = app.meridian();
+    app.go(cx, folder(id));
+    app.go(cx, create(&app, None));
+    app.press(cx, "ctrl-j");
+    app.backend.remove_item(id).expect("removed");
+    cx.run_until_parked();
+    assert_eq!(places(&app, cx), [Place::Home, Place::Activity], "neither is on the way back");
+}
+
 #[gpui_kit::test]
 async fn friends_and_activity_are_pages_that_close_again(cx: &mut TestAppContext) {
     let app = App::open(cx, 760.0).await;
@@ -120,6 +181,19 @@ async fn what_friends_offer_is_a_dot_until_their_page_is_open(cx: &mut TestAppCo
     assert_eq!(panel(&app, cx), Some(Panel::People));
     app.click(cx, "Back");
     assert!(app.shows(cx, "Friends") && !app.shows(cx, "Friends, something new"));
+}
+
+#[gpui_kit::test]
+async fn a_version_that_came_while_one_looked_elsewhere_is_named(cx: &mut TestAppContext) {
+    let app = App::start(cx, DemoState::Calm, Start::default(), 1120.0, 760.0).await;
+    app.click(cx, "Get V1.4.2");
+    app.advance(cx, 2.0);
+    app.click(cx, "Update");
+    app.press(cx, "escape");
+    app.advance(cx, 60.0);
+    assert!(app.shows(cx, "Project Meridian is now V1.4.2"));
+    app.click(cx, "Open");
+    assert_eq!(app.place(cx), folder(app.meridian()));
 }
 
 #[gpui_kit::test]

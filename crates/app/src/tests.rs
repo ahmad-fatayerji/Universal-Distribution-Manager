@@ -122,6 +122,18 @@ async fn only_one_dialog_is_open_and_escape_closes_it(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+async fn a_click_beside_a_dialog_closes_it_unless_something_typed_would_be_lost(cx: &mut TestAppContext) {
+    let app = open(cx, DemoState::Full).await;
+    app.dialog(cx, Dialog::Group { id: None });
+    app.click_beside(cx);
+    assert!(!app.has_dialog(cx), "nothing was typed");
+    app.dialog(cx, Dialog::Group { id: None });
+    app.input(cx, "Weekend");
+    app.click_beside(cx);
+    assert!(app.has_dialog(cx));
+}
+
+#[gpui_kit::test]
 async fn the_order_of_the_folders_comes_back_and_the_app_starts_at_home(cx: &mut TestAppContext) {
     let folder_at = tempfile::tempdir().expect("a folder");
     let path = folder_at.path().join("window.txt");
@@ -282,7 +294,9 @@ async fn every_page_and_dialog_opens_from_the_command_line(cx: &mut TestAppConte
             PageArg::ApplyPatch => matches!(shown, Place::ApplyPatch { file: None }),
             PageArg::People => panel == Some(Panel::People),
             PageArg::Activity => panel == Some(Panel::Activity),
-            PageArg::Settings => shown == Place::Settings(SettingsSection::Storage),
+            PageArg::Settings => {
+                shown == Place::Home && app.open_dialog(cx) == Some(Dialog::Settings(SettingsSection::Storage))
+            }
             PageArg::Folder => matches!(shown, Place::Folder { tab: ItemTab::Versions, .. }),
         };
         assert!(right, "{page:?} opened {shown:?}");
@@ -408,11 +422,11 @@ async fn a_file_that_arrives_does_not_take_a_form_away(cx: &mut TestAppContext) 
     app.dialog(cx, Dialog::Group { id: None });
     app.input(cx, "Weekend");
     receive(&app, cx, Request::Open("D:/In/a.udmpatch".into()));
-    let is_form = |cx: &mut TestAppContext| cx.read(|cx| app.shell.read(cx).dialog().is_some_and(Dialog::is_form));
-    assert!(is_form(cx) && app.has_dialog(cx));
+    assert_eq!(app.open_dialog(cx), Some(Dialog::Group { id: None }));
+    assert!(app.shows(cx, "a.udmpatch is waiting."));
     // Opened when the user says so, once the message has slid in.
     cx.executor().advance_clock(Duration::from_millis(500));
-    app.click(cx, "Open");
+    app.click(cx, "Open it now");
     assert!(!app.has_dialog(cx) && matches!(app.place(cx), Place::ApplyPatch { file: Some(_) }));
     cx.executor().advance_clock(Duration::from_millis(500));
     app.act(cx, |_, _| ());

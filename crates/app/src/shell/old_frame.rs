@@ -6,6 +6,7 @@ use gpui_kit::*;
 use super::pages::View;
 use crate::nav::Place;
 use crate::theme::{CONTENT_WIDTH, dp};
+use crate::ui::folder::travel;
 use crate::ui::page::{Switcher, tab_head};
 use crate::ui::room::Room;
 
@@ -17,13 +18,14 @@ pub fn old_frame(
     cx: &mut App,
 ) -> impl IntoElement {
     let room = Room::of(window);
+    travel::forget(cx);
     let switcher = match place {
         Place::Folder { id, .. } => Some(Switcher { current: Some(*id) }),
         _ => None,
     };
     let head = tab_head(&room, true, name, None, switcher, window, cx);
     // The former panels were narrow; here they are as wide as a column.
-    let narrow = matches!(view, View::Friends(_) | View::Activity(_) | View::Settings(_));
+    let narrow = matches!(view, View::Friends(_) | View::Activity(_));
     // Cached, so that the frame around the content never redraws it.
     let content = view.any().cached(StyleRefinement::default().size_full());
     div()

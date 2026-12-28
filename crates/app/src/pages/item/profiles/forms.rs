@@ -220,9 +220,7 @@ impl ProfilesTab {
             .on_action(cx.listener(|tab, _: &Escape, window, cx| tab.close_form(window, cx)))
             .child(div().text_item_name().child(kind.title()))
             .child(
-                FormField::new(name_label)
-                    .error(self.name_problem(form, cx))
-                    .child(text_input(&form.name, name_label, cx)),
+                FormField::new(name_label).error(self.name_problem(form, cx)).child(text_input(&form.name, name_label)),
             )
             .children(picks)
             .children(form.failure.clone().map(|failure| ErrorNotice::new("form-error", failure)))
@@ -233,15 +231,15 @@ impl ProfilesTab {
                     .gap(dp(8.0))
                     .child(
                         Button::new("form-cancel")
-                            .label("Cancel")
+                            .caption("Cancel")
                             .on_click(cx.listener(|tab, _, window, cx| tab.close_form(window, cx))),
                     )
                     .child(
                         Button::new("form-submit")
                             .primary()
-                            .label(kind.action())
+                            .caption(kind.action())
                             .loading(form.saving.is_some())
-                            .off(!ready, &tokens(cx))
+                            .main_off(!ready, &tokens(cx))
                             .on_click(cx.listener(|tab, _, window, cx| tab.submit_form(window, cx))),
                     ),
             )

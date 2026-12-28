@@ -33,8 +33,19 @@ pub struct Room {
     pub gap: f32,
     /// The least height of a row.
     pub row: f32,
-    /// Where names, headings and the foot begin, from the left of the surface.
+    /// Where names, headings, rows and the foot begin, from the left of the
+    /// surface.
     pub text: f32,
+    /// The square of a tile, which stands to the left of the text line, and its
+    /// own left.
+    pub tile: f32,
+    pub tile_left: f32,
+    /// The left of the arrow's button.
+    pub arrow: f32,
+    /// The tab is at least this wide, ...
+    pub tab: f32,
+    /// ... and the body of the folder at most this high.
+    pub limit: f32,
 }
 
 impl Room {
@@ -51,13 +62,15 @@ impl Room {
             () => Step::Tight,
         };
         let roomy = step == Step::Roomy;
+        let narrow = matches!(step, Step::Narrow | Step::Small);
         let pick = |large: f32, small: f32| if roomy { large } else { small };
+        let pad = pick(28.0, 24.0);
         Self {
             step,
             width,
             height,
             edge: pick(40.0, 24.0),
-            pad: pick(28.0, 24.0),
+            pad,
             gap: 24.0,
             row: pick(68.0, 60.0),
             text: match step {
@@ -65,7 +78,31 @@ impl Room {
                 Step::Tight => 88.0,
                 Step::Narrow | Step::Small => 76.0,
             },
+            tile: if narrow { 40.0 } else { 44.0 },
+            tile_left: pad,
+            // The glyph itself stands on the padding.
+            arrow: pad - 10.0,
+            tab: 270.0,
+            limit: 560.0,
         }
+    }
+
+    /// The create and send pages: larger tiles in the pieces, and the text line
+    /// right of them. The arrow stands in the middle above the tiles.
+    #[allow(dead_code)] // For the pages that are built on the folder next.
+    pub fn for_making(self) -> Self {
+        let (text, tile, tile_left, tab) = match self.step {
+            Step::Roomy => (108.0, 56.0, 32.0, 336.0),
+            Step::Tight => (88.0, 48.0, 24.0, 300.0),
+            Step::Narrow | Step::Small => (76.0, 40.0, 24.0, 300.0),
+        };
+        let arrow = tile_left + (tile - 36.0) / 2.0;
+        Self { text, tile, tile_left, arrow, tab, limit: 640.0, ..self }
+    }
+
+    /// Between a tile and the text line.
+    pub fn tile_gap(&self) -> f32 {
+        self.text - self.tile_left - self.tile
     }
 
     pub fn tight(&self) -> bool {
@@ -86,23 +123,6 @@ impl Room {
     pub fn tab_row(&self) -> f32 {
         if self.tight() { 60.0 } else { 68.0 }
     }
-
-    #[allow(dead_code)] // For the pages that are built on the folder next.
-    /// The text line of the create and send pages.
-    pub fn make_text(&self) -> f32 {
-        match self.step {
-            Step::Roomy => 108.0,
-            Step::Tight => 88.0,
-            Step::Narrow | Step::Small => 76.0,
-        }
-    }
-
-    #[allow(dead_code)] // For the pages that are built on the folder next.
-    /// The most the folder is high on the folder page, and on the create, send
-    /// and apply pages.
-    pub fn folder_limit(&self, making: bool) -> f32 {
-        if making { 640.0 } else { 560.0 }
-    }
 }
 
 #[cfg(test)]
@@ -117,6 +137,12 @@ mod tests {
         assert_eq!(steps.map(|room| room.step), [Step::Roomy, Step::Tight, Step::Narrow, Step::Small]);
         assert_eq!(steps.map(|room| room.edge), [40.0, 24.0, 24.0, 24.0]);
         assert_eq!(steps.map(|room| room.text), [92.0, 88.0, 76.0, 76.0]);
+        // Tiles stand on the padding, in the lists and in the pieces.
+        assert_eq!(steps.map(|room| room.tile_left), [28.0, 24.0, 24.0, 24.0]);
+        assert_eq!(steps.map(|room| room.tile_gap()), [20.0, 20.0, 12.0, 12.0]);
+        let making = steps.map(Room::for_making);
+        assert_eq!(making.map(|room| room.text), [108.0, 88.0, 76.0, 76.0]);
+        assert_eq!(making.map(|room| room.tile_gap()), [20.0, 16.0, 12.0, 12.0]);
         assert_eq!(Room::at(760.0, 560.0).row, 60.0);
     }
 }

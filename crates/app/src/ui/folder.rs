@@ -3,24 +3,26 @@
 //! the cut.
 
 mod geometry;
+pub mod travel;
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui_kit::TestSupportExt as _;
+use gpui_kit::assets::IconName;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 pub use geometry::Pose;
-use geometry::{APART, Corner, Frame, Line, Segment, contains, pieces, rounded, whole};
+use geometry::{APART, Corner, Frame, Line, Segment, Shape, contains, pieces, rounded, whole};
 
+use crate::motion;
 use crate::theme::{Tokens, dp, tokens};
-use crate::ui::room::Room;
-use crate::ui::seam::{Drawn, SeamMotion, SeamState, Stitching, breath};
-
-/// How long the pieces take to move apart or together.
-const PARTING: Duration = Duration::from_millis(380);
+use crate::ui::Tile;
+use crate::ui::room::{Room, Step};
+use crate::ui::seam::{BREATHS_A_SECOND, Drawn, SeamMotion, SeamState, Stitching, breath};
+use travel::Travel;
 
 type Act = Rc<dyn Fn(&mut Window, &mut App)>;
 type Dropped = Rc<dyn Fn(&ExternalPaths, &mut Window, &mut App)>;
@@ -29,6 +31,7 @@ type Dropped = Rc<dyn Fn(&ExternalPaths, &mut Window, &mut App)>;
 /// itself a button go into [`own_click`], or their click is the piece's as well.
 pub struct Piece {
     content: AnyElement,
+    glyph: Option<IconName>,
     name: Option<SharedString>,
     on_click: Option<Act>,
     on_drop: Option<Dropped>,
@@ -36,7 +39,13 @@ pub struct Piece {
 
 impl Piece {
     pub fn new(content: impl IntoElement) -> Self {
-        Self { content: content.into_any_element(), name: None, on_click: None, on_drop: None }
+        Self { content: content.into_any_element(), glyph: None, name: None, on_click: None, on_drop: None }
+    }
+
+    /// A tile to the left of the content, which begins on the text line.
+    pub fn tile(mut self, glyph: IconName) -> Self {
+        self.glyph = Some(glyph);
+        self
     }
 
     /// The whole piece is a button, `name` saying everything on it.
@@ -53,9 +62,10 @@ impl Piece {
     }
 }
 
-/// Keeps the click on a control from also being one on the piece it lies on.
+/// Keeps the click on a control from also being one on the piece it lies on. What
+/// is beside the control on its line still belongs to the piece.
 pub fn own_click(control: impl IntoElement) -> Div {
-    div().flex().occlude().child(control)
+    div().flex().child(div().occlude().child(control))
 }
 
 enum Inside {
@@ -68,14 +78,13 @@ pub struct FolderSurface {
     id: ElementId,
     room: Room,
     tab: Option<AnyElement>,
-    tab_min: f32,
     commands: Option<AnyElement>,
     pose: Pose,
     seam: SeamState,
     apart: bool,
     lit: bool,
     work: SharedString,
-    text: Option<f32>,
+    part: ElementId,
     inside: Inside,
 }
 
@@ -85,14 +94,13 @@ impl FolderSurface {
             id: id.into(),
             room,
             tab: None,
-            tab_min: 270.0,
             commands: None,
             pose: Pose::Steep { at: 0.5 },
             seam: SeamState::None,
             apart: false,
             lit: false,
             work: "Working".into(),
-            text: None,
+            part: "content".into(),
             inside: Inside::Whole(None),
         }
     }
@@ -100,11 +108,6 @@ impl FolderSurface {
     /// What stands in the tab: the way back, the name, a second line.
     pub fn tab(mut self, tab: impl IntoElement) -> Self {
         self.tab = Some(tab.into_any_element());
-        self
-    }
-
-    pub fn tab_min(mut self, width: f32) -> Self {
-        self.tab_min = width;
         self
     }
 
@@ -143,9 +146,10 @@ impl FolderSurface {
         self
     }
 
-    /// Where the old piece's text begins, if not on the room's text line.
-    pub fn text_line(mut self, text: f32) -> Self {
-        self.text = Some(text);
+    /// Names what stands in the folder, where a page shows one thing after the
+    /// other in it: new content fades in.
+    pub fn part(mut self, part: impl Into<ElementId>) -> Self {
+        self.part = part.into();
         self
     }
 
@@ -166,21 +170,29 @@ impl FolderSurface {
 struct State {
     motion: SeamMotion,
     started: Instant,
-    gap: (f32, f32, Instant),
+    /// What was asked for last: the pose, the gap, and whether it is cut.
+    wanted: Option<(Pose, f32, bool)>,
+    painted: Option<Shape>,
+    travel: Option<Travel>,
+    /// A picture of breathing stitches is on its way.
+    breathing: bool,
     hovered: Option<usize>,
     pressed: Option<usize>,
     tab: Rc<Cell<Pixels>>,
-    /// The pieces as last painted, in window coordinates, for drops.
+    /// The pieces as last painted, in window coordinates, for the pointer.
     shapes: Rc<RefCell<Vec<Vec<Corner>>>>,
 }
 
 impl State {
-    fn new(gap: f32) -> Self {
+    fn new() -> Self {
         let now = Instant::now();
         Self {
             motion: SeamMotion::new(now),
             started: now,
-            gap: (gap, gap, now),
+            wanted: None,
+            painted: None,
+            travel: None,
+            breathing: false,
             hovered: None,
             pressed: None,
             tab: Rc::default(),
@@ -188,27 +200,37 @@ impl State {
         }
     }
 
-    /// The gap now, on its way to `wanted`, and whether it still moves.
-    fn gap(&mut self, wanted: f32, reduced: bool, now: Instant) -> (f32, bool) {
-        let at = |(from, to, since): (f32, f32, Instant)| {
-            let done = (now.saturating_duration_since(since).as_secs_f32() / PARTING.as_secs_f32()).clamp(0.0, 1.0);
-            from + (to - from) * (1.0 - (1.0 - done).powi(4))
-        };
-        if reduced {
-            self.gap = (wanted, wanted, now);
-        } else if self.gap.1 != wanted {
-            self.gap = (at(self.gap), wanted, now);
+    /// The shape now, on its way to `to`, and whether it still moves. A window
+    /// that changes its size is followed at once; only what the page asks for
+    /// glides. `before` is where the folder of the last page was.
+    fn shape(
+        &mut self,
+        to: Shape,
+        wanted: (Pose, f32, bool),
+        before: Option<Travel>,
+        reduced: bool,
+        now: Instant,
+    ) -> (Shape, bool) {
+        if self.wanted != Some(wanted) {
+            let from = if self.wanted.is_none() { before } else { self.painted.map(Travel::new) };
+            self.travel = from.filter(|travel| !reduced && travel.from != to);
+            self.wanted = Some(wanted);
         }
-        let now_at = at(self.gap);
-        (now_at, (now_at - wanted).abs() > 0.05)
+        let on_the_way = self.travel.and_then(|travel| Some(travel.from.toward(to, travel.part(now)?)));
+        if on_the_way.is_none() {
+            self.travel = None;
+        }
+        let shape = on_the_way.unwrap_or(to);
+        self.painted = Some(shape);
+        (shape, on_the_way.is_some())
     }
 }
 
 impl RenderOnce for FolderSurface {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let Self { id, room, tab, tab_min, commands, pose, seam, apart, lit, work, text, inside } = self;
+        let Self { id, room, tab, commands, pose, seam, apart, lit, work, part, inside } = self;
         let wanted_gap = if apart { APART } else { 0.0 };
-        let state = window.use_keyed_state(id.clone(), cx, move |_, _| State::new(wanted_gap));
+        let state = window.use_keyed_state(id.clone(), cx, |_, _| State::new());
         let (tab_cell, shapes) = {
             let state = state.read(cx);
             (state.tab.clone(), state.shapes.clone())
@@ -218,14 +240,16 @@ impl RenderOnce for FolderSurface {
             .relative()
             .flex_none()
             .max_w(relative(0.62))
-            .min_w(dp(tab_min))
+            .min_w(dp(room.tab))
             .h_full()
             .flex()
             .items_center()
-            .child(canvas(move |bounds, _, _| measured.set(bounds.size.width), |_, _, _, _| {}).absolute().inset_0())
+            .child(travel::measure(move |bounds| measured.set(bounds.size.width)))
             .children(tab);
         let commands = commands.map(|commands| {
-            div().ml_auto().pl(dp(room.gap)).flex().flex_none().items_center().gap(dp(12.0)).child(commands)
+            let commands = div().flex().items_center().gap(dp(12.0)).child(commands);
+            let commands = motion::content_in("commands", commands);
+            div().ml_auto().pl(dp(room.gap)).flex().flex_none().items_center().child(commands)
         });
         let row = div().flex().flex_none().h(dp(room.tab_row())).child(tab).children(commands);
 
@@ -233,13 +257,22 @@ impl RenderOnce for FolderSurface {
         let mut drops: [Option<Dropped>; 2] = [None, None];
         let mut focus: [Option<FocusHandle>; 2] = [None, None];
         let cut = matches!(inside, Inside::Pieces(_));
-        let body = div().relative().flex_1().min_h_0();
+        let body = div().relative().size_full();
         let body = match inside {
             Inside::Whole(content) => body.children(content),
             Inside::Pieces(both) => {
                 let mut layers = Vec::with_capacity(2);
                 for (at, piece) in both.into_iter().enumerate() {
-                    let Piece { content, name, on_click, on_drop } = piece;
+                    let Piece { content, glyph, name, on_click, on_drop } = piece;
+                    let content = match glyph {
+                        None => content,
+                        Some(glyph) => div()
+                            .flex()
+                            .gap(dp(room.tile_gap()))
+                            .child(Tile::new(glyph, &room))
+                            .child(div().flex_1().min_w_0().child(content))
+                            .into_any_element(),
+                    };
                     clicks[at] = on_click.clone();
                     drops[at] = on_drop;
                     let block = match on_click {
@@ -255,6 +288,7 @@ impl RenderOnce for FolderSurface {
                                 .id(("piece", at))
                                 .role(Role::Button)
                                 .when_some(name, |block, name| block.aria_label(name))
+                                .test_support()
                                 .track_focus(&handle)
                                 .max_w_full()
                                 // The pointer is answered by the shape of the piece.
@@ -264,12 +298,11 @@ impl RenderOnce for FolderSurface {
                                     }
                                 })
                                 .child(content)
-                                .test_support()
                                 .into_any_element()
                         }
                         None => div().max_w_full().child(content).into_any_element(),
                     };
-                    layers.push(place(at, pose, &room, text, block));
+                    layers.push(place(at, pose, &room, glyph.is_some(), block));
                 }
                 body.children(layers)
             }
@@ -315,7 +348,7 @@ impl RenderOnce for FolderSurface {
             .flex_col()
             .child(surface)
             .child(row)
-            .child(body)
+            .child(div().flex_1().min_h_0().child(motion::content_in(part, body)))
             .children(amount)
             .when(takes_drops, |surface| {
                 surface.on_drop(move |paths: &ExternalPaths, window, cx| {
@@ -333,22 +366,25 @@ impl RenderOnce for FolderSurface {
 }
 
 /// Where a piece's block stands in the body.
-fn place(at: usize, pose: Pose, room: &Room, text: Option<f32>, block: AnyElement) -> Div {
-    let text = text.unwrap_or(room.text);
+fn place(at: usize, pose: Pose, room: &Room, tile: bool, block: AnyElement) -> Div {
+    let left = if tile { room.tile_left } else { room.text };
     let centred = || div().absolute().top_0().bottom_0().flex().flex_col().justify_center().items_start();
     match (pose, at) {
-        (Pose::Steep { at: share }, 0) => centred().left_0().w(relative(share)).pl(dp(text)).pr(dp(48.0)).child(block),
+        (Pose::Steep { at: share }, 0) => centred().left_0().w(relative(share)).pl(dp(left)).pr(dp(48.0)).child(block),
         (Pose::Steep { at: share }, _) => {
             let past = if room.tight() { 92.0 } else { 112.0 };
             let past = if room.narrow() { 64.0 } else { past };
             centred().left(relative(share)).right_0().pl(dp(past)).pr(dp(room.pad)).child(block)
         }
         (Pose::Flat, at) => {
-            let (side, down) = if room.tight() { (24.0, 28.0) } else { (32.0, 48.0) };
+            let side = room.tile_left;
+            let down = if room.tight() { 28.0 } else { 48.0 };
+            // So wide that the new piece's block begins past the seam.
+            let least = if room.step == Step::Small { 250.0 } else { 366.0 - side };
             let corner = div().absolute().flex().max_w(relative(0.56));
             match at {
-                0 => corner.left(dp(side)).top(dp(down)).child(block),
-                _ => corner.right(dp(side)).bottom(dp(down)).min_w(dp(366.0 - side)).child(block),
+                0 => corner.left(dp(left)).top(dp(down)).child(block),
+                _ => corner.right(dp(side)).bottom(dp(down)).min_w(dp(least)).child(block),
             }
         }
     }
@@ -471,48 +507,62 @@ impl Canvas {
     }
 }
 
+/// A folder in one piece that is on its way to a row of Home, fading.
+fn paint_plain(shape: Shape, opacity: f32, window: &mut Window, cx: &App) {
+    let t = tokens(cx);
+    let at = Canvas { origin: Point::default(), scale: window.rem_size() / px(16.0) };
+    let outline = whole(shape.frame);
+    at.fill(&outline, t.surface.opacity(opacity), window);
+    at.line(&outline, 1.0, t.border.opacity(opacity), window);
+}
+
 impl Paint {
+    /// Everything is painted in window coordinates, so that a folder can begin
+    /// where that of another page was.
     fn run(&self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
         let t = tokens(cx);
         let scale = window.rem_size() / px(16.0);
-        let (width, height) = (bounds.size.width.as_f32() / scale, bounds.size.height.as_f32() / scale);
+        let edge = |pixels: Pixels| pixels.as_f32() / scale;
         let now = Instant::now();
         let reduced = cx.reduce_motion();
-        let tab = self.state.read(cx).tab.get().as_f32() / scale;
+        let top = edge(bounds.top()) + 0.5;
         let frame = Frame {
-            left: 0.5,
-            right: width - 0.5,
-            top: 0.5,
-            body: self.room.tab_row() + 0.5,
-            bottom: height - 0.5,
-            tab: tab.round(),
+            left: edge(bounds.left()) + 0.5,
+            right: edge(bounds.right()) - 0.5,
+            top,
+            body: top + self.room.tab_row(),
+            bottom: edge(bounds.bottom()) - 0.5,
+            tab: edge(self.state.read(cx).tab.get()).round(),
         };
         if frame.body_height() < 1.0 {
             return;
         }
-        let at = Canvas { origin: bounds.origin, scale };
-        if !self.cut {
-            let outline = whole(frame);
-            at.fill(&outline, t.surface, window);
-            at.line(&outline, 1.0, t.border, window);
-            self.state.read(cx).shapes.borrow_mut().clear();
-            return;
-        }
-        let line = Line::of(frame, self.pose);
-        let (drawn, gap, seconds, hovered, moving) = self.state.update(cx, |state, _| {
-            let drawn = state.motion.draw(self.seam, line.length * scale, reduced, now);
-            let (gap, parting) = state.gap(self.gap, reduced, now);
+        let at = Canvas { origin: Point::default(), scale };
+        let before = self.state.read(cx).wanted.is_none().then(|| travel::before(cx)).flatten();
+        let (shape, drawn, seconds, hovered, moving) = self.state.update(cx, |state, _| {
+            let length = Line::of(frame, self.pose).length * scale;
+            let drawn = state.motion.draw(self.seam, length, reduced, now);
+            // Apart stays apart: two devices never become one folder.
+            let one = match (self.cut, self.gap > 0.0) {
+                (false, _) => 1.0,
+                (true, true) => 0.0,
+                (true, false) => drawn.whole,
+            };
+            let to = Shape::of(frame, self.pose, self.gap, one);
+            let (shape, travels) = state.shape(to, (self.pose, self.gap, self.cut), before, reduced, now);
             let seconds = now.saturating_duration_since(state.started).as_secs_f32();
-            (drawn, gap, seconds, state.hovered, drawn.moving || parting)
+            (shape, drawn, seconds, state.hovered, drawn.moving || travels)
         });
-        if moving {
-            window.request_animation_frame();
+        travel::now_at(shape, cx);
+        match (moving, self.seam) {
+            (true, SeamState::Waiting) if self.state.read(cx).travel.is_none() => self.breathe(window, cx),
+            (true, _) => window.request_animation_frame(),
+            (false, _) => {}
         }
-        let shapes = pieces(frame, line, self.pose, gap);
-        // Apart stays apart: two devices never become one folder.
-        let joined = if self.gap > 0.0 { 0.0 } else { drawn.whole };
+        let (gap, joined, line) = (shape.gap, shape.whole, shape.line());
+        let cut = pieces(shape.frame, line, gap);
         if joined < 1.0 {
-            for (piece, shape) in shapes.iter().enumerate() {
+            for (piece, corners) in cut.iter().enumerate() {
                 let under = hovered == Some(piece) && self.clickable[piece];
                 let fill = match (piece, under) {
                     (0, false) => t.piece_old,
@@ -520,14 +570,14 @@ impl Paint {
                     (_, false) => t.surface,
                     (_, true) => t.piece_hover,
                 };
-                at.fill(shape, fill, window);
+                at.fill(corners, fill, window);
                 // Where the pieces touch, the seam is their only line.
                 if gap > 0.5 {
-                    at.line(shape, 1.0, t.border, window);
+                    at.line(corners, 1.0, t.border, window);
                 }
             }
         }
-        let outline = whole(frame);
+        let outline = whole(shape.frame);
         if joined > 0.0 {
             at.fill(&outline, t.surface.opacity(joined), window);
         }
@@ -538,15 +588,39 @@ impl Paint {
                 at.bar(line, -half, half, 1.0, 0.0, t.border.opacity(1.0 - joined), window);
             }
         }
-        self.stitches(&at, line, Stitching::of(self.pose, frame.body_height()), drawn, gap, seconds, &t, window);
-        self.outlines(&at, &shapes, &t, window, cx);
-        // Kept in window coordinates, so that the pointer can be tested at once.
-        let placed = shapes.map(|shape| {
-            let origin = (bounds.origin.x.as_f32(), bounds.origin.y.as_f32());
-            let moved = |c: &Corner| Corner { x: origin.0 + c.x * scale, y: origin.1 + c.y * scale, ..*c };
-            shape.iter().map(moved).collect::<Vec<_>>()
+        let style = Stitching::of(shape.flat, shape.frame.body_height());
+        if !self.cut {
+            self.state.read(cx).shapes.borrow_mut().clear();
+            // The empty stitches go as the cut does.
+            if joined < 1.0 {
+                self.stitches(&at, line, style, SeamState::Rest, drawn, gap, seconds, 1.0 - joined, &t, window);
+            }
+            return;
+        }
+        // A row that grows into a folder is cut on the way.
+        let shown = (1.0 + drawn.whole - joined).min(1.0);
+        self.stitches(&at, line, style, self.seam, drawn, gap, seconds, shown, &t, window);
+        self.outlines(&at, &cut, &t, window, cx);
+        let placed = cut.map(|corners| {
+            corners.into_iter().map(|c| Corner { x: c.x * scale, y: c.y * scale, ..c }).collect::<Vec<_>>()
         });
         *self.state.read(cx).shapes.borrow_mut() = placed.into();
+    }
+
+    /// The next picture of stitches that breathe, which may go on for long.
+    fn breathe(&self, window: &mut Window, cx: &mut App) {
+        if self.state.update(cx, |state, _| std::mem::replace(&mut state.breathing, true)) {
+            return;
+        }
+        let (view, state) = (window.current_view(), self.state.downgrade());
+        let next = cx.background_executor().timer(Duration::from_secs_f32(1.0 / BREATHS_A_SECOND));
+        window
+            .spawn(cx, async move |cx| {
+                next.await;
+                let _ = state.update(cx, |state, _| state.breathing = false);
+                let _ = cx.update(|_, cx| cx.notify(view));
+            })
+            .detach();
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -555,23 +629,26 @@ impl Paint {
         at: &Canvas,
         line: Line,
         style: Stitching,
+        seam: SeamState,
         drawn: Drawn,
         gap: f32,
         seconds: f32,
+        shown: f32,
         t: &Tokens,
         window: &mut Window,
     ) {
-        if self.seam == SeamState::None {
+        if seam == SeamState::None {
             return;
         }
         let stitch = |index: usize, length: f32, color: Hsla, window: &mut Window| {
             let middle = style.offset(index);
             let half = style.thickness / 2.0;
-            at.bar(line, middle - half, middle + half, length, style.corner, color, window);
+            at.bar(line, middle - half, middle + half, length, style.corner, color.opacity(shown), window);
         };
-        let half = line.length / 2.0;
+        // The square ends of the thread stay inside the outline.
+        let first = 1.0 - line.length / 2.0;
         let touching = gap <= 0.5;
-        match self.seam {
+        match seam {
             SeamState::Waiting => {
                 let color = if self.lit { t.accent } else { t.calm };
                 for index in 0..4 {
@@ -582,7 +659,7 @@ impl Paint {
             SeamState::Done => {
                 let color = t.accent.blend(t.calm.opacity(drawn.calm));
                 if touching {
-                    at.bar(line, -half, half, style.thread, 0.0, color, window);
+                    at.bar(line, first, -first, style.thread, 0.0, color.opacity(shown), window);
                 }
                 for index in 0..4 {
                     stitch(index, style.length, color, window);
@@ -592,16 +669,20 @@ impl Paint {
                 for index in 0..4 {
                     stitch(index, style.length, if index < 2 { t.calm } else { t.hole }, window);
                 }
-                at.bar(line, -half, 0.0, style.thread, 0.0, t.calm, window);
+                at.bar(line, first, 0.0, style.thread, 0.0, t.calm.opacity(shown), window);
             }
             _ => {
                 for index in 0..4 {
                     stitch(index, style.length, t.hole, window);
                 }
-                let fill = if matches!(self.seam, SeamState::Paused(_)) { t.accent.opacity(0.5) } else { t.accent };
+                // One solid tone: thread and stitches lie on each other.
+                let fill = match seam {
+                    SeamState::Paused(_) => t.surface.blend(t.accent.opacity(0.5)),
+                    _ => t.accent,
+                };
                 let reached = drawn.thread * line.length;
-                if reached > 0.5 && touching {
-                    at.bar(line, -half, -half + reached, style.thread, 0.0, fill, window);
+                if reached > 2.0 && touching {
+                    at.bar(line, first, first + reached - 2.0, style.thread, 0.0, fill.opacity(shown), window);
                 }
                 for index in 0..4 {
                     if let Some(length) = style.closed(line.length, index, reached) {

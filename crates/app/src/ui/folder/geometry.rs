@@ -116,50 +116,94 @@ pub fn whole(f: Frame) -> Vec<Corner> {
     corners
 }
 
-/// The folder cut along the seam: the old piece, with the tab, and the new one.
-/// `gap` is measured across the cut.
-pub fn pieces(f: Frame, line: Line, pose: Pose, gap: f32) -> [Vec<Corner>; 2] {
-    let inner = if gap > 0.0 { GAP_CORNER.min(gap * 0.4) } else { 0.0 };
-    let mut old = tab(f).to_vec();
-    let new = match pose {
-        Pose::Steep { .. } => {
-            let shift = gap / 2.0 / line.angle.sin();
-            let (top, bottom) = (line.x_at(f.body), line.x_at(f.bottom));
-            // The tab may not run into the cut.
-            let room = top - shift - (f.body - f.top) - CORNER;
-            if old[1].x > room {
-                old[1].x = room;
-                old[2].x = room + (f.body - f.top);
-            }
-            old.extend([
-                corner(top - shift, f.body, inner),
-                corner(bottom - shift, f.bottom, inner),
-                corner(f.left, f.bottom, CORNER),
-            ]);
-            vec![
-                corner(top + shift, f.body, inner),
-                corner(f.right, f.body, CORNER),
-                corner(f.right, f.bottom, CORNER),
-                corner(bottom + shift, f.bottom, inner),
-            ]
+/// The folder cut along `line`: the old piece, with the tab, and the new one.
+/// `gap` is measured across the cut. It holds for every angle, so the seam can
+/// turn from one pose to the other.
+pub fn pieces(f: Frame, line: Line, gap: f32) -> [Vec<Corner>; 2] {
+    // The tab may not run into the cut.
+    let slope = f.body - f.top;
+    let clear = line.x_at(f.body) - gap / 2.0 / line.angle.sin() - slope - CORNER;
+    let outline = whole(Frame { tab: f.tab.min((clear - f.left).max(0.0)), ..f });
+    [side(&outline, line, -1.0, gap), side(&outline, line, 1.0, gap)]
+}
+
+/// What of an outline lies on one side of the line, half a gap away from it.
+/// `sign` is -1 for the upper left and 1 for the lower right.
+fn side(outline: &[Corner], line: Line, sign: f32, gap: f32) -> Vec<Corner> {
+    let radius = GAP_CORNER.min(gap * 0.4);
+    let (nx, ny) = (line.angle.sin() * sign, line.angle.cos() * sign);
+    // How far past the cut a point is; what is negative is cut off.
+    let past = |c: &Corner| (c.x - line.x) * nx + (c.y - line.y) * ny - gap / 2.0;
+    let mut out = Vec::with_capacity(outline.len() + 2);
+    for (at, here) in outline.iter().enumerate() {
+        let next = &outline[(at + 1) % outline.len()];
+        let (from, to) = (past(here), past(next));
+        if from >= 0.0 {
+            out.push(*here);
         }
-        Pose::Flat => {
-            let shift = gap / 2.0 / line.angle.cos();
-            let (left, right) = (line.y_at(f.left), line.y_at(f.right));
-            old.extend([
-                corner(f.right, f.body, CORNER),
-                corner(f.right, right - shift, inner),
-                corner(f.left, left - shift, inner),
-            ]);
-            vec![
-                corner(f.left, left + shift, inner),
-                corner(f.right, right + shift, inner),
-                corner(f.right, f.bottom, CORNER),
-                corner(f.left, f.bottom, CORNER),
-            ]
+        if (from >= 0.0) != (to >= 0.0) {
+            let part = from / (from - to);
+            out.push(corner(here.x + (next.x - here.x) * part, here.y + (next.y - here.y) * part, radius));
         }
-    };
-    [old, new]
+    }
+    out
+}
+
+/// Everything that decides how the folder is painted at rest, so that one can
+/// become another: another pose, another page, or a row of Home.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Shape {
+    pub frame: Frame,
+    /// Where the seam passes the middle of the body, as a share of the width.
+    at: f32,
+    /// To the horizontal, in radians.
+    angle: f32,
+    /// 0 with the stitches of the steep seam, 1 with those of the flat one.
+    pub flat: f32,
+    pub gap: f32,
+    /// 0 two pieces, 1 one.
+    pub whole: f32,
+}
+
+impl Shape {
+    pub fn of(frame: Frame, pose: Pose, gap: f32, whole: f32) -> Self {
+        let line = Line::of(frame, pose);
+        let at = (line.x - frame.left) / frame.width().max(1.0);
+        Self { frame, at, angle: line.angle, flat: if pose == Pose::Flat { 1.0 } else { 0.0 }, gap, whole }
+    }
+
+    /// A row of Home, which grows into a folder: a box with next to no tab.
+    pub fn row(left: f32, right: f32, top: f32, bottom: f32) -> Self {
+        let frame = Frame { left: left + 0.5, right: right - 0.5, top: top + 0.5, body: top + 1.5, bottom, tab: 200.0 };
+        Self::of(Frame { bottom: bottom - 0.5, ..frame }, Pose::Steep { at: 0.5 }, 0.0, 1.0)
+    }
+
+    pub fn line(&self) -> Line {
+        let f = self.frame;
+        let length = (f.body_height() / self.angle.sin()).min(f.width() / self.angle.cos());
+        Line { x: f.left + f.width() * self.at, y: (f.body + f.bottom) / 2.0, angle: self.angle, length }
+    }
+
+    /// The shape that has gone `part` of the way to another one.
+    pub fn toward(self, to: Self, part: f32) -> Self {
+        let mix = |from: f32, to: f32| from + (to - from) * part;
+        let (a, b) = (self.frame, to.frame);
+        Self {
+            frame: Frame {
+                left: mix(a.left, b.left),
+                right: mix(a.right, b.right),
+                top: mix(a.top, b.top),
+                body: mix(a.body, b.body),
+                bottom: mix(a.bottom, b.bottom),
+                tab: mix(a.tab, b.tab),
+            },
+            at: mix(self.at, to.at),
+            angle: mix(self.angle, to.angle),
+            flat: mix(self.flat, to.flat),
+            gap: mix(self.gap, to.gap),
+            whole: mix(self.whole, to.whole),
+        }
+    }
 }
 
 /// A step of a rounded outline.
@@ -224,7 +268,7 @@ pub fn contains(corners: &[Corner], x: f32, y: f32) -> bool {
 #[cfg(test)]
 mod tests {
     // Not `super::*`: GPUI's `test` macro would shadow Rust's.
-    use super::{Frame, Line, Pose, Segment, contains, pieces, rounded, whole};
+    use super::{Frame, Line, Pose, Segment, Shape, contains, pieces, rounded, whole};
 
     /// The window at its start, at its smallest and large, without the edges.
     const FRAMES: [Frame; 3] = [
@@ -250,7 +294,7 @@ mod tests {
             for pose in POSES {
                 let line = Line::of(frame, pose);
                 for gap in [0.0, 26.0] {
-                    let [old, new] = pieces(frame, line, pose, gap);
+                    let [old, new] = pieces(frame, line, gap);
                     for corner in old.iter().chain(&new) {
                         assert!(corner.x >= frame.left - 0.01 && corner.x <= frame.right + 0.01, "{pose:?} {corner:?}");
                         assert!(corner.y >= frame.top - 0.01 && corner.y <= frame.bottom + 0.01, "{pose:?} {corner:?}");
@@ -304,5 +348,43 @@ mod tests {
         });
         assert!(radii.all(|radius| radius <= 21.01));
         assert!(matches!(steps[0], Segment::Move(..)));
+    }
+
+    #[test]
+    fn the_pieces_share_the_outline_of_the_whole_and_the_line() {
+        let [old, new] = pieces(FRAMES[0], Line::of(FRAMES[0], POSES[0]), 0.0);
+        // Three of the tab, two at the cut and one at the lower left; four.
+        assert_eq!((old.len(), new.len()), (6, 4));
+        let sharp = |corner: &&super::Corner| corner.radius == 0.0;
+        assert_eq!((old.iter().filter(sharp).count(), new.iter().filter(sharp).count()), (2, 2));
+        let [old, new] = pieces(FRAMES[0], Line::of(FRAMES[0], POSES[2]), 26.0);
+        assert_eq!((old.len(), new.len()), (6, 4));
+        assert!(new.iter().filter(|corner| corner.radius == 9.0).count() == 2);
+    }
+
+    #[test]
+    fn a_long_name_ends_before_the_cut() {
+        let frame = Frame { tab: 900.0, ..FRAMES[0] };
+        let line = Line::of(frame, POSES[0]);
+        let [old, _] = pieces(frame, line, 0.0);
+        assert!(old[2].x < line.x_at(frame.body));
+    }
+
+    #[test]
+    fn one_shape_becomes_another() {
+        for (from, to) in [(POSES[0], POSES[2]), (POSES[2], POSES[1])] {
+            let (from, to) = (Shape::of(FRAMES[0], from, 0.0, 0.0), Shape::of(FRAMES[1], to, 26.0, 0.0));
+            assert_eq!(from.toward(to, 0.0), from);
+            for part in [0.25, 0.5, 0.75] {
+                let between = from.toward(to, part);
+                let [old, new] = pieces(between.frame, between.line(), between.gap);
+                assert!(old.len() >= 3 && new.len() >= 3, "{part}");
+            }
+            let line = to.line();
+            let wanted = Line::of(FRAMES[1], if to.flat == 1.0 { POSES[2] } else { POSES[1] });
+            assert!((line.length - wanted.length).abs() < 0.1 && (line.x - wanted.x).abs() < 0.1);
+        }
+        let row = Shape::row(40.0, 1080.0, 136.0, 204.0);
+        assert_eq!((row.frame.left, row.frame.bottom, row.whole), (40.5, 203.5, 1.0));
     }
 }

@@ -27,11 +27,10 @@ use crate::pages::item::version_before;
 use crate::pages::sides::file_title;
 use crate::store::{Loadable, Loaded, StoreEvent, run_in};
 
-/// Where the last patch was saved, offered for the next one.
-#[derive(Default)]
-pub struct LastPatchFolder(pub Option<PathBuf>);
-
-impl Global for LastPatchFolder {}
+/// Where patches are saved, unless something else is chosen.
+fn patch_folder(cx: &App) -> Option<PathBuf> {
+    crate::app::store(cx).read(cx).settings().ready()?.patch_folder.clone()
+}
 
 /// A library folder and what can be taken from it.
 pub struct Folder {
@@ -101,6 +100,9 @@ pub struct NewPatchPage {
     saved_as: Option<SavedAs>,
     /// The folder of that file, which stays when the sides change.
     save_in: Option<PathBuf>,
+    /// The folder for patches could not be found, as on a drive that was
+    /// unplugged, so it is not offered here.
+    gone: Option<PathBuf>,
     stage: Stage,
     failure: Option<Failure>,
     request: Option<JobRequest>,
@@ -118,7 +120,7 @@ pub struct NewPatchPage {
     _task: Option<Task<()>>,
     _picking: Option<Task<()>>,
     _run_events: Option<Subscription>,
-    _subscriptions: [Subscription; 3],
+    _subscriptions: [Subscription; 2],
 }
 
 /// *Speed or size*, here and in the settings.
@@ -130,7 +132,6 @@ impl NewPatchPage {
         let library = Loaded::new(cx, folders, |event| matches!(event, StoreEvent::Library));
         let _subscriptions = [
             cx.observe(&library, |_, _, cx| cx.notify()),
-            cx.observe_global_in::<LastPatchFolder>(window, |_, _, cx| cx.notify()),
             cx.subscribe(&crate::app::store(cx), |_, _, event, cx| {
                 if matches!(event, StoreEvent::Settings) {
                     cx.notify();
@@ -147,6 +148,7 @@ impl NewPatchPage {
             notes: cx.new(|cx| TextareaState::new(window, cx).rows(3).placeholder("What changed")),
             saved_as: None,
             save_in: None,
+            gone: None,
             stage: Stage::Form,
             failure: None,
             request: None,
@@ -182,19 +184,16 @@ impl NewPatchPage {
         page
     }
 
-    /// A folder that is gone, as on a drive that was unplugged, is not offered.
     fn check_last_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(last) = cx.try_global::<LastPatchFolder>().and_then(|last| last.0.clone()) else { return };
+        let Some(last) = patch_folder(cx) else { return };
         let checked = last.clone();
         self._checking = Some(run_in(
             window,
             cx,
             move |backend| backend.inspect_path(&checked),
-            move |_, found, _, cx| {
-                let gone = found.map_or(true, |found| found.is_file);
-                if gone && cx.global::<LastPatchFolder>().0.as_ref() == Some(&last) {
-                    cx.set_global(LastPatchFolder(None));
-                }
+            move |page, found, _, cx| {
+                page.gone = found.map_or(true, |found| found.is_file).then_some(last);
+                cx.notify();
             },
         ));
     }
@@ -420,7 +419,7 @@ impl NewPatchPage {
     /// Where it was asked for, else next to the last patch, else next to the new
     /// folder.
     fn output_folder(&self, cx: &App) -> PathBuf {
-        let last = || cx.try_global::<LastPatchFolder>().and_then(|last| last.0.clone());
+        let last = || patch_folder(cx).filter(|folder| self.gone.as_ref() != Some(folder));
         if let Some(folder) = self.save_in.clone().or_else(last) {
             return folder;
         }
@@ -502,7 +501,9 @@ impl NewPatchPage {
                         if let Some(request) = page.request.take() {
                             request.settle();
                         }
-                        cx.set_global(LastPatchFolder(into));
+                        crate::app::store(cx).update(cx, |store, cx| {
+                            store.change_settings(|settings| settings.patch_folder = into, cx);
+                        });
                         let expected = Expected { done: None, retry: true, on_page: true };
                         let run = cx.new(|cx| JobRun::new(job, expected, window, cx));
                         page._run_events = Some(cx.subscribe_in(&run, window, Self::on_run));

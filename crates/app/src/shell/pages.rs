@@ -4,7 +4,6 @@
 use gpui_kit::*;
 use udm_api::{CollectionId, JobId, JobState, PatchBase, PatchTarget};
 
-use crate::dialogs::settings::SettingsDialog;
 use crate::nav::{ItemTab, PatchSides, Place};
 use crate::pages::apply_patch::ApplyPatchPage;
 use crate::pages::home::HomePage;
@@ -24,7 +23,6 @@ pub enum View {
     /// Also the page that sends to a device, until that is built.
     NewPatch(Entity<NewPatchPage>),
     ApplyPatch(Entity<ApplyPatchPage>),
-    Settings(Entity<SettingsDialog>),
     Friends(Entity<PeoplePanel>),
     Activity(Entity<ActivityPanel>),
 }
@@ -36,7 +34,6 @@ impl View {
             Self::Folder(view) => view.clone().into(),
             Self::NewPatch(view) => view.clone().into(),
             Self::ApplyPatch(view) => view.clone().into(),
-            Self::Settings(view) => view.clone().into(),
             Self::Friends(view) => view.clone().into(),
             Self::Activity(view) => view.clone().into(),
         }
@@ -76,7 +73,6 @@ impl View {
                 Self::NewPatch(cx.new(|cx| NewPatchPage::new(sides.clone(), window, cx)))
             }
             Place::ApplyPatch { file } => Self::ApplyPatch(cx.new(|cx| ApplyPatchPage::new(file.clone(), window, cx))),
-            Place::Settings(section) => Self::Settings(cx.new(|cx| SettingsDialog::new(*section, window, cx))),
             Place::Friends { .. } => Self::Friends(cx.new(|cx| PeoplePanel::new(window, cx))),
             Place::Activity => Self::Activity(cx.new(|cx| ActivityPanel::new(window, cx))),
         }
@@ -92,7 +88,6 @@ pub enum Key {
     Create(Option<CollectionId>),
     Send(CollectionId),
     Apply,
-    Settings,
     Friends,
     Activity,
 }
@@ -115,9 +110,15 @@ impl Key {
             Place::NewPatch(sides) => Self::Create(folder_of(sides)),
             Place::Send { item, .. } => Self::Send(*item),
             Place::ApplyPatch { .. } => Self::Apply,
-            Place::Settings(_) => Self::Settings,
             Place::Friends { .. } => Self::Friends,
             Place::Activity => Self::Activity,
+        }
+    }
+
+    fn folder(self) -> Option<CollectionId> {
+        match self {
+            Self::Folder(id) | Self::Create(Some(id)) | Self::Send(id) => Some(id),
+            _ => None,
         }
     }
 }
@@ -125,7 +126,9 @@ impl Key {
 struct Page {
     key: Key,
     view: View,
-    /// What it was opened with; a page opened with something else starts anew.
+    /// What it was opened with.
+    asked: Place,
+    /// What it shows now.
     opened: Place,
     /// Where the focus was when it was left.
     focus: Option<FocusHandle>,
@@ -137,13 +140,15 @@ struct Page {
 pub struct Pages {
     kept: Vec<Page>,
     current: Place,
+    /// Which of the kept pages is shown.
+    shown: Key,
     back: Vec<Place>,
     clock: u64,
 }
 
 impl Pages {
     pub fn new() -> Self {
-        Self { kept: Vec::new(), current: Place::Home, back: Vec::new(), clock: 0 }
+        Self { kept: Vec::new(), current: Place::Home, shown: Key::Home, back: Vec::new(), clock: 0 }
     }
 
     pub fn current(&self) -> &Place {
@@ -157,11 +162,7 @@ impl Pages {
 
     /// The folder of the page shown.
     pub fn folder(&self) -> Option<CollectionId> {
-        match &self.current {
-            Place::Folder { id, .. } | Place::Send { item: id, .. } => Some(*id),
-            Place::NewPatch(sides) => folder_of(sides),
-            _ => None,
-        }
+        Key::of(&self.current).folder()
     }
 
     fn at(&self, key: Key) -> Option<usize> {
@@ -170,7 +171,7 @@ impl Pages {
 
     /// The view of the page shown, which [`Self::go`] has made.
     pub fn view(&self) -> Option<&View> {
-        self.at(Key::of(&self.current)).map(|at| &self.kept[at].view)
+        self.at(self.shown).map(|at| &self.kept[at].view)
     }
 
     /// The part of a folder that its page showed last.
@@ -186,7 +187,7 @@ impl Pages {
         self.leave(focus, cx);
         if place == Place::Home {
             self.back.clear();
-        } else if Key::of(&place) != Key::of(&self.current) {
+        } else if Key::of(&place) != self.shown {
             self.back.push(self.current.clone());
             if self.back.len() > WAY_BACK {
                 self.back.remove(0);
@@ -214,7 +215,7 @@ impl Pages {
     /// The page shown is left: its focus is kept, and a page whose work has come
     /// to its result starts anew the next time.
     fn leave(&mut self, focus: Option<FocusHandle>, cx: &App) {
-        let Some(at) = self.at(Key::of(&self.current)) else { return };
+        let Some(at) = self.at(self.shown) else { return };
         if self.kept[at].view.work(cx) == Some(false) {
             self.kept.remove(at);
         } else {
@@ -225,20 +226,20 @@ impl Pages {
     fn show(&mut self, place: Place, arriving: bool, window: &mut Window, cx: &mut App) {
         let key = Key::of(&place);
         self.clock += 1;
+        self.shown = key;
         if let Some(at) = self.at(key) {
             let page = &mut self.kept[at];
             let working = page.view.work(cx) == Some(true);
             // Sides or a file of its own start it anew, unless it is at work.
-            let anew = matches!(place, Place::Settings(_)) && key != Key::of(&self.current);
-            let own = arriving
-                && !working
-                && (anew || page.opened != place)
-                && match &place {
-                    Place::Settings(_) => anew,
-                    Place::NewPatch(sides) | Place::Send { sides, .. } => *sides != PatchSides::default(),
-                    Place::ApplyPatch { file } => file.is_some(),
-                    _ => false,
-                };
+            let brings = match &place {
+                Place::NewPatch(sides) | Place::Send { sides, .. } => *sides != PatchSides::default(),
+                Place::ApplyPatch { file } => file.is_some(),
+                _ => false,
+            };
+            // The button of a folder asks for the same each time, and what was
+            // chosen on the page since then stays.
+            let again = key.folder().is_some() && page.asked == place;
+            let own = arriving && !working && brings && !again && page.opened != place;
             if own {
                 self.kept.remove(at);
             }
@@ -247,22 +248,17 @@ impl Pages {
             Some(at) => {
                 let page = &mut self.kept[at];
                 page.used = self.clock;
-                match (&page.view, &place) {
-                    (View::Folder(view), Place::Folder { tab, .. }) => {
-                        view.update(cx, |view, cx| view.show(*tab, window, cx));
-                        page.opened = place.clone();
-                    }
-                    (View::Settings(view), Place::Settings(section)) => {
-                        view.update(cx, |view, cx| view.show(*section, window, cx));
-                        page.opened = place.clone();
-                    }
-                    _ => {}
+                if let (View::Folder(view), Place::Folder { tab, .. }) = (&page.view, &place) {
+                    view.update(cx, |view, cx| view.show(*tab, window, cx));
+                    page.opened = place.clone();
                 }
             }
             None => {
                 let view = View::build(&place, window, cx);
-                let opened = place.clone();
-                self.kept.push(Page { key, view, opened, focus: None, used: self.clock, seen: false });
+                let (asked, opened) = (place.clone(), place.clone());
+                let store = crate::app::store(cx);
+                let seen = key.folder().is_some_and(|id| store.read(cx).item(id).is_some());
+                self.kept.push(Page { key, view, asked, opened, focus: None, used: self.clock, seen });
             }
         }
         // A form that is come back to still holds what it was opened with.
@@ -280,7 +276,7 @@ impl Pages {
 
     fn forget_old(&mut self, cx: &App) {
         while self.kept.len() > KEPT {
-            let current = Key::of(&self.current);
+            let current = self.shown;
             let oldest = self
                 .kept
                 .iter()
@@ -295,27 +291,35 @@ impl Pages {
 
     /// Where the focus was on the page shown, if it was left with one.
     pub fn take_focus(&mut self) -> Option<FocusHandle> {
-        let at = self.at(Key::of(&self.current))?;
+        let at = self.at(self.shown)?;
         self.kept[at].focus.take()
     }
 
     /// Says what a page shows now, which can be another place than it was opened
     /// for.
     pub fn rename(&mut self, page: EntityId, place: Place) {
-        let shows = |kept: &&mut Page| kept.view.any().entity_id() == page;
-        if let Some(kept) = self.kept.iter_mut().find(shows) {
-            if kept.opened == self.current {
-                self.current = place.clone();
+        let Some(at) = self.kept.iter().position(|kept| kept.view.any().entity_id() == page) else { return };
+        let key = Key::of(&place);
+        let was = std::mem::replace(&mut self.kept[at].opened, place.clone());
+        for earlier in self.back.iter_mut().filter(|earlier| **earlier == was) {
+            *earlier = place.clone();
+        }
+        if self.shown == self.kept[at].key {
+            self.current = place;
+        }
+        // Its folder may have another page of the kind, which it stands beside then.
+        if self.at(key).is_none() {
+            if self.shown == self.kept[at].key {
+                self.shown = key;
             }
-            kept.opened = place;
+            self.kept[at].key = key;
         }
     }
 
     /// Whether a job is shown by a page that is not in view, where nobody sees
     /// how it ends.
     pub fn hide(&self, job: JobId, cx: &App) -> bool {
-        let current = Key::of(&self.current);
-        self.kept.iter().filter(|page| page.key != current).any(|page| page.view.job(cx) == Some(job))
+        self.kept.iter().filter(|page| page.key != self.shown).any(|page| page.view.job(cx) == Some(job))
     }
 
     /// Whether a page in view shows the job.
@@ -323,22 +327,21 @@ impl Pages {
         self.view().and_then(|view| view.job(cx)) == Some(job)
     }
 
-    /// Forgets the pages of folders that are gone. True if the page shown was one
-    /// of them; it then has to be left.
-    pub fn prune(&mut self, exists: impl Fn(CollectionId) -> bool) -> bool {
+    /// Forgets the pages of folders that are gone, unless one is still at work.
+    /// True if the page shown was one of them; it then has to be left.
+    pub fn prune(&mut self, exists: impl Fn(CollectionId) -> bool, cx: &App) -> bool {
         let mut gone = Vec::new();
         self.kept.retain_mut(|page| {
-            let Key::Folder(id) = page.key else { return true };
+            let Some(id) = page.key.folder() else { return true };
             let there = exists(id);
-            let removed = !there && page.seen;
+            let removed = !there && page.seen && page.view.work(cx).is_none();
             page.seen |= there;
             if removed {
-                gone.push(id);
+                gone.push(page.key);
             }
             !removed
         });
-        let lost = |place: &Place| matches!(place, Place::Folder { id, .. } if gone.contains(id));
-        self.back.retain(|place| !lost(place));
-        lost(&self.current)
+        self.back.retain(|place| !gone.contains(&Key::of(place)));
+        gone.contains(&self.shown)
     }
 }

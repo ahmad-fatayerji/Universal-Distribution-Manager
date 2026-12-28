@@ -6,16 +6,20 @@ use std::sync::Arc;
 
 use gpui_kit::test::{TestEventExt as _, TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{
-    AnyElement, AnyWindowHandle, AppContext as _, Context, Entity, ExternalPaths, FileDropEvent, IntoElement,
-    MouseButton, ParentElement as _, PlatformInput, Render, Styled as _, TestAppContext, Window, WindowOptions, div,
+    AnyElement, AnyWindowHandle, AppContext as _, Context, Entity, ExternalPaths, FileDropEvent, FocusHandle,
+    IntoElement, MouseButton, ParentElement as _, PlatformInput, Render, Styled as _, TestAppContext, Window,
+    WindowOptions, div,
 };
 
-use super::{Disclosure, DropZone, ErrorNotice, Segmented};
+use super::folder::{FolderSurface, Piece as Half, Pose, own_click};
+use super::page::{Foot, PageFrame};
+use super::seam::SeamState;
+use super::{Disclosure, DropZone, ErrorNotice, Segmented, neutral_button};
 use crate::cli::DemoState;
 use crate::demo::DemoBackend;
 use crate::system::System;
 
-type Piece = fn(&Entity<Host>, &Host) -> AnyElement;
+type Piece = fn(&Entity<Host>, &Host, &gpui_kit::App) -> AnyElement;
 
 /// Holds what the piece under test changes.
 struct Host {
@@ -23,6 +27,8 @@ struct Host {
     chosen: usize,
     open: bool,
     heard: Vec<String>,
+    /// The focus of a page that takes one.
+    focus: FocusHandle,
 }
 
 impl Host {
@@ -36,7 +42,7 @@ impl Host {
 
 impl Render for Host {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div().size_full().child((self.piece)(&cx.entity(), self))
+        div().size_full().child((self.piece)(&cx.entity(), self, cx))
     }
 }
 
@@ -53,7 +59,7 @@ impl Stage {
             crate::theme::set_system(System { reduce_motion: true, ..System::default() }, cx);
             crate::theme::apply(&Default::default(), None, cx);
             gpui_kit::open_window(WindowOptions::default(), cx, move |_, cx| {
-                cx.new(|_| Host { piece, chosen: 1, open: false, heard: Vec::new() })
+                cx.new(|cx| Host { piece, chosen: 1, open: false, heard: Vec::new(), focus: cx.focus_handle() })
             })
         });
         let (window, host) = opened.await.expect("a test window opens");
@@ -94,7 +100,7 @@ impl Stage {
 
 #[gpui_kit::test]
 async fn the_arrows_choose_the_neighbour_in_a_segmented_control(cx: &mut TestAppContext) {
-    let stage = Stage::open(cx, |host, state| {
+    let stage = Stage::open(cx, |host, state, _| {
         let host = host.clone();
         Segmented::new("size", ["Fast", "Balanced", "Smallest"], state.chosen, move |at, _, cx| {
             host.update(cx, |host, cx| {
@@ -123,7 +129,7 @@ async fn the_arrows_choose_the_neighbour_in_a_segmented_control(cx: &mut TestApp
 
 #[gpui_kit::test]
 async fn a_disclosure_says_whether_it_is_open(cx: &mut TestAppContext) {
-    let stage = Stage::open(cx, |host, state| {
+    let stage = Stage::open(cx, |host, state, _| {
         let host = host.clone();
         let toggle = move |cx: &mut gpui_kit::App| {
             host.update(cx, |host, cx| {
@@ -144,7 +150,7 @@ async fn a_disclosure_says_whether_it_is_open(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 async fn a_drop_zone_takes_what_lands_on_it_and_nothing_else(cx: &mut TestAppContext) {
-    let stage = Stage::open(cx, |host, _| {
+    let stage = Stage::open(cx, |host, _, _| {
         let (zone, around) = (host.clone(), host.clone());
         let names =
             |paths: &[PathBuf]| paths.iter().map(|path| path.display().to_string()).collect::<Vec<_>>().join(", ");
@@ -185,17 +191,17 @@ async fn an_error_offers_another_try_only_where_one_can_help(cx: &mut TestAppCon
         let failure = udm_api::explain::failure(&udm_core::Error::new(kind, "secret words"));
         ErrorNotice::new("error", failure).on_retry(move |_, cx| Host::hear(&host, "again", cx)).into_any_element()
     }
-    let stage = Stage::open(cx, |host, _| failed(udm_core::ErrorKind::InsufficientSpace, host)).await;
+    let stage = Stage::open(cx, |host, _, _| failed(udm_core::ErrorKind::InsufficientSpace, host)).await;
     stage.click(cx, "Try again");
     assert_eq!(stage.heard(cx), ["again"]);
-    let stage = Stage::open(cx, |host, _| failed(udm_core::ErrorKind::Unsupported, host)).await;
+    let stage = Stage::open(cx, |host, _, _| failed(udm_core::ErrorKind::Unsupported, host)).await;
     let retries = stage.act(cx, |window, _| window.find_all_by_label("Try again").len());
     assert_eq!(retries, 0);
 }
 
 #[gpui_kit::test]
 async fn a_refusal_says_why_without_being_asked(cx: &mut TestAppContext) {
-    let stage = Stage::open(cx, |_, _| {
+    let stage = Stage::open(cx, |_, _, _| {
         let refused = udm_core::Error::new(udm_core::ErrorKind::NotPossible, "this belongs to Windows");
         ErrorNotice::new("error", udm_api::explain::failure(&refused)).into_any_element()
     })
@@ -203,4 +209,87 @@ async fn a_refusal_says_why_without_being_asked(cx: &mut TestAppContext) {
     let count = |cx: &mut TestAppContext, label: &str| stage.act(cx, |window, _| window.find_all_by_label(label).len());
     assert_eq!(count(cx, "This is not possible. This belongs to Windows."), 1);
     assert_eq!(count(cx, "Details"), 0, "there is nothing more to say");
+}
+
+/// A create page as the pieces make it, with a control lying on the old piece.
+fn create_page(host: &Entity<Host>, state: &Host, ready: bool, cx: &gpui_kit::App) -> AnyElement {
+    let hear = |what: &'static str| {
+        let host = host.clone();
+        move |cx: &mut gpui_kit::App| Host::hear(&host, what, cx)
+    };
+    let (old, new, change, make, send) = (hear("old"), hear("new"), hear("change"), hear("make"), hear("send"));
+    let change = neutral_button("change", "Change").on_click(move |_, _, cx| change(cx));
+    let old =
+        Half::new(div().w(gpui_kit::px(400.0)).child(own_click(change))).button("Old, V1.4.0", move |_, cx| old(cx));
+    let new = Half::new(div().child("V1.4.2")).button("New, V1.4.2", move |_, cx| new(cx));
+    let foot = Foot::new("1.4 GB instead of 48 GB")
+        .button(neutral_button("send", "Send to a device…").on_click(move |_, _, cx| send(cx)))
+        .main("Make it", !ready, move |_, cx| make(cx), cx);
+    PageFrame::new("page", "Project Meridian", move |room| {
+        FolderSurface::new("folder", room).pose(Pose::Flat).seam(SeamState::Rest).pieces(old, new)
+    })
+    .making()
+    .foot(foot)
+    .focus(&state.focus)
+    .into_any_element()
+}
+
+#[gpui_kit::test]
+async fn enter_presses_the_main_button_of_a_page_and_nothing_twice(cx: &mut TestAppContext) {
+    let stage = Stage::open(cx, |host, state, cx| create_page(host, state, true, cx)).await;
+    let focus = stage.host.read_with(cx, |host, _| host.focus.clone());
+    stage.act(cx, |window, cx| focus.focus(window, cx));
+    stage.press(cx, &["enter"]);
+    assert_eq!(stage.heard(cx), ["make"]);
+    stage.press(cx, &["ctrl-enter", "shift-enter"]);
+    assert!(stage.heard(cx).is_empty(), "only Enter alone presses it");
+    // With a control in focus Enter belongs to that one.
+    let send = stage.act(cx, |window, _| window.find_by_label("Send to a device…").bounds().center());
+    stage.act(cx, |window, cx| {
+        window.pointer_down(send, MouseButton::Left, cx);
+        window.pointer_up(send, MouseButton::Left, cx);
+    });
+    assert_eq!(stage.heard(cx), ["send"]);
+
+    let stage = Stage::open(cx, |host, state, cx| create_page(host, state, false, cx)).await;
+    let focus = stage.host.read_with(cx, |host, _| host.focus.clone());
+    stage.act(cx, |window, cx| focus.focus(window, cx));
+    stage.press(cx, &["enter"]);
+    stage.click(cx, "Make it");
+    assert!(stage.heard(cx).is_empty(), "a button that is off does nothing");
+}
+
+#[gpui_kit::test]
+async fn the_pieces_are_buttons_and_a_control_on_them_is_its_own(cx: &mut TestAppContext) {
+    let stage = Stage::open(cx, |host, state, cx| create_page(host, state, true, cx)).await;
+    stage.click(cx, "Change");
+    assert_eq!(stage.heard(cx), ["change"]);
+    // What was pressed is decided by the slanted cut, also beside the words.
+    let folder = stage.act(cx, |window, _| window.find("folder").bounds());
+    let mut click_at = |x: f32, y: f32| {
+        stage.act(cx, |window, cx| {
+            let at = folder.origin + gpui_kit::point(folder.size.width * x, folder.size.height * y);
+            window.pointer_down(at, MouseButton::Left, cx);
+            window.pointer_up(at, MouseButton::Left, cx);
+        });
+        stage.heard(cx)
+    };
+    assert_eq!(click_at(0.05, 0.6), ["old"]);
+    assert_eq!(click_at(0.95, 0.6), ["new"]);
+    assert!(click_at(0.95, 0.02).is_empty(), "beside the tab there is no folder");
+    let beside = stage.act(cx, |window, _| window.find_by_label("Change").bounds());
+    stage.act(cx, |window, cx| {
+        let at = gpui_kit::point(beside.right() + gpui_kit::px(40.0), beside.center().y);
+        window.pointer_down(at, MouseButton::Left, cx);
+        window.pointer_up(at, MouseButton::Left, cx);
+    });
+    assert_eq!(stage.heard(cx), ["old"], "beside the control it is the piece's again");
+    // With the keys, in the order in which they are read, starting after the
+    // control that was clicked first.
+    for _ in 0..12 {
+        stage.press(cx, &["tab", "enter"]);
+    }
+    let heard = stage.heard(cx);
+    let from = heard.iter().position(|what| what == "old").expect("Tab leads to the old piece");
+    assert_eq!(heard[from..from + 5], ["old", "change", "new", "send", "make"]);
 }

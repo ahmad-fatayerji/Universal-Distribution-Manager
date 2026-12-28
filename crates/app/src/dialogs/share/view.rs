@@ -6,7 +6,6 @@ use gpui_kit::TestSupportExt as _;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::date_picker::DatePicker;
-use gpui_kit::component::input::Textarea;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -18,7 +17,10 @@ use crate::nav::{self, Dialog};
 use crate::panels::people::sharing_is_off;
 use crate::panels::people::{audience_name, words};
 use crate::theme::{TextRole as _, dp, tokens};
-use crate::ui::{CHANNELS, Disclosure, FormField, Notice, Segmented, date_words, dialog_part, hint, link, text_input};
+use crate::ui::{
+    ButtonExt as _, CHANNELS, Disclosure, FormField, Notice, Segmented, date_words, dialog_part, hint, link, text_area,
+    text_input,
+};
 
 /// More friends and groups than this scroll in a list of their own.
 const PEOPLE_SHOWN: usize = 10;
@@ -66,11 +68,12 @@ impl ShareDialog {
                 div()
                     .flex()
                     .gap(dp(16.0))
-                    .child(div().flex_1().min_w_0().child(FormField::new("Version name").child(text_input(
-                        &form.name,
-                        "Version name",
-                        cx,
-                    ))))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(FormField::new("Version name").child(text_input(&form.name, "Version name"))),
+                    )
                     .child(div().flex_1().min_w_0().child(self.date(form, cx))),
             )
             .child(self.details(form, cx))
@@ -84,7 +87,7 @@ impl ShareDialog {
                     .text("Invite someone first. No account is needed.")
                     .action(
                         Button::new("invite-first")
-                            .label("Invite a friend")
+                            .caption("Invite a friend")
                             .on_click(|_, window, cx| nav::open_dialog(Dialog::Invite { group: None }, window, cx)),
                     ),
             );
@@ -205,9 +208,9 @@ impl ShareDialog {
         let access = (!form.preview.shared_with.is_empty())
             .then(|| hint("Everybody keeps their access. To end it, choose Stop sharing in People.", cx));
         let uploads = form.preview.uploads_allowed.then(|| hint(UPLOADS, cx));
-        body.child(FormField::new("Version number").child(text_input(&form.number, "Version number", cx)))
+        body.child(FormField::new("Version number").child(text_input(&form.number, "Version number")))
             .child(FormField::new("Channel").child(div().flex().child(self.channel(form, cx))))
-            .child(FormField::new("Notes").child(Textarea::new(&form.notes).aria_label("Notes").bg(tokens(cx).surface)))
+            .child(FormField::new("Notes").child(text_area(&form.notes, "Notes")))
             .children(self.follows(form, cx))
             .child(
                 div()
@@ -239,7 +242,7 @@ fn private_files(form: &Form, review: &FocusHandle, cx: &mut Context<ShareDialog
             .text(format!("{shown}{more}. They are shared too, unless you leave them out."))
             .action(
                 Button::new("review-files")
-                    .label("Review files")
+                    .caption("Review files")
                     .track_focus(review)
                     .on_click(cx.listener(|dialog, _, window, cx| dialog.review_files(window, cx))),
             ),
