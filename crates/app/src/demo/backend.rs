@@ -1,0 +1,758 @@
+//! [`Backend`] over the sample world. Longer rules are with the state they
+//! change: `addons`, `history`, `updates`, `jobs`.
+
+use std::path::{Path, PathBuf};
+
+use udm_api::*;
+use udm_core::version::{MetadataSource, Resolved};
+
+use super::DemoBackend;
+use super::jobs::Effect;
+use super::seed::{self, DAY, GB, Item, MB, NOW, Trouble};
+use super::state::{name_of, not_found, read_invitation, title_of};
+
+impl Backend for DemoBackend {
+    fn subscribe(&self) -> EventReceiver {
+        self.0.events.subscribe()
+    }
+
+    fn library(&self) -> Result<Vec<LibraryItem>> {
+        self.read(|s| Ok(s.items.iter().map(|item| s.library_item(item)).collect()))
+    }
+
+    fn item(&self, id: CollectionId) -> Result<ItemDetail> {
+        self.read(|s| {
+            let item = &s.items[s.index(id)?];
+            Ok(ItemDetail {
+                item: s.library_item(item),
+                retention: item.retention,
+                versions: item.versions.clone(),
+                profiles: item.profiles.clone(),
+                shared_with: item.audiences.clone(),
+                following: item.following,
+                last_checked: item.last_checked,
+            })
+        })
+    }
+
+    fn inspect_path(&self, path: &Path) -> Result<FolderSuggestion> {
+        self.read(|s| {
+            let text = path.to_string_lossy().to_ascii_lowercase();
+            Ok(FolderSuggestion {
+                path: path.to_path_buf(),
+                name: title_of(path),
+                is_file: path.extension().is_some(),
+                origin: text.contains("steamapps").then(|| "Steam".into()),
+                already_added: s.items.iter().find(|i| i.info.path == path).map(|i| i.info.id),
+                suggested_exclusions: vec!["*.log".into(), "saves/**".into()],
+            })
+        })
+    }
+
+    fn add_folder(&self, request: AddFolder) -> Result<(CollectionId, JobId)> {
+        self.change(|s, events| {
+            if s.items.iter().any(|i| i.info.path == request.path) {
+                return Err(Error::new(ErrorKind::Conflict, "this folder is already in the library"));
+            }
+            let name = name_of(&request.name)?;
+            let id = CollectionId::new();
+            s.items.push(Item {
+                info: LibraryItem {
+                    id,
+                    name: name.clone(),
+                    path: request.path.clone(),
+                    status: ItemStatus::Preparing,
+                    version: None,
+                    size: 2 * GB,
+                    file_count: 420,
+                    history_bytes: 0,
+                    active_profile: None,
+                    shared_with: 0,
+                    origin: None,
+                    active_job: None,
+                    last_changed: NOW,
+                },
+                trouble: Trouble::Preparing,
+                versions: Vec::new(),
+                profiles: Vec::new(),
+                packages: Vec::new(),
+                retention: s.settings.default_retention,
+                audiences: Vec::new(),
+                following: None,
+                patterns: request.exclude,
+                last_checked: None,
+            });
+            events.push(Event::LibraryChanged);
+            let job = s.start(JobKind::Scan, Some(id), name, 4.0, 2 * GB, Effect::Scan(id), events);
+            Ok((id, job))
+        })
+    }
+
+    fn rename_item(&self, id: CollectionId, name: &str) -> Result<()> {
+        self.change(|s, events| {
+            s.item_mut(id)?.info.name = name_of(name)?;
+            events.push(Event::ItemChanged(id));
+            Ok(())
+        })
+    }
+
+    fn relocate_item(&self, id: CollectionId, path: &Path) -> Result<JobId> {
+        self.change(|s, events| {
+            let name = s.idle_item(id)?.info.name.clone();
+            let effect = Effect::Relocate(id, path.to_path_buf());
+            Ok(s.start(JobKind::Check, Some(id), name, 2.0, GB, effect, events))
+        })
+    }
+
+    fn remove_item(&self, id: CollectionId) -> Result<()> {
+        self.change(|s, events| {
+            let at = s.index(id)?;
+            for job in s.jobs.iter_mut().filter(|j| j.info.collection == Some(id) && j.info.state.is_active()) {
+                job.cancel(events);
+            }
+            s.items.remove(at);
+            s.interrupted.retain(|u| u.item != Some(id));
+            events.push(Event::LibraryChanged);
+            Ok(())
+        })
+    }
+
+    fn check_files(&self, id: CollectionId) -> Result<JobId> {
+        self.change(|s, events| {
+            let item = s.idle_item(id)?;
+            let (name, size) = (item.info.name.clone(), item.info.size);
+            Ok(s.start(JobKind::Check, Some(id), name, 5.0, size, Effect::Check(id), events))
+        })
+    }
+
+    fn scan(&self, id: CollectionId) -> Result<JobId> {
+        self.change(|s, events| {
+            let item = s.idle_item(id)?;
+            let (name, size) = (item.info.name.clone(), item.info.size);
+            Ok(s.start(JobKind::Scan, Some(id), name, 4.0, size, Effect::Scan(id), events))
+        })
+    }
+
+    fn file_scope(&self, id: CollectionId) -> Result<FileScope> {
+        self.read(|s| {
+            let item = &s.items[s.index(id)?];
+            let excluded = ["saves/slot1.sav", "logs/game.log", "cache/shaders.bin"];
+            Ok(FileScope {
+                tracked_files: item.info.file_count,
+                tracked_bytes: item.info.size,
+                patterns: item.patterns.clone(),
+                excluded_examples: excluded
+                    .iter()
+                    .filter(|_| !item.patterns.is_empty())
+                    .filter_map(|p| RelPath::parse(p).ok())
+                    .collect(),
+                excluded_files: if item.patterns.is_empty() { 0 } else { 63 },
+                unsupported: vec![("shortcut.lnk".into(), "Links are not followed".into())],
+            })
+        })
+    }
+
+    fn set_exclusions(&self, id: CollectionId, patterns: Vec<String>) -> Result<JobId> {
+        self.change(|s, events| {
+            let item = s.idle_item(id)?;
+            item.patterns = patterns;
+            let (name, size) = (item.info.name.clone(), item.info.size);
+            Ok(s.start(JobKind::Scan, Some(id), name, 3.0, size, Effect::Scan(id), events))
+        })
+    }
+
+    fn discover_games(&self) -> Result<Vec<DiscoveredGame>> {
+        self.read(|_| {
+            let game = |name: &str, launcher: &str, already_added| DiscoveredGame {
+                name: name.into(),
+                path: PathBuf::from(format!("C:\\Program Files (x86)\\Steam\\steamapps\\common\\{name}")),
+                launcher: launcher.into(),
+                launcher_version: Some("Build 2231".into()),
+                already_added,
+            };
+            Ok(vec![
+                game("Hollow Reach", "Steam", true),
+                game("Tidewater", "Steam", false),
+                game("Ember Trail", "Steam", false),
+            ])
+        })
+    }
+
+    fn preview_update(&self, source: UpdateSource) -> Result<JobId> {
+        self.change(|s, events| {
+            let item = match &source {
+                UpdateSource::Version { item, .. }
+                | UpdateSource::Profile { item, .. }
+                | UpdateSource::Restore { item } => Some(*item),
+                UpdateSource::Patch { folder, .. } => s.at_path(folder),
+            };
+            let name = item.and_then(|id| s.item_mut(id).ok()).map(|i| i.info.name.clone());
+            let effect = Effect::Preview(Box::new(source));
+            Ok(s.start(JobKind::Preview, item, name.unwrap_or_default(), 0.6, 0, effect, events))
+        })
+    }
+
+    fn install(&self, request: InstallRequest) -> Result<JobId> {
+        self.change(|s, events| {
+            let preview = s
+                .previews
+                .get(&request.preview.0)
+                .cloned()
+                .ok_or_else(|| Error::new(ErrorKind::SourceChanged, "this preview is no longer current"))?;
+            if !preview.conflicts.is_empty() && request.conflicts == ConflictChoice::Stop {
+                return Err(Error::new(ErrorKind::Conflict, "local files were changed"));
+            }
+            if !preview.disk.is_sufficient() {
+                return Err(Error::new(ErrorKind::InsufficientSpace, "not enough room on D:"));
+            }
+            if preview.unavailable_bytes > 0 {
+                return Err(Error::new(ErrorKind::MissingData, "no device offers the data"));
+            }
+            let item = match &preview.source {
+                UpdateSource::Version { item, .. }
+                | UpdateSource::Profile { item, .. }
+                | UpdateSource::Restore { item } => Some(*item),
+                UpdateSource::Patch { folder, .. } => s.at_path(folder),
+            };
+            let kind = match preview.source {
+                UpdateSource::Patch { .. } => JobKind::InstallPatch,
+                UpdateSource::Profile { .. } => JobKind::SwitchProfile,
+                _ if preview.download_bytes > 0 => JobKind::Download,
+                _ => JobKind::SwitchVersion,
+            };
+            let name = preview.item_name.clone();
+            let bytes = preview.download_bytes.max(preview.modified.bytes);
+            if let Some(id) = item {
+                s.idle_item(id)?;
+            }
+            let effect = Effect::Install { preview: request.preview, keep_previous: request.keep_previous };
+            Ok(s.start(kind, item, name, 8.0, bytes, effect, events))
+        })
+    }
+
+    fn interrupted_updates(&self) -> Result<Vec<InterruptedUpdate>> {
+        self.read(|s| Ok(s.interrupted.clone()))
+    }
+
+    fn resolve_interrupted(&self, id: TransactionId, action: RecoveryAction) -> Result<JobId> {
+        self.change(|s, events| {
+            let update = s.interrupted.iter().find(|u| u.id == id).ok_or_else(not_found)?;
+            let (item, name) = (update.item, update.item_name.clone());
+            // Continuing and restoring end the same way in the sample world.
+            let _ = action;
+            let effect = Effect::Recover(id);
+            Ok(s.start(JobKind::Recovery, item, name, 4.0, GB, effect, events))
+        })
+    }
+
+    fn create_patch(&self, request: CreatePatch) -> Result<JobId> {
+        self.change(|s, events| {
+            let name = title_of(&request.new_folder);
+            let effect = Effect::Patch(request);
+            Ok(s.start(JobKind::CreatePatch, None, name, 8.0, 14 * GB / 10, effect, events))
+        })
+    }
+
+    fn inspect_patch(&self, path: &Path) -> Result<PatchInfo> {
+        self.read(|s| {
+            if path.extension().is_none_or(|e| !e.eq_ignore_ascii_case("udmpatch")) {
+                return Err(Error::new(ErrorKind::Malformed, "not a patch file"));
+            }
+            Ok(PatchInfo {
+                path: path.to_path_buf(),
+                patch_bytes: 14 * GB / 10,
+                full_size: 48 * GB,
+                label: Some("V1.4.2".into()),
+                notes: "Fixes the crash on the harbour map.".into(),
+                publisher: Some(seed::device(1)),
+                from_build: seed::build(0, 0),
+                to_build: seed::build(0, 1),
+                added: 12,
+                modified: 37,
+                removed: 3,
+                moved: 5,
+                matches: s.items.first().map(|i| i.info.id).into_iter().collect(),
+            })
+        })
+    }
+
+    fn export_file_list(&self, id: CollectionId, output: &Path) -> Result<JobId> {
+        self.change(|s, events| {
+            let name = s.item_mut(id)?.info.name.clone();
+            let effect = Effect::Export(output.to_path_buf());
+            Ok(s.start(JobKind::Export, Some(id), name, 1.0, MB, effect, events))
+        })
+    }
+
+    fn versions(&self, id: CollectionId) -> Result<Vec<VersionInfo>> {
+        self.read(|s| Ok(s.items[s.index(id)?].versions.clone()))
+    }
+
+    fn edit_version(&self, id: CollectionId, build: BuildId, edit: VersionEdit) -> Result<()> {
+        self.change(|s, events| {
+            s.edit_version(id, build, &edit)?;
+            events.push(Event::ItemChanged(id));
+            Ok(())
+        })
+    }
+
+    fn relate_versions(
+        &self,
+        id: CollectionId,
+        subject: BuildId,
+        choice: RelationChoice,
+        object: BuildId,
+    ) -> Result<()> {
+        self.change(|s, events| {
+            s.relate_versions(id, subject, choice, object)?;
+            events.push(Event::ItemChanged(id));
+            Ok(())
+        })
+    }
+
+    fn follow(&self, id: CollectionId, following: Following) -> Result<()> {
+        self.change(|s, events| {
+            s.item_mut(id)?.following = (following.mode != FollowMode::Off).then_some(following);
+            events.push(Event::ItemChanged(id));
+            Ok(())
+        })
+    }
+
+    fn set_retention(&self, id: CollectionId, policy: RetentionPolicy) -> Result<()> {
+        self.change(|s, events| {
+            s.item_mut(id)?.retention = policy;
+            events.push(Event::ItemChanged(id));
+            events.push(Event::StorageChanged);
+            Ok(())
+        })
+    }
+
+    fn set_version_pinned(&self, id: CollectionId, build: BuildId, pinned: bool) -> Result<()> {
+        self.change(|s, events| {
+            let item = s.item_mut(id)?;
+            item.versions.iter_mut().find(|v| v.build == build).ok_or_else(not_found)?.pinned = pinned;
+            events.push(Event::ItemChanged(id));
+            Ok(())
+        })
+    }
+
+    fn storage_overview(&self) -> Result<StorageOverview> {
+        self.read(|s| {
+            let items: Vec<ItemStorage> = s
+                .items
+                .iter()
+                .map(|item| ItemStorage {
+                    id: item.info.id,
+                    name: item.info.name.clone(),
+                    installed_bytes: item.info.size,
+                    history_bytes: item.info.history_bytes,
+                    profile_bytes: item.packages.iter().map(|p| p.stored_bytes).sum(),
+                    logical_history_bytes: item.versions.iter().filter(|v| v.kept_bytes > 0).map(|v| v.full_size).sum(),
+                    kept_versions: item.versions.iter().filter(|v| v.kept_bytes > 0).count() as u32,
+                })
+                .collect();
+            Ok(StorageOverview {
+                items,
+                database_bytes: 140 * MB,
+                temporary_bytes: s.temporary_bytes,
+                reclaimable_bytes: s.cleanup(None).freed_bytes,
+                disk_free: seed::DISK_FREE,
+                disk_total: 2_000 * GB,
+            })
+        })
+    }
+
+    fn preview_cleanup(&self, id: Option<CollectionId>) -> Result<CleanupPreview> {
+        self.read(|s| Ok(s.cleanup(id)))
+    }
+
+    fn clean_up(&self, id: Option<CollectionId>) -> Result<JobId> {
+        self.change(|s, events| {
+            let effect = Effect::CleanUp(id);
+            let bytes = s.cleanup(id).freed_bytes;
+            Ok(s.start(JobKind::CleanUp, id, "kept versions".into(), 3.0, bytes, effect, events))
+        })
+    }
+
+    fn packages(&self, id: CollectionId) -> Result<Vec<PackageInfo>> {
+        self.read(|s| Ok(s.items[s.index(id)?].packages.clone()))
+    }
+
+    fn import_package(&self, request: ImportPackage) -> Result<JobId> {
+        self.change(|s, events| {
+            let item = Some(request.item);
+            s.item_mut(request.item)?;
+            let name = name_of(&request.name)?;
+            Ok(s.start(JobKind::ImportPackage, item, name, 2.0, 64 * MB, Effect::Import(request), events))
+        })
+    }
+
+    fn export_package(&self, id: PackageId, output: &Path) -> Result<JobId> {
+        self.change(|s, events| {
+            let name = s
+                .items
+                .iter()
+                .flat_map(|i| &i.packages)
+                .find(|p| p.id == id)
+                .map(|p| p.name.clone())
+                .ok_or_else(not_found)?;
+            let effect = Effect::Export(output.to_path_buf());
+            Ok(s.start(JobKind::Export, None, name, 2.0, 64 * MB, effect, events))
+        })
+    }
+
+    fn delete_package(&self, id: PackageId) -> Result<()> {
+        self.change(|s, events| {
+            events.push(Event::ItemChanged(s.delete_package(id)?));
+            events.push(Event::StorageChanged);
+            Ok(())
+        })
+    }
+
+    fn profiles(&self, id: CollectionId) -> Result<Vec<ProfileInfo>> {
+        self.read(|s| Ok(s.items[s.index(id)?].profiles.clone()))
+    }
+
+    fn create_profile(&self, id: CollectionId, name: &str, packages: &[PackageId]) -> Result<ProfileId> {
+        self.change(|s, events| {
+            let created = s.create_profile(id, name, packages)?;
+            events.push(Event::ItemChanged(id));
+            Ok(created)
+        })
+    }
+
+    fn set_profile_packages(&self, id: ProfileId, packages: Vec<(PackageId, bool)>) -> Result<()> {
+        self.change(|s, events| {
+            events.push(Event::ItemChanged(s.set_profile_packages(id, packages)?));
+            Ok(())
+        })
+    }
+
+    fn duplicate_profile(&self, id: ProfileId, name: &str) -> Result<ProfileId> {
+        self.change(|s, events| {
+            let (item, created) = s.duplicate_profile(id, name)?;
+            events.push(Event::ItemChanged(item));
+            Ok(created)
+        })
+    }
+
+    fn rename_profile(&self, id: ProfileId, name: &str) -> Result<()> {
+        self.change(|s, events| {
+            events.push(Event::ItemChanged(s.rename_profile(id, name)?));
+            Ok(())
+        })
+    }
+
+    fn delete_profile(&self, id: ProfileId) -> Result<()> {
+        self.change(|s, events| {
+            events.push(Event::ItemChanged(s.delete_profile(id)?));
+            Ok(())
+        })
+    }
+
+    fn my_device(&self) -> Result<MyDevice> {
+        self.read(|s| Ok(s.me.clone()))
+    }
+
+    fn set_display_name(&self, name: &str) -> Result<()> {
+        self.change(|s, events| {
+            s.me.display_name = name_of(name)?;
+            events.push(Event::SharingChanged);
+            Ok(())
+        })
+    }
+
+    fn friends(&self) -> Result<Vec<Friend>> {
+        self.read(|s| Ok(s.visible_friends()))
+    }
+
+    fn groups(&self) -> Result<Vec<GroupInfo>> {
+        self.read(|s| Ok(s.groups.clone()))
+    }
+
+    fn create_group(&self, name: &str) -> Result<GroupId> {
+        self.change(|s, events| {
+            let id = GroupId::new();
+            s.groups.push(GroupInfo {
+                id,
+                name: name_of(name)?,
+                my_role: Role::Owner,
+                members: vec![GroupMember {
+                    device: s.me.id,
+                    name: "You".into(),
+                    role: Role::Owner,
+                    presence: Presence::Direct,
+                    is_me: true,
+                }],
+                shared_items: Vec::new(),
+            });
+            events.push(Event::SharingChanged);
+            Ok(id)
+        })
+    }
+
+    fn create_invitation(&self, group: Option<GroupId>, role: Role) -> Result<Invitation> {
+        self.read(|_| {
+            let kind = group.map_or_else(|| "friend".to_string(), |group| format!("group-{group}"));
+            Ok(Invitation { text: format!("udm-invite:{kind}:{role:?}:4f9c2b7d81e6"), expires: NOW + DAY })
+        })
+    }
+
+    fn inspect_invitation(&self, text: &str) -> Result<InvitationInfo> {
+        self.read(|_| read_invitation(text))
+    }
+
+    fn accept_invitation(&self, text: &str) -> Result<JobId> {
+        self.change(|s, events| {
+            let invitation = read_invitation(text)?;
+            let subject = format!("from {}", invitation.from);
+            let effect = Effect::Invitation(invitation);
+            Ok(s.start(JobKind::Invitation, None, subject, 2.0, 0, effect, events))
+        })
+    }
+
+    fn set_role(&self, group: GroupId, device: DeviceId, role: Role) -> Result<()> {
+        self.change(|s, events| {
+            let group = s.group_mut(group)?;
+            group.members.iter_mut().find(|m| m.device == device).ok_or_else(not_found)?.role = role;
+            if let Some(me) = group.members.iter().find(|m| m.is_me) {
+                group.my_role = me.role;
+            }
+            events.push(Event::SharingChanged);
+            Ok(())
+        })
+    }
+
+    fn remove_member(&self, group: GroupId, device: DeviceId) -> Result<()> {
+        self.change(|s, events| {
+            s.group_mut(group)?.members.retain(|m| m.device != device);
+            events.push(Event::SharingChanged);
+            Ok(())
+        })
+    }
+
+    fn leave_group(&self, group: GroupId) -> Result<()> {
+        self.change(|s, events| {
+            s.groups.retain(|g| g.id != group);
+            events.push(Event::SharingChanged);
+            Ok(())
+        })
+    }
+
+    fn remove_friend(&self, device: DeviceId) -> Result<()> {
+        self.change(|s, events| {
+            s.friends.retain(|f| f.id != device);
+            events.push(Event::SharingChanged);
+            Ok(())
+        })
+    }
+
+    fn set_blocked(&self, device: DeviceId, blocked: bool) -> Result<()> {
+        self.change(|s, events| {
+            s.friends.iter_mut().find(|f| f.id == device).ok_or_else(not_found)?.blocked = blocked;
+            events.push(Event::SharingChanged);
+            Ok(())
+        })
+    }
+
+    fn preview_share(&self, id: CollectionId) -> Result<SharePreview> {
+        let scope = self.file_scope(id)?;
+        self.read(|s| {
+            let item = &s.items[s.index(id)?];
+            let version = item.current().cloned().ok_or_else(not_found)?;
+            let mut audiences: Vec<Audience> =
+                s.groups.iter().map(|g| Audience::Group { id: g.id, name: g.name.clone() }).collect();
+            audiences.extend(
+                s.friends.iter().filter(|f| !f.blocked).map(|f| Audience::Friend { id: f.id, name: f.name.clone() }),
+            );
+            Ok(SharePreview {
+                item: id,
+                name: item.info.name.clone(),
+                suggested_date: version.dates.released.clone().or_else(|| {
+                    Some(Resolved {
+                        value: CalendarDate::from_unix(item.info.last_changed)?,
+                        confidence: Confidence::Estimate,
+                        source: MetadataSource::FileTimes,
+                        contributor: None,
+                    })
+                }),
+                suggested_predecessor: item.versions.iter().find(|v| v.kept_bytes > 0).map(VersionInfo::label),
+                version,
+                scope,
+                changed_files: (!item.audiences.is_empty()).then_some(57),
+                changed_bytes: (!item.audiences.is_empty()).then_some(19 * GB / 10),
+                sensitive: ["saves/slot1.sav", "logs/crash.log"]
+                    .iter()
+                    .filter_map(|p| RelPath::parse(p).ok())
+                    .collect(),
+                audiences,
+            })
+        })
+    }
+
+    fn share(&self, request: ShareRequest) -> Result<JobId> {
+        self.change(|s, events| {
+            if request.audience.is_empty() || !request.allow_uploads {
+                return Err(Error::new(ErrorKind::Unauthorized, "choose who and allow uploads"));
+            }
+            let item = s.item_mut(request.item)?;
+            let (name, size) = (item.info.name.clone(), item.info.size);
+            let installed = item.current().map(|v| v.build).ok_or_else(not_found)?;
+            s.edit_version(request.item, installed, &request.version)?;
+            for before in request.follows {
+                s.relate_versions(request.item, before, RelationChoice::Older, installed)?;
+            }
+            if !s.settings.sharing_enabled {
+                s.set_sharing(true);
+                events.push(Event::SettingsChanged);
+            }
+            let effect = Effect::Share(request.item, request.audience);
+            Ok(s.start(JobKind::Share, Some(request.item), name, 4.0, size, effect, events))
+        })
+    }
+
+    fn stop_sharing(&self, id: CollectionId, audience: Audience) -> Result<()> {
+        self.change(|s, events| {
+            s.item_mut(id)?.audiences.retain(|a| *a != audience);
+            events.push(Event::SharingChanged);
+            events.push(Event::ItemChanged(id));
+            Ok(())
+        })
+    }
+
+    fn shared_items(&self) -> Result<Vec<SharedItem>> {
+        self.read(|s| Ok(s.shared.clone()))
+    }
+
+    fn link_shared_item(&self, collection: CollectionId, target: LinkTarget) -> Result<()> {
+        self.change(|s, events| {
+            let at = s.shared.iter().position(|i| i.collection == collection).ok_or_else(not_found)?;
+            let shared = s.shared.remove(at);
+            let mut versions = shared.versions;
+            // A new folder starts empty, so that every offered version is a download.
+            let (path, title, size) = match target {
+                LinkTarget::ExistingFolder(path) => (path, None, versions.first().map_or(0, |v| v.full_size)),
+                LinkTarget::NewFolder(path) => (path, Some("Empty folder"), 0),
+            };
+            let mut here = seed::version(30, 0, title, size);
+            here.file_count = if size == 0 { 0 } else { here.file_count };
+            here.is_current = true;
+            here.relationship = Relationship::Same;
+            here.availability = Availability::Installed;
+            let label = here.label();
+            let file_count = here.file_count;
+            versions.push(here);
+            s.items.push(Item {
+                info: LibraryItem {
+                    id: collection,
+                    name: shared.name,
+                    path,
+                    status: ItemStatus::Ready,
+                    version: Some(label),
+                    size,
+                    file_count,
+                    history_bytes: 0,
+                    active_profile: None,
+                    shared_with: 0,
+                    origin: None,
+                    active_job: None,
+                    last_changed: NOW,
+                },
+                trouble: Trouble::None,
+                versions,
+                profiles: Vec::new(),
+                packages: Vec::new(),
+                retention: s.settings.default_retention,
+                audiences: shared.via,
+                following: None,
+                patterns: Vec::new(),
+                last_checked: None,
+            });
+            events.push(Event::LibraryChanged);
+            events.push(Event::SharingChanged);
+            Ok(())
+        })
+    }
+
+    fn jobs(&self) -> Result<Vec<JobInfo>> {
+        self.read(|s| {
+            let mut jobs: Vec<JobInfo> = s.jobs.iter().map(|j| j.info.clone()).collect();
+            jobs.sort_by_key(|j| (!j.state.is_active(), std::cmp::Reverse(j.started)));
+            Ok(jobs)
+        })
+    }
+
+    fn pause_job(&self, id: JobId) -> Result<()> {
+        self.change(|s, events| {
+            let job = s.jobs.iter_mut().find(|j| j.info.id == id).ok_or_else(not_found)?;
+            if matches!(job.info.state, JobState::Running(_)) && job.info.can_pause {
+                job.info.state = JobState::Paused(job.progress());
+                events.push(Event::JobChanged(Box::new(job.info.clone())));
+            }
+            Ok(())
+        })
+    }
+
+    fn resume_job(&self, id: JobId) -> Result<()> {
+        self.change(|s, events| {
+            let job = s.jobs.iter_mut().find(|j| j.info.id == id).ok_or_else(not_found)?;
+            if matches!(job.info.state, JobState::Paused(_)) {
+                job.info.state = JobState::Running(job.progress());
+                events.push(Event::JobChanged(Box::new(job.info.clone())));
+            }
+            Ok(())
+        })
+    }
+
+    fn cancel_job(&self, id: JobId) -> Result<()> {
+        self.change(|s, events| {
+            let job = s.jobs.iter_mut().find(|j| j.info.id == id).ok_or_else(not_found)?;
+            if job.info.can_cancel {
+                job.cancel(events);
+            }
+            Ok(())
+        })
+    }
+
+    fn clear_finished_jobs(&self) -> Result<()> {
+        // Like the engine, without an event: whoever asks reloads the store.
+        self.change(|s, _| {
+            s.jobs.retain(|j| j.info.state.is_active());
+            Ok(())
+        })
+    }
+
+    fn settings(&self) -> Result<Settings> {
+        Ok(self.state().settings.clone())
+    }
+
+    fn save_settings(&self, settings: Settings) -> Result<()> {
+        self.change(|s, events| {
+            let sharing = settings.sharing_enabled;
+            s.settings = settings;
+            s.set_sharing(sharing);
+            events.push(Event::SettingsChanged);
+            events.push(Event::SharingChanged);
+            Ok(())
+        })
+    }
+
+    fn app_update(&self) -> Result<AppUpdateStatus> {
+        self.read(|s| Ok(s.app_update.clone()))
+    }
+
+    fn check_for_app_update(&self) -> Result<JobId> {
+        self.change(|s, events| Ok(s.start(JobKind::AppUpdate, None, "UDM".into(), 1.5, 0, Effect::AppCheck, events)))
+    }
+
+    fn install_app_update(&self) -> Result<JobId> {
+        self.change(|s, events| {
+            Ok(s.start(JobKind::AppUpdate, None, "UDM".into(), 5.0, 18 * MB, Effect::AppInstall, events))
+        })
+    }
+
+    fn export_diagnostics(&self, _output: &Path) -> Result<()> {
+        // Sample data only: nothing is written.
+        self.read(|_| Ok(()))
+    }
+}

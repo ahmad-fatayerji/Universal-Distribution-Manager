@@ -29,6 +29,7 @@ Components use tokens, never literal colours. Text pairs meet 4.5:1 and control 
 | `danger` | `#B91C1C` | `#FF8A8A` | Failed, destructive |
 | `bar-here` | `#0F766E` | `#14A394` | Data bar: already on this PC |
 | `bar-download` | `#D97706` | `#FBBF4A` | Data bar: to download |
+| `bar-kept` | `#4F9C94` | `#0F766A` | Data bar: kept versions, a quieter tone of *already on this PC* |
 | `bar-other` | `#6B7A90` | `#7D8CA3` | Data bar: anything else |
 
 Status is always icon + word + colour. Bar segments are separated by a 2 px gap and labelled below in the same order.
@@ -42,6 +43,7 @@ System UI font (Segoe UI Variable on Windows); numbers in columns, speeds and si
 | Page title | 24 / 32 / 600 |
 | Section title | 16 / 24 / 600 |
 | Item name | 15 / 22 / 600 |
+| Part of a dialog | 14 / 21 / 600 |
 | Body | 14 / 21 / 400 |
 | Supporting | 13 / 19 / 400 |
 | Badge, column header | 12 / 16 / 500 |
@@ -61,7 +63,8 @@ Nothing below 12. Sentence case everywhere. Text scale setting multiplies all of
 - Sidebar 208 px: **Library, Friends & groups, Transfers, Settings**, each icon + label. Transfers shows a count while something runs. Selection is a filled row plus weight, not colour alone.
 - Page: title row (title, short status line, at most one primary button), then content. Detail pages start with a back button that restores scroll position.
 - Item detail tabs: **Overview, Versions, Profiles, Files**.
-- Short decisions use a dialog, multi-step creation uses a dialog with steps. Never stack dialogs. Escape cancels, Enter confirms the primary action unless it is destructive.
+- Short decisions use a dialog, multi-step creation uses a dialog with steps. Never stack dialogs. Escape cancels, Enter confirms the primary action unless it is destructive. A main button that cannot be pressed yet has the reason next to it, as a short phrase.
+- Notices have an icon and a border: warning or danger where something needs a decision or failed, the neutral `border` where it is only information.
 
 ## Versions
 

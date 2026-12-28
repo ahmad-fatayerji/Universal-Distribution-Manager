@@ -1,0 +1,420 @@
+//! The data shared by every page, loaded on the background executor and kept
+//! current from the backend's events. Views subscribe to [`StoreEvent`] and
+//! redraw only for what they show.
+
+mod calls;
+mod loaded;
+#[cfg(test)]
+mod tests;
+mod watch;
+
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use futures::StreamExt as _;
+use gpui_kit::{AppContext as _, Context, EventEmitter, Task};
+use udm_api::{
+    Backend, CollectionId, Event, Failure, InterruptedUpdate, JobId, JobInfo, JobState, LibraryItem, Settings,
+    SharedItem, VersionLabel,
+};
+
+pub use calls::{perform, perform_then, run, run_in};
+pub use loaded::Loaded;
+pub use watch::JobWatch;
+
+/// Data that arrives later.
+#[derive(Debug, Clone, Default)]
+pub enum Loadable<T> {
+    #[default]
+    Loading,
+    Ready(T),
+    Failed(Failure),
+}
+
+impl<T> Loadable<T> {
+    pub fn from_result(result: Result<T, Failure>) -> Self {
+        match result {
+            Ok(value) => Self::Ready(value),
+            Err(failure) => Self::Failed(failure),
+        }
+    }
+
+    pub fn ready(&self) -> Option<&T> {
+        match self {
+            Self::Ready(value) => Some(value),
+            _ => None,
+        }
+    }
+
+    pub fn failure(&self) -> Option<&Failure> {
+        match self {
+            Self::Failed(failure) => Some(failure),
+            _ => None,
+        }
+    }
+
+    /// Before trying again: shows the loading state instead of the old failure,
+    /// but keeps data that is already there.
+    fn retry(&mut self) {
+        if matches!(self, Self::Failed(_)) {
+            *self = Self::Loading;
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub enum StoreEvent {
+    /// The library list, shared items or interrupted updates were reloaded.
+    Library,
+    /// One item changed; reload its details if you show them.
+    Item(CollectionId),
+    /// A job appeared, changed state or was removed.
+    Jobs,
+    /// One job made progress. Redraw only that job.
+    Job(JobId),
+    JobFinished(Box<JobInfo>),
+    Sharing,
+    Storage,
+    Settings,
+    /// The last change could not be saved; the saved settings are being loaded again.
+    SettingsNotSaved(Failure),
+    AppUpdate,
+    VersionOffered {
+        collection: CollectionId,
+        name: String,
+        version: VersionLabel,
+        from: String,
+    },
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Part {
+    Library,
+    Shared,
+    Interrupted,
+    Jobs,
+    Settings,
+}
+
+enum Fetched {
+    Library(Loadable<Arc<Vec<LibraryItem>>>),
+    Shared(Loadable<Arc<Vec<SharedItem>>>),
+    Interrupted(Loadable<Arc<Vec<InterruptedUpdate>>>),
+    Jobs(Loadable<Vec<JobInfo>>),
+    Settings(Loadable<Settings>),
+}
+
+fn fetch(part: Part, backend: &dyn Backend) -> Fetched {
+    fn load<T>(result: udm_api::Result<T>) -> Loadable<T> {
+        Loadable::from_result(result.map_err(|error| udm_api::explain::failure(&error)))
+    }
+    match part {
+        Part::Library => Fetched::Library(load(backend.library().map(Arc::new))),
+        Part::Shared => Fetched::Shared(load(backend.shared_items().map(Arc::new))),
+        Part::Interrupted => Fetched::Interrupted(load(backend.interrupted_updates().map(Arc::new))),
+        Part::Jobs => Fetched::Jobs(load(backend.jobs())),
+        Part::Settings => Fetched::Settings(load(backend.settings())),
+    }
+}
+
+pub struct AppStore {
+    backend: Arc<dyn Backend>,
+    library: Loadable<Arc<Vec<LibraryItem>>>,
+    shared: Loadable<Arc<Vec<SharedItem>>>,
+    interrupted: Loadable<Arc<Vec<InterruptedUpdate>>>,
+    jobs: Loadable<Vec<JobInfo>>,
+    /// Job news that arrived while the list was being loaded. The loaded list may
+    /// be older than these, so they are applied on top of it.
+    jobs_during_load: Vec<JobInfo>,
+    settings: Loadable<Settings>,
+    saving_settings: bool,
+    /// Changed again while the previous change was being saved.
+    unsaved_settings: bool,
+    /// Jobs whose result an open dialog shows itself; see [`JobWatch`].
+    watched: Rc<RefCell<Vec<JobId>>>,
+    /// One load per part at a time; a change during a load asks for one more.
+    loading: [bool; 5],
+    stale: [bool; 5],
+    _events: Task<()>,
+}
+
+impl EventEmitter<StoreEvent> for AppStore {}
+
+impl AppStore {
+    /// `settings` when they are known already; otherwise they are loaded too.
+    pub fn new(backend: Arc<dyn Backend>, settings: Option<Settings>, cx: &mut Context<Self>) -> Self {
+        // Subscribe before the first load so that nothing falls in between.
+        // Whatever is waiting is handled in one go, so a burst redraws once.
+        let mut events = backend.subscribe().ready_chunks(64);
+        let _events = cx.spawn(async move |store, cx| {
+            while let Some(burst) = events.next().await {
+                let handled = store.update(cx, |store, cx| {
+                    for event in burst {
+                        store.on_event(event, cx);
+                    }
+                });
+                if handled.is_err() {
+                    break;
+                }
+            }
+        });
+        let mut store = Self {
+            backend,
+            library: Loadable::Loading,
+            shared: Loadable::Loading,
+            interrupted: Loadable::Loading,
+            jobs: Loadable::Loading,
+            jobs_during_load: Vec::new(),
+            settings: settings.map_or(Loadable::Loading, Loadable::Ready),
+            saving_settings: false,
+            unsaved_settings: false,
+            watched: Rc::default(),
+            loading: [false; 5],
+            stale: [false; 5],
+            _events,
+        };
+        store.reload(cx);
+        store
+    }
+
+    /// Loads everything again, e.g. from a "Try again" button.
+    pub fn reload(&mut self, cx: &mut Context<Self>) {
+        self.library.retry();
+        self.shared.retry();
+        self.interrupted.retry();
+        self.jobs.retry();
+        self.settings.retry();
+        cx.emit(StoreEvent::Library);
+        cx.emit(StoreEvent::Jobs);
+        for part in [Part::Library, Part::Shared, Part::Interrupted, Part::Jobs, Part::Settings] {
+            self.refresh(part, cx);
+        }
+    }
+
+    pub fn library(&self) -> &Loadable<Arc<Vec<LibraryItem>>> {
+        &self.library
+    }
+
+    pub fn item(&self, id: CollectionId) -> Option<&LibraryItem> {
+        self.library.ready()?.iter().find(|item| item.id == id)
+    }
+
+    /// Folders that others offer and that have no place on this PC yet.
+    pub fn shared_items(&self) -> Arc<Vec<SharedItem>> {
+        self.shared.ready().cloned().unwrap_or_default()
+    }
+
+    pub fn interrupted(&self) -> Arc<Vec<InterruptedUpdate>> {
+        self.interrupted.ready().cloned().unwrap_or_default()
+    }
+
+    /// Whether an empty [`Self::interrupted`] only means that nobody knows yet.
+    pub fn interrupted_is_loading(&self) -> bool {
+        matches!(self.interrupted, Loadable::Loading)
+    }
+
+    /// Active jobs first, then finished ones, newest first.
+    pub fn jobs(&self) -> &Loadable<Vec<JobInfo>> {
+        &self.jobs
+    }
+
+    pub fn job(&self, id: JobId) -> Option<&JobInfo> {
+        self.jobs.ready()?.iter().find(|job| job.id == id)
+    }
+
+    /// What the sidebar counts next to Transfers.
+    pub fn active_transfers(&self) -> usize {
+        self.jobs
+            .ready()
+            .map_or(0, |jobs| jobs.iter().filter(|job| job.kind.is_transfer() && job.state.is_active()).count())
+    }
+
+    /// Whether a dialog shows this job's result, so that nobody else needs to.
+    pub fn is_watched(&self, id: JobId) -> bool {
+        self.watched.borrow().contains(&id)
+    }
+
+    pub fn settings(&self) -> &Loadable<Settings> {
+        &self.settings
+    }
+
+    /// Whether a change made with [`Self::change_settings`] is still on its way
+    /// to disk.
+    pub fn saving_settings(&self) -> bool {
+        self.saving_settings
+    }
+
+    /// Changes settings at once on screen and saves them in the background.
+    /// Changes are saved in the order they were made. If saving fails, the shell
+    /// says so and the saved settings come back.
+    pub fn change_settings(&mut self, change: impl FnOnce(&mut Settings), cx: &mut Context<Self>) {
+        let Loadable::Ready(settings) = &mut self.settings else { return };
+        change(settings);
+        cx.emit(StoreEvent::Settings);
+        cx.notify();
+        self.save_settings(cx);
+    }
+
+    fn save_settings(&mut self, cx: &mut Context<Self>) {
+        let Some(settings) = self.settings.ready().cloned() else { return };
+        // One save at a time: the background executor does not keep an order.
+        if self.saving_settings {
+            self.unsaved_settings = true;
+            return;
+        }
+        self.saving_settings = true;
+        let backend = self.backend.clone();
+        cx.spawn(async move |store, cx| {
+            let saved = cx
+                .background_spawn(
+                    async move { calls::call(backend.as_ref(), |backend| backend.save_settings(settings)) },
+                )
+                .await;
+            let _ = store.update(cx, |store, cx| {
+                store.saving_settings = false;
+                if std::mem::take(&mut store.unsaved_settings) {
+                    return store.save_settings(cx);
+                }
+                if let Err(failure) = saved {
+                    cx.emit(StoreEvent::SettingsNotSaved(failure));
+                }
+                store.refresh(Part::Settings, cx);
+            });
+        })
+        .detach();
+    }
+
+    fn refresh(&mut self, part: Part, cx: &mut Context<Self>) {
+        let index = part as usize;
+        if self.loading[index] {
+            self.stale[index] = true;
+            return;
+        }
+        self.loading[index] = true;
+        let backend = self.backend.clone();
+        cx.spawn(async move |store, cx| {
+            let fetched = cx.background_spawn(async move { fetch(part, backend.as_ref()) }).await;
+            let _ = store.update(cx, |store, cx| {
+                store.loading[index] = false;
+                store.apply(fetched, cx);
+                if std::mem::take(&mut store.stale[index]) {
+                    store.refresh(part, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn apply(&mut self, fetched: Fetched, cx: &mut Context<Self>) {
+        let event = match fetched {
+            Fetched::Library(value) => {
+                self.library = value;
+                StoreEvent::Library
+            }
+            Fetched::Shared(value) => {
+                self.shared = value;
+                StoreEvent::Library
+            }
+            Fetched::Interrupted(value) => {
+                self.interrupted = value;
+                StoreEvent::Library
+            }
+            Fetched::Jobs(mut value) => {
+                let news = std::mem::take(&mut self.jobs_during_load);
+                if let Loadable::Ready(jobs) = &mut value {
+                    for job in news {
+                        put_job(jobs, job);
+                    }
+                    sort_jobs(jobs);
+                }
+                self.jobs = value;
+                StoreEvent::Jobs
+            }
+            // What is on screen is newer; saving ends with another load.
+            Fetched::Settings(_) if self.saving_settings => return,
+            Fetched::Settings(value) => {
+                self.settings = value;
+                StoreEvent::Settings
+            }
+        };
+        cx.emit(event);
+        cx.notify();
+    }
+
+    fn on_event(&mut self, event: Event, cx: &mut Context<Self>) {
+        match event {
+            Event::LibraryChanged => {
+                for part in [Part::Library, Part::Shared, Part::Interrupted] {
+                    self.refresh(part, cx);
+                }
+            }
+            Event::ItemChanged(id) => {
+                self.refresh(Part::Library, cx);
+                self.refresh(Part::Interrupted, cx);
+                cx.emit(StoreEvent::Item(id));
+            }
+            Event::JobChanged(job) => self.on_job(*job, cx),
+            Event::SharingChanged => {
+                self.refresh(Part::Shared, cx);
+                cx.emit(StoreEvent::Sharing);
+            }
+            Event::VersionOffered { collection, name, version, from } => {
+                cx.emit(StoreEvent::VersionOffered { collection, name, version, from })
+            }
+            Event::StorageChanged => cx.emit(StoreEvent::Storage),
+            Event::SettingsChanged => self.refresh(Part::Settings, cx),
+            Event::AppUpdateChanged => cx.emit(StoreEvent::AppUpdate),
+        }
+    }
+
+    fn on_job(&mut self, mut job: JobInfo, cx: &mut Context<Self>) {
+        if self.loading[Part::Jobs as usize] {
+            self.jobs_during_load.push(job.clone());
+        }
+        let Loadable::Ready(jobs) = &mut self.jobs else { return };
+        let id = job.id;
+        let previous = jobs.iter().position(|known| known.id == id);
+        if let Some(at) = previous
+            && std::mem::discriminant(&jobs[at].state) == std::mem::discriminant(&job.state)
+        {
+            keep_progress(&jobs[at].state, &mut job.state);
+            jobs[at] = job;
+            cx.emit(StoreEvent::Job(id));
+            return;
+        }
+        let finished = (!job.state.is_active() && !matches!(job.state, JobState::Cancelled)).then(|| job.clone());
+        put_job(jobs, job);
+        sort_jobs(jobs);
+        cx.emit(StoreEvent::Job(id));
+        cx.emit(StoreEvent::Jobs);
+        if let Some(job) = finished {
+            cx.emit(StoreEvent::JobFinished(Box::new(job)));
+        }
+        cx.notify();
+    }
+}
+
+fn put_job(jobs: &mut Vec<JobInfo>, job: JobInfo) {
+    match jobs.iter().position(|known| known.id == job.id) {
+        Some(at) => jobs[at] = job,
+        None => jobs.push(job),
+    }
+}
+
+/// Active jobs first, then finished ones, newest first.
+fn sort_jobs(jobs: &mut [JobInfo]) {
+    jobs.sort_by_key(|job| (!job.state.is_active(), std::cmp::Reverse(job.started)));
+}
+
+/// Worker threads may report out of order. Within one phase, progress never
+/// goes backwards on screen.
+fn keep_progress(shown: &JobState, new: &mut JobState) {
+    if let (JobState::Running(shown), JobState::Running(new)) = (shown, new)
+        && shown.progress.phase == new.progress.phase
+        && shown.progress.total_bytes == new.progress.total_bytes
+    {
+        new.progress.done_bytes = new.progress.done_bytes.max(shown.progress.done_bytes);
+        new.progress.done_items = new.progress.done_items.max(shown.progress.done_items);
+    }
+}
