@@ -1,0 +1,122 @@
+//! What stands in the two pieces beside a steep seam, line by line: label beside
+//! label, name beside name, button beside button. Where one piece has a line more,
+//! such as what a friend wrote with their offer, the other leaves its place empty,
+//! and both are centred together.
+
+use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+
+use super::beside_seam;
+use crate::theme::{TextRole as _, Tokens, dp};
+use crate::ui::room::Room;
+
+/// Names longer than this are written smaller.
+const LONG_NAME: usize = 17;
+/// The text of a note and the words beside a button are no wider, ...
+const WIDEST: f32 = 330.0;
+/// ... and a note no higher.
+const NOTE_LINES: usize = 3;
+/// Columns that the two pieces share out: the seam lies on a tenth of the width.
+const COLUMNS: u16 = 10;
+
+pub struct Lines {
+    label: AnyElement,
+    name: AnyElement,
+    date: Option<AnyElement>,
+    note: Option<SharedString>,
+    action: Option<AnyElement>,
+}
+
+impl Lines {
+    /// `label` says what it is ("Installed", or a person with [`crate::ui::person`]),
+    /// `name` is a [`version_name`] or a button with one.
+    pub fn new(label: impl IntoElement, name: impl IntoElement) -> Self {
+        Self { label: label.into_any_element(), name: name.into_any_element(), date: None, note: None, action: None }
+    }
+
+    /// A date with its word, or another muted line or two.
+    pub fn date(mut self, line: impl IntoElement) -> Self {
+        self.date = Some(line.into_any_element());
+        self
+    }
+
+    /// What a person wrote, in quotes. It is text from somebody else: it stays one
+    /// paragraph, and is cut after three lines with the rest in the tooltip.
+    pub fn note(mut self, words: &str) -> Self {
+        let words = words.split_whitespace().collect::<Vec<_>>().join(" ");
+        self.note = (!words.is_empty()).then(|| format!("“{words}”").into());
+        self
+    }
+
+    /// The buttons and the words beside them, from left to right.
+    pub fn action(mut self, controls: impl IntoIterator<Item = AnyElement>) -> Self {
+        let row = div().flex().flex_wrap().min_h(dp(44.0)).items_center().gap_x(dp(16.0)).gap_y(dp(8.0));
+        self.action = Some(row.children(controls).into_any_element());
+        self
+    }
+
+    /// Puts the name into the button that the piece is.
+    pub(super) fn name_in(mut self, button: impl FnOnce(AnyElement) -> AnyElement) -> Self {
+        self.name = button(self.name);
+        self
+    }
+
+    /// Each line with its number, from 1.
+    fn numbered(self, room: &Room, t: &Tokens) -> Vec<(i16, Div)> {
+        let line = |above: f32| div().min_w_0().max_w_full().pt(dp(above)).text_color(t.fg_muted);
+        let label = line(0.0).flex().items_center().min_h(dp(26.0)).child(self.label);
+        let name = line(4.0).flex().text_color(t.fg).child(div().min_w_0().max_w_full().child(self.name));
+        let date = self.date.map(|date| line(4.0).child(date));
+        let note = self.note.map(|words| line(10.0).text_color(t.fg).child(note(words)));
+        let action = self.action.map(|action| line(if room.tight() { 18.0 } else { 26.0 }).child(action));
+        let lines = [Some(label), Some(name), date, note, action];
+        (1..).zip(lines).filter_map(|(at, line)| Some((at, line?))).collect()
+    }
+
+    /// One below the other, where no other piece stands beside it.
+    pub(super) fn stacked(self, room: &Room, t: &Tokens) -> AnyElement {
+        div().children(self.numbered(room, t).into_iter().map(|(_, line)| line)).into_any_element()
+    }
+}
+
+fn note(words: SharedString) -> impl IntoElement {
+    // About as much as three lines hold.
+    let cut = words.chars().count() > 100;
+    let whole = words.clone();
+    div()
+        .id("note")
+        .max_w(dp(WIDEST))
+        .line_clamp(NOTE_LINES)
+        .text_ellipsis()
+        .when(cut, |note| note.tooltip(move |window, cx| Tooltip::new(whole.clone()).build(window, cx)))
+        .child(words)
+}
+
+/// The name of a version in a piece.
+pub fn version_name(name: impl Into<SharedString>, room: &Room) -> Div {
+    let name: SharedString = name.into();
+    let (size, line) = match (name.chars().count() > LONG_NAME, room.tight()) {
+        (true, true) => (22.0, 30.0),
+        (true, false) => (26.0, 34.0),
+        (false, true) => (28.0, 36.0),
+        (false, false) => (34.0, 44.0),
+    };
+    div().text_display(size, line).child(name)
+}
+
+/// The lines of one piece or of both, each with where its seam is, as a layer over
+/// the body of the folder.
+pub(super) fn beside(pieces: Vec<(usize, f32, Lines)>, room: &Room, t: &Tokens) -> Div {
+    let (past, clear) = beside_seam(room);
+    let cells = pieces.into_iter().flat_map(|(at, share, lines)| {
+        let old = (share * f32::from(COLUMNS)).round() as u16;
+        let (first, wide) = if at == 0 { (1, old) } else { (old as i16 + 1, COLUMNS - old) };
+        let (left, right) = if at == 0 { (room.text, clear) } else { (past, room.pad) };
+        lines.numbered(room, t).into_iter().map(move |(row, line)| {
+            div().col_start(first).col_span(wide).row_start(row).min_w_0().pl(dp(left)).pr(dp(right)).child(line)
+        })
+    });
+    let grid = div().grid().grid_cols(COLUMNS).w_full().children(cells.collect::<Vec<_>>());
+    div().absolute().inset_0().flex().flex_col().justify_center().child(grid)
+}

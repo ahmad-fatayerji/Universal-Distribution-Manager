@@ -1,17 +1,17 @@
-//! What can be done with a friend or a shared folder, behind a menu, and the
-//! questions asked before something is taken away.
+//! What can be done with a friend or a shared folder, behind a menu. What it does
+//! and asks is in `flows::people`.
 
 use gpui_kit::assets::IconName as Icons;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use udm_api::{Audience, CollectionId, DeviceId, FollowMode, Following, Friend};
+use udm_api::{FollowMode, Following, Friend};
 
 use super::model::{SharedFolder, audience_name};
-use crate::store::perform;
+use crate::flows::people::{ask_to_block, ask_to_install, ask_to_remove, ask_to_stop_sharing, follow, unblock};
 use crate::theme::dp;
-use crate::ui::{ButtonExt as _, ConfirmSpec, confirm, hint, menu_item};
+use crate::ui::{ButtonExt as _, hint, menu_item};
 
 /// A menu with more entries than this may not fit in a small window.
 const LONG_MENU: usize = 8;
@@ -45,7 +45,7 @@ pub fn friend_menu(friend: &Friend, exchange: Option<String>) -> impl IntoElemen
         // Somebody who is blocked stays in the list, so that it can be undone.
         .map(|menu| match blocked {
             true => menu.item(menu_item("Unblock").on_click(move |_, window, cx| {
-                perform(window, cx, Some("Unblocked"), move |b| b.set_blocked(id, false));
+                unblock(id, window, cx);
             })),
             false => menu
                 .item(menu_item("Block…").on_click(move |_, window, cx| ask_to_block(id, &to_block, window, cx)))
@@ -57,34 +57,6 @@ pub fn friend_menu(friend: &Friend, exchange: Option<String>) -> impl IntoElemen
     })
 }
 
-fn ask_to_block(id: DeviceId, name: &str, window: &mut Window, cx: &mut App) {
-    let spec = ConfirmSpec {
-        title: format!("Block {name}?").into(),
-        message: format!("{name} can no longer see or get anything from this PC. You can unblock them later.").into(),
-        action: "Block".into(),
-        destructive: true,
-    };
-    confirm(spec, window, cx, move |window, cx| {
-        perform(window, cx, Some("Blocked"), move |b| b.set_blocked(id, true));
-    });
-}
-
-fn ask_to_remove(id: DeviceId, name: &str, window: &mut Window, cx: &mut App) {
-    let spec = ConfirmSpec {
-        title: format!("Remove {name}?").into(),
-        message: format!(
-            "{name} no longer gets what you share with them. The folders on both PCs stay as they are. To \
-             connect again, one of you needs a new invitation."
-        )
-        .into(),
-        action: "Remove friend".into(),
-        destructive: true,
-    };
-    confirm(spec, window, cx, move |window, cx| {
-        perform(window, cx, Some("Friend removed"), move |b| b.remove_friend(id));
-    });
-}
-
 pub fn folder_menu(folder: &SharedFolder) -> impl IntoElement + use<> {
     let (id, item, audiences) = (folder.id, folder.name.clone(), folder.audiences.clone());
     more_button(format!("more-{id}"), &item).dropdown_menu(move |menu, _, _| {
@@ -92,24 +64,10 @@ pub fn folder_menu(folder: &SharedFolder) -> impl IntoElement + use<> {
             let (audience, item) = (audience.clone(), item.clone());
             menu.item(
                 menu_item(format!("Stop sharing with {}…", audience_name(&audience)))
-                    .on_click(move |_, window, cx| ask_to_stop(id, &item, audience.clone(), window, cx)),
+                    .on_click(move |_, window, cx| ask_to_stop_sharing(id, &item, audience.clone(), window, cx)),
             )
         })
     })
-}
-
-fn ask_to_stop(id: CollectionId, item: &str, audience: Audience, window: &mut Window, cx: &mut App) {
-    let who = audience_name(&audience);
-    let spec = ConfirmSpec {
-        title: format!("Stop sharing with {who}?").into(),
-        message: format!("{who} can no longer get {item} from this PC. What they already have stays with them.").into(),
-        action: "Stop sharing".into(),
-        destructive: true,
-    };
-    confirm(spec, window, cx, move |window, cx| {
-        let audience = audience.clone();
-        perform(window, cx, Some("Stopped sharing"), move |b| b.stop_sharing(id, audience));
-    });
 }
 
 pub fn publisher_name(folder: &SharedFolder, following: Following) -> &str {
@@ -156,25 +114,4 @@ pub fn follow_button(folder: &SharedFolder) -> impl IntoElement + use<> {
                 None => menu,
             }
         })
-}
-
-fn follow(id: CollectionId, following: Following, window: &mut Window, cx: &mut App) {
-    let done = if following.mode == FollowMode::Off { "Stopped following" } else { "Following" };
-    perform(window, cx, Some(done), move |b| b.follow(id, following));
-}
-
-fn ask_to_install(id: CollectionId, publisher: DeviceId, who: &str, item: &str, window: &mut Window, cx: &mut App) {
-    let spec = ConfirmSpec {
-        title: format!("Install {who}'s versions automatically?").into(),
-        message: format!(
-            "Whatever {who} shares for {item} replaces the files on this PC without asking first. Only choose this for \
-             someone you trust completely."
-        )
-        .into(),
-        action: "Install automatically".into(),
-        destructive: true,
-    };
-    confirm(spec, window, cx, move |window, cx| {
-        follow(id, Following { publisher, mode: FollowMode::Install }, window, cx)
-    });
 }

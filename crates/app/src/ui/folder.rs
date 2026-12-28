@@ -3,6 +3,7 @@
 //! the cut.
 
 mod geometry;
+pub mod lines;
 pub mod travel;
 
 use std::cell::{Cell, RefCell};
@@ -16,6 +17,7 @@ use gpui_kit::*;
 
 pub use geometry::Pose;
 use geometry::{APART, Corner, Frame, Line, Segment, Shape, contains, pieces, rounded, whole};
+pub use lines::Lines;
 
 use crate::motion;
 use crate::theme::{Tokens, dp, tokens};
@@ -24,22 +26,58 @@ use crate::ui::room::{Room, Step};
 use crate::ui::seam::{BREATHS_A_SECOND, Drawn, SeamMotion, SeamState, Stitching, breath};
 use travel::Travel;
 
+/// The steep seam where the people a version is offered to need the room.
+pub const OFFER: Pose = Pose::Steep { at: 0.6 };
+
 type Act = Rc<dyn Fn(&mut Window, &mut App)>;
 type Dropped = Rc<dyn Fn(&ExternalPaths, &mut Window, &mut App)>;
 
 /// What stands in one piece of a cut folder. Controls inside a piece that is
 /// itself a button go into [`own_click`], or their click is the piece's as well.
 pub struct Piece {
-    content: AnyElement,
+    content: Content,
     glyph: Option<IconName>,
+    hollow: bool,
     name: Option<SharedString>,
     on_click: Option<Act>,
     on_drop: Option<Dropped>,
 }
 
+enum Content {
+    /// Centred in the height by itself.
+    Block(AnyElement),
+    /// Centred together with the lines of the other piece.
+    Lines(Lines),
+    /// As high as the piece, for a list that scrolls in it.
+    Filling(AnyElement),
+}
+
 impl Piece {
     pub fn new(content: impl IntoElement) -> Self {
-        Self { content: content.into_any_element(), glyph: None, name: None, on_click: None, on_drop: None }
+        Self::of(Content::Block(content.into_any_element()))
+    }
+
+    /// Label, name, date and action, which stand beside those of the other piece.
+    /// There is no tile beside them.
+    pub fn lines(lines: Lines) -> Self {
+        Self::of(Content::Lines(lines))
+    }
+
+    /// The content shares the height of the piece as an item of a column, so a list
+    /// in it can scroll. Its rows have the padding of 16 that brings them to the
+    /// text line.
+    pub fn filling(content: impl IntoElement) -> Self {
+        Self::of(Content::Filling(content.into_any_element()))
+    }
+
+    fn of(content: Content) -> Self {
+        Self { content, glyph: None, hollow: false, name: None, on_click: None, on_drop: None }
+    }
+
+    /// Nothing is there yet: a folder that is made when its files come.
+    pub fn hollow(mut self, hollow: bool) -> Self {
+        self.hollow = hollow;
+        self
     }
 
     /// A tile to the left of the content, which begins on the text line.
@@ -82,7 +120,7 @@ pub struct FolderSurface {
     pose: Pose,
     seam: SeamState,
     apart: bool,
-    lit: bool,
+    about: Option<ElementId>,
     work: SharedString,
     part: ElementId,
     inside: Inside,
@@ -98,7 +136,7 @@ impl FolderSurface {
             pose: Pose::Steep { at: 0.5 },
             seam: SeamState::None,
             apart: false,
-            lit: false,
+            about: None,
             work: "Working".into(),
             part: "content".into(),
             inside: Inside::Whole(None),
@@ -128,15 +166,16 @@ impl FolderSurface {
         self
     }
 
-    /// The two pieces belong to two devices.
+    /// The two pieces are on two PCs.
     pub fn apart(mut self, apart: bool) -> Self {
         self.apart = apart;
         self
     }
 
-    /// Waiting stitches in the accent: something is being sent.
-    pub fn lit(mut self, lit: bool) -> Self {
-        self.lit = lit;
+    /// Whose work the seam shows, where a page can turn to somebody else: their
+    /// seam begins anew instead of going on from the last one.
+    pub fn about(mut self, whom: impl Into<ElementId>) -> Self {
+        self.about = Some(whom.into());
         self
     }
 
@@ -169,6 +208,7 @@ impl FolderSurface {
 /// What is kept from one frame to the next.
 struct State {
     motion: SeamMotion,
+    about: Option<ElementId>,
     started: Instant,
     /// What was asked for last: the pose, the gap, and whether it is cut.
     wanted: Option<(Pose, f32, bool)>,
@@ -188,6 +228,7 @@ impl State {
         let now = Instant::now();
         Self {
             motion: SeamMotion::new(now),
+            about: None,
             started: now,
             wanted: None,
             painted: None,
@@ -228,9 +269,15 @@ impl State {
 
 impl RenderOnce for FolderSurface {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let Self { id, room, tab, commands, pose, seam, apart, lit, work, part, inside } = self;
+        let Self { id, room, tab, commands, pose, seam, apart, about, work, part, inside } = self;
         let wanted_gap = if apart { APART } else { 0.0 };
         let state = window.use_keyed_state(id.clone(), cx, |_, _| State::new());
+        if state.read(cx).about != about {
+            state.update(cx, |state, _| {
+                state.motion = SeamMotion::new(Instant::now());
+                state.about = about;
+            });
+        }
         let (tab_cell, shapes) = {
             let state = state.read(cx);
             (state.tab.clone(), state.shapes.clone())
@@ -257,54 +304,76 @@ impl RenderOnce for FolderSurface {
         let mut drops: [Option<Dropped>; 2] = [None, None];
         let mut focus: [Option<FocusHandle>; 2] = [None, None];
         let cut = matches!(inside, Inside::Pieces(_));
+        let mut hollow = [false; 2];
         let body = div().relative().size_full();
         let body = match inside {
             Inside::Whole(content) => body.children(content),
             Inside::Pieces(both) => {
                 let mut layers = Vec::with_capacity(2);
+                let mut lines = Vec::with_capacity(2);
                 for (at, piece) in both.into_iter().enumerate() {
-                    let Piece { content, glyph, name, on_click, on_drop } = piece;
-                    let content = match glyph {
-                        None => content,
-                        Some(glyph) => div()
-                            .flex()
-                            .gap(dp(room.tile_gap()))
-                            .child(Tile::new(glyph, &room))
-                            .child(div().flex_1().min_w_0().child(content))
-                            .into_any_element(),
-                    };
+                    let Piece { content, glyph, hollow: empty, name, on_click, on_drop } = piece;
+                    hollow[at] = empty;
                     clicks[at] = on_click.clone();
                     drops[at] = on_drop;
-                    let block = match on_click {
-                        Some(act) => {
-                            let handle = window
-                                .use_keyed_state(ElementId::from((id.clone(), format!("piece-{at}"))), cx, |_, cx| {
-                                    cx.focus_handle().tab_stop(true)
-                                })
-                                .read(cx)
-                                .clone();
-                            focus[at] = Some(handle.clone());
-                            div()
-                                .id(("piece", at))
-                                .role(Role::Button)
-                                .when_some(name, |block, name| block.aria_label(name))
-                                .test_support()
-                                .track_focus(&handle)
-                                .max_w_full()
-                                // The pointer is answered by the shape of the piece.
-                                .on_click(move |event, window, cx| {
-                                    if matches!(event, ClickEvent::Keyboard(_)) {
-                                        act(window, cx);
-                                    }
-                                })
-                                .child(content)
-                                .into_any_element()
-                        }
+                    // What of the piece is a button for the keyboard and for screen
+                    // readers. The pointer is answered by the shape of the piece.
+                    let button = on_click.map(|act| {
+                        let handle = window
+                            .use_keyed_state(ElementId::from((id.clone(), format!("piece-{at}"))), cx, |_, cx| {
+                                cx.focus_handle().tab_stop(true)
+                            })
+                            .read(cx)
+                            .clone();
+                        focus[at] = Some(handle.clone());
+                        div()
+                            .id(("piece", at))
+                            .role(Role::Button)
+                            .when_some(name, |block, name| block.aria_label(name))
+                            .test_support()
+                            .track_focus(&handle)
+                            .max_w_full()
+                            .on_click(move |event, window, cx| {
+                                if matches!(event, ClickEvent::Keyboard(_)) {
+                                    act(window, cx);
+                                }
+                            })
+                    });
+                    let wrap = |content: AnyElement| match button {
+                        Some(button) => button.child(content).into_any_element(),
                         None => div().max_w_full().child(content).into_any_element(),
+                    };
+                    let block = match content {
+                        Content::Block(content) => match glyph {
+                            None => wrap(content),
+                            Some(glyph) => wrap(
+                                div()
+                                    .flex()
+                                    .gap(dp(room.tile_gap()))
+                                    .child(Tile::new(glyph, &room))
+                                    .child(div().flex_1().min_w_0().child(content))
+                                    .into_any_element(),
+                            ),
+                        },
+                        Content::Lines(content) => {
+                            // The name is what a screen reader and the focus go to.
+                            let content = content.name_in(wrap);
+                            match pose {
+                                Pose::Steep { at: share } => {
+                                    lines.push((at, share, content));
+                                    continue;
+                                }
+                                Pose::Flat => content.stacked(&room, &tokens(cx)),
+                            }
+                        }
+                        Content::Filling(content) => {
+                            layers.push(fill(at, pose, &room, content));
+                            continue;
+                        }
                     };
                     layers.push(place(at, pose, &room, glyph.is_some(), block));
                 }
-                body.children(layers)
+                body.children(layers).children((!lines.is_empty()).then(|| lines::beside(lines, &room, &tokens(cx))))
             }
         };
 
@@ -315,7 +384,7 @@ impl RenderOnce for FolderSurface {
             seam,
             gap: wanted_gap,
             cut,
-            lit,
+            hollow,
             clickable: [clicks[0].is_some(), clicks[1].is_some()],
             droppable: [drops[0].is_some(), drops[1].is_some()],
             focus,
@@ -365,15 +434,37 @@ impl RenderOnce for FolderSurface {
     }
 }
 
+/// How far from the middle of a steep seam the new piece's text begins, and how
+/// much of the old piece stays free beside it.
+fn beside_seam(room: &Room) -> (f32, f32) {
+    let past = if room.tight() { 92.0 } else { 112.0 };
+    (if room.narrow() { 64.0 } else { past }, 48.0)
+}
+
+/// A list in a piece: from edge to edge, and clear of the seam.
+fn fill(at: usize, pose: Pose, room: &Room, content: AnyElement) -> Div {
+    let share = match pose {
+        Pose::Steep { at } => at,
+        Pose::Flat => 0.5,
+    };
+    let (edge, seam, ends) = if room.tight() { (8.0, 96.0, 16.0) } else { (12.0, 116.0, 28.0) };
+    let piece = div().absolute().top_0().bottom_0().flex().flex_col().justify_center().py(dp(ends));
+    match at {
+        0 => piece.left_0().w(relative(share)).pl(dp(edge)).pr(dp(seam)).child(content),
+        _ => piece.left(relative(share)).right_0().pl(dp(seam)).pr(dp(edge)).child(content),
+    }
+}
+
 /// Where a piece's block stands in the body.
 fn place(at: usize, pose: Pose, room: &Room, tile: bool, block: AnyElement) -> Div {
     let left = if tile { room.tile_left } else { room.text };
     let centred = || div().absolute().top_0().bottom_0().flex().flex_col().justify_center().items_start();
     match (pose, at) {
-        (Pose::Steep { at: share }, 0) => centred().left_0().w(relative(share)).pl(dp(left)).pr(dp(48.0)).child(block),
+        (Pose::Steep { at: share }, 0) => {
+            centred().left_0().w(relative(share)).pl(dp(left)).pr(dp(beside_seam(room).1)).child(block)
+        }
         (Pose::Steep { at: share }, _) => {
-            let past = if room.tight() { 92.0 } else { 112.0 };
-            let past = if room.narrow() { 64.0 } else { past };
+            let (past, _) = beside_seam(room);
             centred().left(relative(share)).right_0().pl(dp(past)).pr(dp(room.pad)).child(block)
         }
         (Pose::Flat, at) => {
@@ -468,7 +559,7 @@ struct Paint {
     seam: SeamState,
     gap: f32,
     cut: bool,
-    lit: bool,
+    hollow: [bool; 2],
     clickable: [bool; 2],
     droppable: [bool; 2],
     focus: [Option<FocusHandle>; 2],
@@ -542,7 +633,7 @@ impl Paint {
         let (shape, drawn, seconds, hovered, moving) = self.state.update(cx, |state, _| {
             let length = Line::of(frame, self.pose).length * scale;
             let drawn = state.motion.draw(self.seam, length, reduced, now);
-            // Apart stays apart: two devices never become one folder.
+            // Apart stays apart: what is on two PCs is never one folder.
             let one = match (self.cut, self.gap > 0.0) {
                 (false, _) => 1.0,
                 (true, true) => 0.0,
@@ -565,6 +656,7 @@ impl Paint {
             for (piece, corners) in cut.iter().enumerate() {
                 let under = hovered == Some(piece) && self.clickable[piece];
                 let fill = match (piece, under) {
+                    _ if self.hollow[piece] => t.bg,
                     (0, false) => t.piece_old,
                     (0, true) => t.piece_old_hover,
                     (_, false) => t.piece,
@@ -573,7 +665,7 @@ impl Paint {
                 at.fill(corners, fill, window);
                 // Where the pieces touch, the seam is their only line.
                 if gap > 0.5 {
-                    at.line(corners, 1.0, t.border, window);
+                    at.line(corners, 1.0, if self.hollow[piece] { t.border_strong } else { t.border }, window);
                 }
             }
         }
@@ -593,13 +685,13 @@ impl Paint {
             self.state.read(cx).shapes.borrow_mut().clear();
             // The empty stitches go as the cut does.
             if joined < 1.0 {
-                self.stitches(&at, line, style, SeamState::Rest, drawn, gap, seconds, 1.0 - joined, &t, window);
+                self.stitches(&at, line, style, SeamState::Rest, drawn, seconds, 1.0 - joined, &t, window);
             }
             return;
         }
         // A row that grows into a folder is cut on the way.
         let shown = (1.0 + drawn.whole - joined).min(1.0);
-        self.stitches(&at, line, style, self.seam, drawn, gap, seconds, shown, &t, window);
+        self.stitches(&at, line, style, self.seam, drawn, seconds, shown, &t, window);
         self.outlines(&at, &cut, &t, window, cx);
         let placed = cut.map(|corners| {
             corners.into_iter().map(|c| Corner { x: c.x * scale, y: c.y * scale, ..c }).collect::<Vec<_>>()
@@ -631,7 +723,6 @@ impl Paint {
         style: Stitching,
         seam: SeamState,
         drawn: Drawn,
-        gap: f32,
         seconds: f32,
         shown: f32,
         t: &Tokens,
@@ -647,20 +738,16 @@ impl Paint {
         };
         // The square ends of the thread stay inside the outline.
         let first = 1.0 - line.length / 2.0;
-        let touching = gap <= 0.5;
         match seam {
             SeamState::Waiting => {
-                let color = if self.lit { t.accent } else { t.calm };
                 for index in 0..4 {
                     let opacity = if drawn.moving { breath(seconds, index) } else { 1.0 };
-                    stitch(index, style.length, color.opacity(opacity), window);
+                    stitch(index, style.length, t.hole.opacity(opacity), window);
                 }
             }
             SeamState::Done => {
                 let color = t.accent.blend(t.calm.opacity(drawn.calm));
-                if touching {
-                    at.bar(line, first, -first, style.thread, 0.0, color.opacity(shown), window);
-                }
+                at.bar(line, first, -first, style.thread, 0.0, color.opacity(shown), window);
                 for index in 0..4 {
                     stitch(index, style.length, color, window);
                 }
@@ -677,11 +764,11 @@ impl Paint {
                 }
                 // One solid tone: thread and stitches lie on each other.
                 let fill = match seam {
-                    SeamState::Paused(_) => t.piece.blend(t.accent.opacity(0.5)),
+                    SeamState::Paused(_) | SeamState::Held(_) => t.piece.blend(t.accent.opacity(0.5)),
                     _ => t.accent,
                 };
                 let reached = drawn.thread * line.length;
-                if reached > 2.0 && touching {
+                if reached > 2.0 {
                     at.bar(line, first, first + reached - 2.0, style.thread, 0.0, fill.opacity(shown), window);
                 }
                 for index in 0..4 {

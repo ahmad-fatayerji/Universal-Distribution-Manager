@@ -689,7 +689,7 @@ impl Shell {
                 store.read(cx).item(*id).map_or_else(|| "Folder".into(), |item| item.name.clone().into())
             }
             Place::NewPatch(_) => "Create a patch".into(),
-            Place::Send { .. } => "Send to a device".into(),
+            Place::Offer { .. } => "Offer to a friend".into(),
             Place::ApplyPatch { .. } => "Apply a patch".into(),
             Place::Friends { .. } => "Friends".into(),
             Place::Activity => "Activity".into(),

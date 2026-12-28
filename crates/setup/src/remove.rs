@@ -39,7 +39,7 @@ const UPDATER: [&str; 12] = [
 ];
 /// Everything UDM keeps in its two data folders. Only asked where a folder may
 /// hold other things as well.
-pub const DATA: [&str; 19] = [
+pub const DATA: [&str; 21] = [
     "udm.db",
     "udm.db-wal",
     "udm.db-shm",
@@ -50,7 +50,9 @@ pub const DATA: [&str; 19] = [
     "window.txt",
     "sharing.dat",
     "offers.dat",
+    "offers.damaged",
     "invitations.dat",
+    "invitations.damaged",
     "speeds.json",
     "app-update.json",
     "logs",

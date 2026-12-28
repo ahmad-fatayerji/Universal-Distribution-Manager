@@ -1,6 +1,10 @@
 //! The seam: four heavy stitches across the cut of the folder and the thread
 //! that runs up it, and the small seam of rows. Work is shown here and nowhere
 //! else, so it follows the reported amount closely and never goes beyond it.
+//!
+//! The thread only ever means bytes, and breathing means that a person is waited
+//! for. Work that cannot say how far it is leaves the seam at rest; the words
+//! beside it name the step.
 
 use std::time::{Duration, Instant};
 
@@ -31,13 +35,16 @@ const STRIDE: f32 = 2.0;
 pub enum SeamState {
     /// A whole folder: nothing to sew.
     None,
-    /// Two versions, nothing decided.
+    /// Two versions, nothing decided, or work without a known amount.
     Rest,
-    /// Work without a known amount.
+    /// Somebody is waited for, who was offered a version or sent an invitation.
     Waiting,
     /// Work that has reached this much, from 0 to 1.
     Sewing(f32),
     Paused(f32),
+    /// This much of a group has it, and nobody is getting it at the moment. It
+    /// may become less: somebody joins, or breaks off.
+    Held(f32),
     /// The result, until the page is left.
     Done,
     /// An interrupted update.
@@ -48,7 +55,7 @@ impl SeamState {
     /// The amount, where the state has one.
     pub fn amount(self) -> Option<f32> {
         match self {
-            Self::Sewing(at) | Self::Paused(at) => Some(at.clamp(0.0, 1.0)),
+            Self::Sewing(at) | Self::Paused(at) | Self::Held(at) => Some(at.clamp(0.0, 1.0)),
             _ => None,
         }
     }
@@ -173,12 +180,14 @@ impl SeamMotion {
     pub fn draw(&mut self, state: SeamState, line: f32, reduced: bool, now: Instant) -> Drawn {
         let fresh = std::mem::take(&mut self.fresh);
         match state {
-            SeamState::Sewing(amount) | SeamState::Paused(amount) => {
+            SeamState::Sewing(amount) | SeamState::Paused(amount) | SeamState::Held(amount) => {
                 self.done_since = None;
                 self.worked = true;
-                // Never back, never ahead.
-                let target = amount.clamp(0.0, 1.0).max(self.thread.to);
-                let step = (target - self.thread.to) * line;
+                let amount = amount.clamp(0.0, 1.0);
+                // Never ahead, and what is being sewn never back.
+                let back = matches!(state, SeamState::Held(_));
+                let target = if back { amount } else { amount.max(self.thread.to) };
+                let step = (target - self.thread.to).abs() * line;
                 if reduced {
                     self.thread = Glide::still(quarters(target), now);
                 } else if fresh || ((0.5..STRIDE).contains(&step) && !self.thread.moving(now)) {
@@ -225,28 +234,53 @@ impl SeamMotion {
     }
 }
 
-/// The opacity of a stitch that breathes while the amount is unknown, `seconds`
+/// The opacity of a stitch that breathes while somebody is waited for, `seconds`
 /// after the start.
 pub fn breath(seconds: f32, index: usize) -> f32 {
     let at = (seconds - index as f32 * 0.2).rem_euclid(BREATH) / BREATH;
     0.675 + 0.325 * (at * std::f32::consts::TAU).cos()
 }
 
+/// The stitches of a small seam, and of one beside somebody of a group.
 const SMALL: usize = 15;
+const SHORT: usize = 9;
 
-/// The seam of a row: fifteen little stitches on a line.
+/// What a small seam shows.
+#[derive(Clone, Copy, PartialEq)]
+enum Thread {
+    /// `None` while the amount is not known: the line alone.
+    Sewn(Option<f32>),
+    /// Somebody is waited for: the stitches breathe.
+    Waiting,
+}
+
+/// The seam of a row: little stitches on a line.
 #[derive(IntoElement)]
 pub struct SmallSeam {
     id: ElementId,
-    amount: Option<f32>,
+    thread: Thread,
     name: SharedString,
+    count: usize,
     tight: bool,
 }
 
 impl SmallSeam {
     /// `amount` from 0 to 1, or `None` while it is unknown. `name` says the work.
     pub fn new(id: impl Into<ElementId>, amount: Option<f32>, name: impl Into<SharedString>) -> Self {
-        Self { id: id.into(), amount, name: name.into(), tight: false }
+        Self { id: id.into(), thread: Thread::Sewn(amount), name: name.into(), count: SMALL, tight: false }
+    }
+
+    /// Another person's PC is waited for.
+    #[allow(dead_code)] // For the pages and dialogs that are rebuilt next.
+    pub fn waiting(id: impl Into<ElementId>, name: impl Into<SharedString>) -> Self {
+        Self { thread: Thread::Waiting, ..Self::new(id, None, name) }
+    }
+
+    /// Nine stitches, for somebody of a group.
+    #[allow(dead_code)] // For the pages and dialogs that are rebuilt next.
+    pub fn short(mut self) -> Self {
+        self.count = SHORT;
+        self
     }
 
     pub fn tight(mut self, tight: bool) -> Self {
@@ -254,22 +288,35 @@ impl SmallSeam {
         self
     }
 
-    /// How many of the stitches are there.
-    pub fn stitches(amount: f32) -> usize {
-        (amount.clamp(0.0, 1.0) * SMALL as f32).round() as usize
+    /// Between two stitches: 158 and 128 wide in all, the short one 92 and 72.
+    fn gap(&self) -> f32 {
+        match (self.tight, self.count) {
+            (false, _) => 7.0,
+            (true, SHORT) => 4.5,
+            (true, _) => 4.8,
+        }
+    }
+
+    /// How many of `count` stitches are there.
+    pub fn stitches(amount: f32, count: usize) -> usize {
+        (amount.clamp(0.0, 1.0) * count as f32).round() as usize
     }
 }
 
 impl RenderOnce for SmallSeam {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = tokens(cx);
-        let gap = if self.tight { 4.8 } else { 7.0 };
-        let width = 4.0 * SMALL as f32 + gap * (SMALL - 1) as f32;
-        let amount = self.amount.map(|amount| if cx.reduce_motion() { quarters(amount) } else { amount });
-        let there = amount.map_or(SMALL, Self::stitches);
-        let waiting = amount.is_none();
+        let (count, gap) = (self.count, self.gap());
+        let width = 4.0 * count as f32 + gap * (count - 1) as f32;
+        let waiting = self.thread == Thread::Waiting;
+        let amount = match self.thread {
+            Thread::Sewn(Some(amount)) if cx.reduce_motion() => Some(quarters(amount)),
+            Thread::Sewn(amount) => amount,
+            Thread::Waiting => None,
+        };
+        let there = if waiting { count } else { amount.map_or(0, |amount| Self::stitches(amount, count)) };
         let breathe = waiting && !cx.reduce_motion();
-        let stitches = (0..SMALL).map(move |at| {
+        let stitches = (0..count).map(move |at| {
             let slot = div().relative().w(dp(4.0)).h(dp(14.0)).flex().items_center();
             if at >= there {
                 return slot.into_any_element();
@@ -371,6 +418,21 @@ mod tests {
     }
 
     #[test]
+    fn what_a_group_has_may_become_less() {
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let mut seam = SeamMotion::new(start);
+        assert_eq!(seam.draw(SeamState::Sewing(0.6), 400.0, false, start).thread, 0.6);
+        // Whoever was getting it broke off, and somebody new is in the group.
+        assert!(seam.draw(SeamState::Held(0.4), 400.0, false, at(100)).moving);
+        let held = seam.draw(SeamState::Held(0.4), 400.0, false, at(500));
+        assert_eq!((held.thread, held.moving), (0.4, false));
+        // The next one goes on from there.
+        seam.draw(SeamState::Sewing(0.5), 400.0, false, at(600));
+        assert_eq!(seam.draw(SeamState::Sewing(0.5), 400.0, false, at(1000)).thread, 0.5);
+    }
+
+    #[test]
     fn small_steps_and_a_page_that_opens_take_one_picture() {
         let start = Instant::now();
         let mut seam = SeamMotion::new(start);
@@ -412,6 +474,7 @@ mod tests {
 
     #[test]
     fn the_small_seam_rounds_to_its_stitches() {
-        assert_eq!([0.0, 0.5, 0.97, 1.0, 2.0].map(SmallSeam::stitches), [0, 8, 15, 15, 15]);
+        assert_eq!([0.0, 0.5, 0.97, 1.0, 2.0].map(|part| SmallSeam::stitches(part, 15)), [0, 8, 15, 15, 15]);
+        assert_eq!([0.0, 0.36, 1.0].map(|part| SmallSeam::stitches(part, 9)), [0, 3, 9]);
     }
 }

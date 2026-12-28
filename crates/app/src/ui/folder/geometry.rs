@@ -4,7 +4,7 @@
 /// The radius of a corner of the folder, and of one at a gap between pieces.
 pub const CORNER: f32 = 21.0;
 pub const GAP_CORNER: f32 = 9.0;
-/// How far the pieces of two devices stand apart.
+/// How far the pieces stand apart where one is on another PC.
 pub const APART: f32 = 26.0;
 
 /// Where the folder lies. The tab reaches from `top` to `body` and is `tab`
@@ -276,7 +276,7 @@ mod tests {
         Frame { left: 24.5, right: 735.5, top: 48.5, body: 108.5, bottom: 420.5, tab: 270.0 },
         Frame { left: 280.5, right: 1639.5, top: 52.5, body: 120.5, bottom: 680.5, tab: 336.0 },
     ];
-    const POSES: [Pose; 3] = [Pose::Steep { at: 0.5 }, Pose::Steep { at: 0.39 }, Pose::Flat];
+    const POSES: [Pose; 3] = [Pose::Steep { at: 0.5 }, Pose::Steep { at: 0.6 }, Pose::Flat];
 
     #[test]
     fn the_tab_slopes_at_45_degrees() {

@@ -5,7 +5,8 @@ use std::path::PathBuf;
 
 use gpui_kit::{App, EntityId, Global, KeyBinding, SharedString, WeakEntity, Window, actions};
 use udm_api::{
-    Audience, BuildId, CollectionId, GroupId, JobId, PatchBase, PatchTarget, ProfileId, TransactionId, UpdateSource,
+    Audience, BuildId, CollectionId, DeviceId, GroupId, InvitationId, JobId, PatchBase, PatchTarget, ProfileId,
+    TransactionId, UpdateSource,
 };
 
 use crate::shell::Shell;
@@ -37,11 +38,14 @@ pub enum Place {
     },
     /// "Which two versions?", possibly with sides already chosen.
     NewPatch(PatchSides),
-    /// Offering a folder to a device, or making a file for one.
+    /// "Who gets it?"
     #[allow(dead_code)] // Nothing leads here until the page is built.
-    Send {
+    Offer {
         item: CollectionId,
-        sides: PatchSides,
+        /// `None` is the installed version.
+        build: Option<BuildId>,
+        /// Whom it begins with; `None` leaves that to the page.
+        to: Option<OfferTo>,
     },
     /// A patch file, if one is known already.
     ApplyPatch {
@@ -52,6 +56,18 @@ pub enum Place {
         item: Option<CollectionId>,
     },
     Activity,
+}
+
+/// Whom the offer page is about.
+#[allow(dead_code)] // For the offer page, which is built next.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OfferTo {
+    Friend(DeviceId),
+    Group(GroupId),
+    /// Whoever will use this invitation.
+    Invited(InvitationId),
+    /// Somebody who has to be invited first.
+    SomeoneNew,
 }
 
 /// What a new patch starts with: what people have, and what they get.

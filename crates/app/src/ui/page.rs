@@ -330,13 +330,13 @@ impl PageFrame {
         self
     }
 
-    /// The create and send pages: larger tiles, and a higher folder.
+    /// The create page: larger tiles, and a higher folder.
     pub fn making(mut self) -> Self {
         self.kind = Kind::Making;
         self
     }
 
-    /// The apply page: only the folder may be higher.
+    /// The offer and apply pages: only the folder may be higher.
     pub fn tall(mut self) -> Self {
         self.kind = Kind::Tall;
         self

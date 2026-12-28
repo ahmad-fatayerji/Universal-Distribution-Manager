@@ -62,6 +62,8 @@ pub struct Tokens {
     pub panel: Hsla,
     /// Icon tiles.
     pub tile: Hsla,
+    /// The disc of a person.
+    pub face: Hsla,
     /// What the accent marks without shouting: the button that gets a version, the
     /// open section of the settings.
     pub tint: Hsla,
@@ -240,6 +242,7 @@ pub fn palette(dark_theme: bool, choice: AccentChoice, ramp: Option<&AccentPalet
         piece_old: tone(n.surface, n.bg, 0.45),
         panel: color(n.surface).opacity(0.62),
         tile: tone(n.fg, n.surface, 0.05),
+        face: tone(n.fg, n.surface, 0.19),
         tint: tone(a.accent, n.surface, amount(0.12, 0.09)),
         tint_hover: color(tint_hover),
         tint_border: tone(a.accent, n.surface, amount(0.24, 0.22)),
@@ -640,6 +643,7 @@ mod tests {
         for ground in [t.ghost, t.ghost.blend(t.panel), t.ghost_surface, t.piece, t.piece_hover, t.piece_old] {
             assert!(ratio(t.fg_muted, ground) >= 4.5, "behind text, {what}, dark {}", t.dark);
         }
+        assert!(ratio(t.fg, t.face) >= 4.5, "the letter of a person, {what}, dark {}", t.dark);
         assert!(ratio(t.thread, t.surface) >= 3.0);
         assert!(ratio(t.on_accent, t.accent) >= 4.5, "{what}, dark {}", t.dark);
         assert!(ratio(t.on_accent, t.accent_hover) >= 4.5, "hovered, {what}, dark {}", t.dark);
@@ -672,6 +676,7 @@ mod tests {
         assert_eq!([hex(dark.piece_old), hex(dark.tile), hex(dark.calm)], [0x202020, 0x2e2e2e, 0x5d5d5d]);
         assert_eq!([hex(dark.thread), hex(dark.ghost), hex(dark.hole)], [0x8a8a8a, 0x292929, 0x171717]);
         assert_eq!([hex(dark.tint), hex(dark.piece), hex(dark.piece_hover)], [0x3c3c3c, 0x2b2b2b, 0x333333]);
+        assert_eq!([hex(dark.face), hex(light.face)], [0x4b4b4b, 0xd3d3d3]);
         assert_eq!([hex(light.hole), hex(light.calm), hex(light.ghost)], [0xdddddd, 0xc8c8c8, 0xeaeaea]);
         assert_eq!([hex(light.tint), hex(light.tint_border), hex(light.piece)], [0xeaeaea, 0xcdcdcd, 0xf7f7f7]);
     }

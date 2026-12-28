@@ -20,7 +20,7 @@ const KEPT: usize = 16;
 pub enum View {
     Home(Entity<HomePage>),
     Folder(Entity<ItemPage>),
-    /// Also the page that sends to a device, until that is built.
+    /// Also in the place of the offer page, until that is built.
     NewPatch(Entity<NewPatchPage>),
     ApplyPatch(Entity<ApplyPatchPage>),
     Friends(Entity<PeoplePanel>),
@@ -69,9 +69,8 @@ impl View {
         match place {
             Place::Home => Self::Home(cx.new(|cx| HomePage::new(window, cx))),
             Place::Folder { id, tab } => Self::Folder(cx.new(|cx| ItemPage::new(*id, *tab, window, cx))),
-            Place::NewPatch(sides) | Place::Send { sides, .. } => {
-                Self::NewPatch(cx.new(|cx| NewPatchPage::new(sides.clone(), window, cx)))
-            }
+            Place::NewPatch(sides) => Self::NewPatch(cx.new(|cx| NewPatchPage::new(sides.clone(), window, cx))),
+            Place::Offer { .. } => Self::NewPatch(cx.new(|cx| NewPatchPage::new(PatchSides::default(), window, cx))),
             Place::ApplyPatch { file } => Self::ApplyPatch(cx.new(|cx| ApplyPatchPage::new(file.clone(), window, cx))),
             Place::Friends { .. } => Self::Friends(cx.new(|cx| PeoplePanel::new(window, cx))),
             Place::Activity => Self::Activity(cx.new(|cx| ActivityPanel::new(window, cx))),
@@ -86,7 +85,7 @@ pub enum Key {
     Home,
     Folder(CollectionId),
     Create(Option<CollectionId>),
-    Send(CollectionId),
+    Offer(CollectionId),
     Apply,
     Friends,
     Activity,
@@ -108,7 +107,7 @@ impl Key {
             Place::Home => Self::Home,
             Place::Folder { id, .. } => Self::Folder(*id),
             Place::NewPatch(sides) => Self::Create(folder_of(sides)),
-            Place::Send { item, .. } => Self::Send(*item),
+            Place::Offer { item, .. } => Self::Offer(*item),
             Place::ApplyPatch { .. } => Self::Apply,
             Place::Friends { .. } => Self::Friends,
             Place::Activity => Self::Activity,
@@ -117,7 +116,7 @@ impl Key {
 
     fn folder(self) -> Option<CollectionId> {
         match self {
-            Self::Folder(id) | Self::Create(Some(id)) | Self::Send(id) => Some(id),
+            Self::Folder(id) | Self::Create(Some(id)) | Self::Offer(id) => Some(id),
             _ => None,
         }
     }
@@ -232,7 +231,9 @@ impl Pages {
             let working = page.view.work(cx) == Some(true);
             // Sides or a file of its own start it anew, unless it is at work.
             let brings = match &place {
-                Place::NewPatch(sides) | Place::Send { sides, .. } => *sides != PatchSides::default(),
+                Place::NewPatch(sides) => *sides != PatchSides::default(),
+                // Another version, or somebody else.
+                Place::Offer { .. } => true,
                 Place::ApplyPatch { file } => file.is_some(),
                 _ => false,
             };

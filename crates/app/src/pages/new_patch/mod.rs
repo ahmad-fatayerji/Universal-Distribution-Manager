@@ -3,7 +3,6 @@
 
 mod model;
 mod picker;
-mod send;
 #[cfg(test)]
 mod tests;
 mod view;

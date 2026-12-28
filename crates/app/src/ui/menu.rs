@@ -38,6 +38,11 @@ impl MenuRow {
         Self { glyph: None, name: name.into(), second: None, value: None, off: false, chosen: false, act: Rc::new(act) }
     }
 
+    #[cfg(test)]
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
     pub fn glyph(mut self, glyph: IconName) -> Self {
         self.glyph = Some(glyph);
         self

@@ -87,8 +87,8 @@ impl Room {
         }
     }
 
-    /// The create and send pages: larger tiles in the pieces, and the text line
-    /// right of them. The arrow stands in the middle above the tiles.
+    /// The create page: larger tiles in the pieces, and the text line right of
+    /// them. The arrow stands in the middle above the tiles.
     #[allow(dead_code)] // For the pages that are built on the folder next.
     pub fn for_making(self) -> Self {
         let (text, tile, tile_left, tab) = match self.step {

@@ -9,7 +9,7 @@ mod data_bar;
 mod dialog;
 mod disclosure;
 mod drop_zone;
-// For the folder, create, send and apply pages, which are built on it next.
+// For the folder, create, offer and apply pages, which are built on it next.
 #[allow(dead_code)]
 pub mod folder;
 mod form;
@@ -20,6 +20,9 @@ mod list;
 mod long_page;
 pub mod menu;
 pub mod page;
+// For the folder and offer pages and the dialogs about people, which are built next.
+#[allow(dead_code)]
+pub mod person;
 mod reveal;
 pub mod room;
 pub mod seam;
@@ -35,11 +38,11 @@ mod toggle;
 mod version;
 
 pub use brand::{Assets, ghost_logo, logo};
-// For the folder, create, send and apply pages, which are built on it next.
+// For the folder, create, offer and apply pages, which are built on it next.
 #[allow(unused_imports)]
 pub use brand::ghost_in_folder;
 pub use buttons::{dialog_footer, explained_footer, get_button, main_button, menu_item, neutral_button, quiet_button};
-// For the folder, create, send and apply pages, which are built on it next.
+// For the folder, create, offer and apply pages, which are built on it next.
 #[allow(unused_imports)]
 pub use buttons::{big, dropdown, line_button};
 pub use confirm::{ConfirmSpec, confirm};
@@ -54,12 +57,12 @@ pub use job::{
     JobProgressBar, cancelled_words, finished_news, job_title, moves_kept_versions, percent, phase_amounts,
     phase_label, step_label,
 };
-// For the folder, create, send and apply pages, which are built on it next.
+// For the folder, create, offer and apply pages, which are built on it next.
 #[allow(unused_imports)]
 pub use job::progress_line;
 pub use layout::{KeyValueList, card, page_body};
 pub use list::{OpenSelected, SelectNext, SelectPrevious, far_step, surface};
-// For the folder, create, send and apply pages, which are built on it next.
+// For the folder, create, offer and apply pages, which are built on it next.
 #[allow(unused_imports)]
 pub use list::Row;
 pub use long_page::{assume_heights, long_page, reveal_line};

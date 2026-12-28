@@ -5,6 +5,7 @@
 mod calls;
 mod loaded;
 mod pace;
+mod people;
 #[cfg(test)]
 mod tests;
 mod watch;
@@ -23,6 +24,7 @@ use udm_api::{
 pub use calls::{perform, perform_then, run, run_in};
 pub use loaded::Loaded;
 use pace::Pace;
+pub use people::People;
 pub use watch::JobWatch;
 
 /// How many opened folders are remembered.
@@ -80,6 +82,9 @@ pub enum StoreEvent {
     Job(JobId),
     JobFinished(Box<JobInfo>),
     Sharing,
+    /// [`AppStore::people`] was read again, because of a friend, a group, an offer or
+    /// what a friend has. While somebody gets a version this comes twice a second.
+    People,
     Storage,
     Settings,
     /// The last change could not be saved; the saved settings are being loaded again.
@@ -100,6 +105,7 @@ enum Part {
     Interrupted,
     Jobs,
     Settings,
+    People,
 }
 
 enum Fetched {
@@ -108,6 +114,7 @@ enum Fetched {
     Interrupted(Loadable<Arc<Vec<InterruptedUpdate>>>),
     Jobs(Loadable<Vec<JobInfo>>),
     Settings(Loadable<Settings>),
+    People(Loadable<Arc<People>>),
 }
 
 fn fetch(part: Part, backend: &dyn Backend) -> Fetched {
@@ -120,6 +127,7 @@ fn fetch(part: Part, backend: &dyn Backend) -> Fetched {
         Part::Interrupted => Fetched::Interrupted(load(backend.interrupted_updates().map(Arc::new))),
         Part::Jobs => Fetched::Jobs(load(backend.jobs())),
         Part::Settings => Fetched::Settings(load(backend.settings())),
+        Part::People => Fetched::People(load(People::read(backend).map(Arc::new))),
     }
 }
 
@@ -140,6 +148,7 @@ pub struct AppStore {
     /// be older than these, so they are applied on top of it.
     jobs_during_load: Vec<JobInfo>,
     settings: Loadable<Settings>,
+    people: Loadable<Arc<People>>,
     saving_settings: bool,
     /// Folders that were opened, the latest first. Home lists them in this order.
     recent: Vec<CollectionId>,
@@ -149,7 +158,7 @@ pub struct AppStore {
     /// Jobs whose result an open dialog shows itself; see [`JobWatch`].
     watched: Rc<RefCell<Vec<JobId>>>,
     /// For each part.
-    pace: [Pace; 5],
+    pace: [Pace; 6],
     _events: Task<()>,
 }
 
@@ -181,6 +190,7 @@ impl AppStore {
             jobs: Loadable::Loading,
             jobs_during_load: Vec::new(),
             settings: settings.map_or(Loadable::Loading, Loadable::Ready),
+            people: Loadable::Loading,
             saving_settings: false,
             recent: Vec::new(),
             friends_news: false,
@@ -200,9 +210,10 @@ impl AppStore {
         self.interrupted.retry();
         self.jobs.retry();
         self.settings.retry();
+        self.people.retry();
         cx.emit(StoreEvent::Library);
         cx.emit(StoreEvent::Jobs);
-        for part in [Part::Library, Part::Shared, Part::Interrupted, Part::Jobs, Part::Settings] {
+        for part in [Part::Library, Part::Shared, Part::Interrupted, Part::Jobs, Part::Settings, Part::People] {
             self.refresh(part, cx);
         }
     }
@@ -282,6 +293,20 @@ impl AppStore {
 
     pub fn settings(&self) -> &Loadable<Settings> {
         &self.settings
+    }
+
+    /// Friends, groups and offers, for every page that names a person. Empty until
+    /// they are read, and if they cannot be.
+    pub fn people(&self) -> Arc<People> {
+        self.people.ready().cloned().unwrap_or_default()
+    }
+
+    /// Sharing is on and there is somebody. Only then does a page say anything about
+    /// friends; see "Who sees what" in `docs/design/MASTER.md`.
+    #[allow(dead_code)] // For the pages that name people, which are built next.
+    pub fn is_social(&self) -> bool {
+        let shares = self.settings.ready().is_some_and(|settings| settings.sharing_enabled);
+        shares && self.people.ready().is_some_and(|people| people.is_anybody())
     }
 
     /// Changes settings at once on screen and saves them in the background.
@@ -379,6 +404,14 @@ impl AppStore {
                 self.jobs = value;
                 StoreEvent::Jobs
             }
+            Fetched::People(value) => {
+                let before = std::mem::replace(&mut self.people, value);
+                let nobody = |people: &Loadable<Arc<People>>| people.ready().is_some_and(|people| people.is_empty());
+                if nobody(&before) && nobody(&self.people) {
+                    return;
+                }
+                StoreEvent::People
+            }
             // What is on screen is newer; saving ends with another load.
             Fetched::Settings(_) if self.saving_settings => return,
             Fetched::Settings(value) => {
@@ -406,9 +439,10 @@ impl AppStore {
             Event::JobsRemoved(ids) => self.on_jobs_removed(&ids, cx),
             Event::SharingChanged => {
                 self.refresh(Part::Shared, cx);
+                self.refresh(Part::People, cx);
                 cx.emit(StoreEvent::Sharing);
             }
-            Event::OffersChanged | Event::OfferReceived { .. } => cx.emit(StoreEvent::Sharing),
+            Event::OffersChanged | Event::OfferReceived { .. } => self.refresh(Part::People, cx),
             Event::VersionOffered { collection, name, version, from } => {
                 self.friends_news = true;
                 cx.emit(StoreEvent::VersionOffered { collection, name, version, from })

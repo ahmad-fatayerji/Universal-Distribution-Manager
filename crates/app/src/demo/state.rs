@@ -97,6 +97,9 @@ impl State {
                 state.friends.clear();
                 state.groups.clear();
                 state.shared.clear();
+                state.invites.clear();
+                state.sent.clear();
+                state.incoming.clear();
                 state.items.iter_mut().for_each(|item| {
                     item.audiences.clear();
                     item.info.shared_with = 0;
