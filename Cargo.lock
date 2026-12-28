@@ -9273,12 +9273,14 @@ dependencies = [
  "gpui-kit",
  "raw-window-handle",
  "rfd",
+ "semver",
  "tempfile",
  "tracing",
  "udm-api",
  "udm-core",
  "udm-engine",
  "udm-platform",
+ "udm-setup",
  "windows 0.101.0",
 ]
 

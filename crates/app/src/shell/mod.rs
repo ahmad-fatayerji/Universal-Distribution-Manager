@@ -11,7 +11,7 @@ mod startup;
 #[cfg(test)]
 mod tests;
 mod title_bar;
-mod window_controls;
+pub mod window_controls;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
