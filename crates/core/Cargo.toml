@@ -4,6 +4,7 @@ description = "Domain model, portable formats and shared interfaces. No I/O poli
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
 publish.workspace = true
 
 [features]
