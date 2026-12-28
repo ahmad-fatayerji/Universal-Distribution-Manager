@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-Installs the built setup program for real, updates over it, removes it, and
+Installs the built setup program for real, installs over it, removes it, and
 looks at what is there after each step. Then unpacks and tries the portable zip.
 
 .DESCRIPTION
@@ -8,6 +8,9 @@ This changes the account it runs in: programs, Start menu, desktop, registry and
 UDM's data folders. It is for a computer that is thrown away afterwards, such as
 a runner of a workflow, and refuses to run anywhere else, and where UDM or its
 data already exist.
+
+It cannot tell whether the windows of UDM and of its setup look right, nor
+whether all this works without administrator rights: a runner has them.
 
 .PARAMETER Dir
 The folder with the built files.
@@ -81,12 +84,11 @@ function Test-Installed {
         Assert (Test-Path -LiteralPath (Join-Path $program $name)) "$name is installed"
     }
     Assert (@(Get-ChildItem -LiteralPath $program -Force).Count -eq 3) 'nothing else is in the program folder'
-    foreach ($name in 'udm-cli.exe', 'udm-updater.exe') {
+    # udm.exe too: without what the setup file carries behind it.
+    foreach ($name in 'udm.exe', 'udm-cli.exe', 'udm-updater.exe') {
         $installed = (Get-FileHash -LiteralPath (Join-Path $program $name)).Hash
         Assert ($installed -eq (Get-FileHash -LiteralPath (Join-Path $portable $name)).Hash) "$name is the built one"
     }
-    Assert ((Get-Item -LiteralPath $app).Length -eq (Get-Item (Join-Path $portable 'udm.exe')).Length) `
-        'udm.exe is the built one, without what the setup file carries'
     Assert ((Get-Value $entry 'DisplayName') -eq 'UDM') 'UDM is in the list of apps'
     Assert ((Get-Value $entry 'DisplayVersion') -ceq $Version) "the list of apps says version $Version"
     Assert ((Get-Value $entry 'InstallLocation') -eq $program) 'the list of apps names the folder'
@@ -102,6 +104,36 @@ function Test-Installed {
     $said = Join-Path $work 'version.txt'
     Assert ((Invoke-Program (Join-Path $program 'udm-cli.exe') @('--version') $said) -eq 0) 'udm-cli runs'
     Assert ((Get-Content $said -Raw).Trim() -ceq "udm-cli $Version") "udm-cli says version $Version"
+}
+
+# What UDM is for, done by the installed program: a patch from one folder to
+# another one is made and applied. Everything stays in the working folder.
+function Test-Patching {
+    $old = Join-Path $work 'patching\old'
+    $new = Join-Path $work 'patching\new'
+    $patch = Join-Path $work 'patching\new.udmpatch'
+    foreach ($folder in $old, $new) { New-Item -ItemType Directory $folder | Out-Null }
+    $bytes = New-Object byte[] 500000
+    (New-Object Random 1).NextBytes($bytes)
+    [IO.File]::WriteAllBytes((Join-Path $old 'level.pak'), $bytes)
+    Set-Content -LiteralPath (Join-Path $old 'gone.txt') -Value 'old' -Encoding ascii
+    $bytes[1000] = $bytes[1000] -bxor 1
+    [IO.File]::WriteAllBytes((Join-Path $new 'level.pak'), $bytes)
+    Set-Content -LiteralPath (Join-Path $new 'added.txt') -Value 'new' -Encoding ascii
+
+    $common = '--ephemeral-identity', '--data', (Join-Path $work 'patching\data'), 'patch'
+    foreach ($arguments in @('create', '--old', $old, '--new', $new, '--output', $patch), @('apply', $patch, '--to', $old, '--yes')) {
+        & (Join-Path $program 'udm-cli.exe') @common @arguments | Out-Host
+        Assert ($LASTEXITCODE -eq 0) "udm-cli patch $($arguments[0]) ends with 0, not $LASTEXITCODE"
+    }
+    Assert ((Get-Item -LiteralPath $patch).Length -lt 250000) 'the patch is much smaller than the folder'
+    # Files only: UDM leaves a folder of its own beside them.
+    $found = @(Get-ChildItem -LiteralPath $old -File -Force | ForEach-Object Name | Sort-Object)
+    Assert (($found -join ' ') -eq 'added.txt level.pak') "the folder holds the files of the new version, not $found"
+    foreach ($name in $found) {
+        $wanted = (Get-FileHash -LiteralPath (Join-Path $new $name)).Hash
+        Assert ((Get-FileHash -LiteralPath (Join-Path $old $name)).Hash -eq $wanted) "$name is that of the new version"
+    }
 }
 
 # What is not UDM's, and so must be there unchanged at the end.
@@ -192,7 +224,9 @@ $bytes[$bytes.Length - 100] = $bytes[$bytes.Length - 100] -bxor 1
 [IO.File]::WriteAllBytes($damaged, $bytes)
 $exit = Invoke-Program $damaged @('/S')
 Assert ($exit -eq 4) "a damaged setup file ends with 4, not $exit"
-Assert (-not (Test-Path -LiteralPath $program)) 'and installs nothing'
+foreach ($path in $program, $updates, $menu, $entry) {
+    Assert (-not (Test-Path -LiteralPath $path)) "a damaged setup file leaves no $path"
+}
 
 Step 'A first installation'
 $exit = Invoke-Program $setup @('/S')
@@ -211,6 +245,9 @@ Assert ($exit -eq 0) "setup over an installation ends with 0, not $exit"
 Test-Installed
 Assert ((Get-Target $desktop) -eq $app) 'the desktop shortcut stays'
 Assert ((Get-Value $run 'UDM') -eq "`"$app`" --background") 'the start at sign-in stays'
+
+Step 'The installed programs do their work'
+Test-Patching
 
 Step 'The installed app loads and reads its command line'
 $said = Join-Path $work 'help.txt'
@@ -259,4 +296,4 @@ $copies = @(Get-ChildItem ([IO.Path]::GetTempPath()) -Directory -Filter 'udm-uni
 Write-Host "Copies of the uninstaller left in the temporary folder: $($copies.Count)"
 Assert ($copies.Count -le 1) 'at most the copy of the last uninstall stays'
 
-Write-Host "Version $Version installs, updates and uninstalls."
+Write-Host "Version $Version installs, installs again and uninstalls."
