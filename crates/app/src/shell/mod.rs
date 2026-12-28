@@ -87,8 +87,9 @@ pub struct Shell {
     hidden: bool,
     /// It was started there, and has not been on screen yet.
     unshown: bool,
-    /// What the tray says about running work.
+    /// What the tray says about running work, and the wait until it may change.
     work_line: Option<String>,
+    telling: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -106,13 +107,11 @@ impl Shell {
             }),
             {
                 let this = cx.weak_entity();
-                window.observe_window_visibility(move |visibility, window, cx| {
-                    if !visibility.is_visible() {
-                        let this = this.clone();
-                        window.defer(cx, move |window, cx| {
-                            let _ = this.update(cx, |shell, cx| shell.minimized(window, cx));
-                        });
-                    }
+                window.observe_window_visibility(move |_, window, cx| {
+                    let this = this.clone();
+                    window.defer(cx, move |window, cx| {
+                        let _ = this.update(cx, |shell, cx| shell.seen(window, cx));
+                    });
                 })
             },
             cx.on_app_quit(|shell, _| {
@@ -149,6 +148,7 @@ impl Shell {
             hidden: start.hidden,
             unshown: start.hidden,
             work_line: None,
+            telling: None,
             _subscriptions,
         };
         let this = cx.weak_entity();
@@ -584,6 +584,7 @@ impl Shell {
     pub fn receive(&mut self, request: Request, window: &mut Window, cx: &mut Context<Self>) {
         self.show(window, cx);
         match request {
+            _ if self.is_closing() => {}
             Request::Show => {}
             Request::Open(path) => self.open_path(&path, window, cx),
             Request::Unknown => {

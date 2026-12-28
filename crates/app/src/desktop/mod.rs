@@ -7,34 +7,46 @@ pub mod autostart;
 pub mod behaviour;
 mod frame;
 #[cfg(windows)]
+mod others;
+#[cfg(windows)]
 mod windows_tray;
 
 use std::rc::Rc;
+use std::sync::Arc;
 
 use futures::channel::mpsc::UnboundedSender;
 use gpui_kit::{App, Global};
 
 pub use self::autostart::{Autostart, StandInAutostart, StartState};
-pub use self::frame::{hide, is_minimized, show};
+pub use self::frame::{bring_up, has_system_dialog, hide, is_minimized, is_on_screen};
 #[cfg(any(test, feature = "driver"))]
 pub use self::stand_in::StandInTray;
 
-/// What is asked for through the icon or a notification of it.
+/// What is asked for through the icon or a notification of it, or by another
+/// program.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrayEvent {
     Open,
     Settings,
     Quit,
+    /// There is no taskbar to put the icon in, and none came for a while.
+    Lost,
 }
 
 /// The icon beside the clock. It goes when this is dropped.
 pub trait Tray {
     /// Whether there is an icon to come back through, right now.
     fn is_there(&self) -> bool;
+    /// Whether one is still expected, as while Windows signs in. It comes, or
+    /// [`TrayEvent::Lost`] does.
+    fn is_awaited(&self) -> bool {
+        false
+    }
     /// The line about running work, in the tooltip and the menu.
     fn show_work(&self, line: Option<&str>);
-    /// A notification of Windows. A click on it asks for the settings.
-    fn notify(&self, title: &str, text: &str);
+    /// A notification of Windows. A click on it asks for the settings. `false`
+    /// where nobody would see it now.
+    fn notify(&self, title: &str, text: &str) -> bool;
 }
 
 /// Where there is no tray.
@@ -45,14 +57,16 @@ impl Tray for NoTray {
         false
     }
     fn show_work(&self, _: Option<&str>) {}
-    fn notify(&self, _: &str, _: &str) {}
+    fn notify(&self, _: &str, _: &str) -> bool {
+        false
+    }
 }
 
 #[derive(Clone)]
 pub struct Desktop {
     pub tray: Rc<dyn Tray>,
     /// `None` where UDM cannot be started with Windows as it runs now.
-    pub autostart: Option<Rc<dyn Autostart>>,
+    pub autostart: Option<Arc<dyn Autostart>>,
 }
 
 impl Global for Desktop {}
@@ -70,18 +84,22 @@ pub fn get(cx: &App) -> Desktop {
 /// The desktop of this user. `sample` data changes nothing on this computer, and
 /// with a data folder of one's own the entry would start UDM on other data.
 pub fn real(sample: bool, own_data: bool, events: UnboundedSender<TrayEvent>) -> Desktop {
-    let autostart: Option<Rc<dyn Autostart>> = match (sample, own_data) {
-        (true, _) => Some(Rc::new(StandInAutostart::default())),
+    let autostart: Option<Arc<dyn Autostart>> = match (sample, own_data) {
+        (true, _) => Some(Arc::new(StandInAutostart::default())),
         (false, true) => None,
         #[cfg(windows)]
-        (false, false) => autostart::RunEntry::of_this_program().map(|entry| Rc::new(entry) as Rc<dyn Autostart>),
+        (false, false) => autostart::RunEntry::of_this_program().map(|entry| Arc::new(entry) as Arc<dyn Autostart>),
         #[cfg(not(windows))]
         (false, false) => None,
     };
-    Desktop { tray: tray(events), autostart }
+    #[cfg(windows)]
+    others::take_requests(&events);
+    // Both can run beside each other, and only one of them has real folders.
+    let name = if sample { "UDM, sample data" } else { "UDM" };
+    Desktop { tray: tray(name, events), autostart }
 }
 
-fn tray(events: UnboundedSender<TrayEvent>) -> Rc<dyn Tray> {
+fn tray(name: &'static str, events: UnboundedSender<TrayEvent>) -> Rc<dyn Tray> {
     // The hidden desktop of automated pictures has no taskbar; this stands in
     // for one, so that what follows from having a tray can be seen there.
     #[cfg(feature = "driver")]
@@ -89,12 +107,12 @@ fn tray(events: UnboundedSender<TrayEvent>) -> Rc<dyn Tray> {
         return Rc::new(StandInTray::default());
     }
     #[cfg(windows)]
-    match windows_tray::WindowsTray::new(events) {
+    match windows_tray::WindowsTray::new(name, events) {
         Ok(tray) => return Rc::new(tray),
         Err(error) => tracing::warn!(%error, "no icon in the tray"),
     }
     #[cfg(not(windows))]
-    drop(events);
+    drop((name, events));
     Rc::new(NoTray)
 }
 
@@ -108,6 +126,8 @@ mod stand_in {
     #[derive(Default)]
     pub struct StandInTray {
         pub gone: Cell<bool>,
+        /// Nobody would see a notification now.
+        pub busy: Cell<bool>,
         pub work: RefCell<Option<String>>,
         pub notices: RefCell<Vec<(String, String)>>,
     }
@@ -119,8 +139,12 @@ mod stand_in {
         fn show_work(&self, line: Option<&str>) {
             *self.work.borrow_mut() = line.map(str::to_owned);
         }
-        fn notify(&self, title: &str, text: &str) {
+        fn notify(&self, title: &str, text: &str) -> bool {
+            if self.busy.get() {
+                return false;
+            }
             self.notices.borrow_mut().push((title.into(), text.into()));
+            true
         }
     }
 }

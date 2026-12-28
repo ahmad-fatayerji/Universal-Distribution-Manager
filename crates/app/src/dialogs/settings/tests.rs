@@ -174,6 +174,10 @@ async fn the_app_is_checked_for_updates_and_updated(cx: &mut TestAppContext) {
     assert!(!app.shows(cx, "Download and install"));
     let state = app.backend.app_update().expect("status").state;
     assert!(matches!(state, AppUpdateState::ReadyToInstall { .. }));
+    // Closing only puts UDM into the tray, so quitting is offered here, and asks as
+    // everywhere: the sample world is at work.
+    app.click(cx, "Quit and install");
+    assert!(app.shows(cx, "Quit UDM"));
 }
 
 /// The app looks for updates by itself, also just before somebody opens this.

@@ -169,6 +169,14 @@ impl AppUpdate {
                 .main_off(busy, &tokens(cx))
                 .on_click(cx.listener(|update, _, window, cx| update.start(Work::Install, window, cx)))
         });
+        // Closing leaves UDM in the tray, perhaps for weeks.
+        let quit = matches!(status.state, AppUpdateState::ReadyToInstall { .. }).then(|| {
+            Button::new("quit-and-install")
+                .primary()
+                .caption("Quit and install")
+                .main_off(busy, &tokens(cx))
+                .on_click(|_, window, cx| crate::nav::quit(window, cx))
+        });
         let check = (!matches!(status.state, AppUpdateState::NotConfigured)).then(|| {
             Button::new("check-app")
                 .caption("Check now")
@@ -195,7 +203,7 @@ impl AppUpdate {
                             .child(div().text_body().font_weight(FontWeight::MEDIUM).child(headline))
                             .child(div().text_support().text_color(t.fg_muted).child(line)),
                     )
-                    .child(div().flex().flex_none().gap(dp(8.0)).children(check).children(install)),
+                    .child(div().flex().flex_none().gap(dp(8.0)).children(check).children(install).children(quit)),
             )
             .children(notes.filter(|notes| !notes.is_empty()).map(|notes| {
                 div()

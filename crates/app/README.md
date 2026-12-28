@@ -56,7 +56,8 @@ uses the in-memory one in `src/demo/`, touches nothing, and the title bar says
   that is never shown.
 - When Windows shuts down or logs off, gpui runs its quit callbacks and ends the
   process; `app.rs` closes the engine there, at once, and meanwhile asks Windows to
-  wait (`system::hold_shutdown`). A panic is written to the log.
+  wait (`system::hold_shutdown`), which it does only for a window that is not in
+  the tray. A panic is written to the log.
 
 ## The window
 

@@ -67,7 +67,7 @@ impl<B: udm_api::Backend> App<B> {
         let shown = tray.clone();
         cx.update(|cx| {
             crate::app::init(backend.clone(), None, cx);
-            let autostart = Some(Rc::new(StandInAutostart::default()) as Rc<dyn Autostart>);
+            let autostart = Some(Arc::new(StandInAutostart::default()) as Arc<dyn Autostart>);
             cx.set_global(Desktop { tray: shown, autostart });
             // Things are where they belong from the first frame on.
             crate::theme::set_system(System { reduce_motion: true, ..System::default() }, cx);
