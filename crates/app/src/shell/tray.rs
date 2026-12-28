@@ -175,6 +175,7 @@ mod tests {
             kind,
             subject: subject.into(),
             collection: None,
+            person: None,
             state,
             started: 0,
             finished: None,
