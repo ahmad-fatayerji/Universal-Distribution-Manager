@@ -2480,7 +2480,7 @@ checksum = "93e3af942408868f6934a7b85134a3230832b9977cf66125df2f9edcfce4ddcc"
 dependencies = [
  "bitflags 1.3.2",
  "ignore",
- "walkdir 2.5.1",
+ "walkdir",
 ]
 
 [[package]]
@@ -4005,7 +4005,7 @@ dependencies = [
  "memchr",
  "regex-automata",
  "same-file",
- "walkdir 2.5.1",
+ "walkdir",
  "winapi-util",
 ]
 
@@ -4467,7 +4467,7 @@ dependencies = [
  "jni-sys 0.3.1",
  "log",
  "thiserror 1.0.69",
- "walkdir 2.5.1",
+ "walkdir",
  "windows-sys 0.45.0",
 ]
 
@@ -5493,7 +5493,7 @@ dependencies = [
  "notify-types",
  "objc2-core-foundation",
  "objc2-core-services",
- "walkdir 2.5.1",
+ "walkdir",
  "windows-sys 0.101.0",
  "xxhash-rust",
 ]
@@ -7291,7 +7291,7 @@ checksum = "e98f580cf7a2863aeb6827800283f52cbe6fb3f3bb7c1843783f903c16dcb8ad"
 dependencies = [
  "rust-embed-impl",
  "rust-embed-utils",
- "walkdir 2.5.1",
+ "walkdir",
 ]
 
 [[package]]
@@ -7306,7 +7306,7 @@ dependencies = [
  "rust-embed-utils",
  "shellexpand",
  "syn 2.0.119",
- "walkdir 2.5.1",
+ "walkdir",
 ]
 
 [[package]]
@@ -7317,7 +7317,7 @@ checksum = "915e33dccbe7deb2b8a342dc4c517503fe85e0230ddbae40a4fb0220493dad9b"
 dependencies = [
  "globset",
  "sha2",
- "walkdir 2.5.1",
+ "walkdir",
 ]
 
 [[package]]
@@ -8844,6 +8844,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "udm-bench"
+version = "0.1.0"
+dependencies = [
+ "rayon",
+ "tempfile",
+ "udm-core",
+ "udm-delta",
+ "udm-patch",
+]
+
+[[package]]
 name = "udm-cli"
 version = "0.1.0"
 dependencies = [
@@ -8868,6 +8879,7 @@ dependencies = [
  "globset",
  "postcard",
  "proptest",
+ "rayon",
  "serde",
  "serde_json",
  "tempfile",
@@ -8881,13 +8893,13 @@ dependencies = [
 name = "udm-delta"
 version = "0.1.0"
 dependencies = [
- "parking_lot 0.13.0",
  "proptest",
  "rayon",
  "serde",
  "tempfile",
  "tracing",
  "udm-core",
+ "udm-platform",
  "zstd",
 ]
 
@@ -8924,7 +8936,8 @@ dependencies = [
  "crossbeam-channel",
  "notify",
  "parking_lot 0.13.0",
- "serde",
+ "proptest",
+ "serde_json",
  "tempfile",
  "tracing",
  "udm-core",
@@ -8937,9 +8950,9 @@ name = "udm-manifest"
 version = "0.1.0"
 dependencies = [
  "blake3",
- "crossbeam-channel",
- "notify",
+ "fastcdc",
  "parking_lot 0.13.0",
+ "postcard",
  "proptest",
  "rayon",
  "rusqlite",
@@ -8949,7 +8962,6 @@ dependencies = [
  "tracing",
  "udm-core",
  "udm-platform",
- "walkdir 3.1.1",
  "zstd",
 ]
 
@@ -8957,17 +8969,14 @@ dependencies = [
 name = "udm-network"
 version = "0.1.0"
 dependencies = [
- "futures",
  "iroh",
  "parking_lot 0.13.0",
+ "postcard",
  "proptest",
- "rand 0.10.5",
  "serde",
- "tempfile",
  "tokio",
  "tracing",
  "udm-core",
- "udm-platform",
  "zstd",
 ]
 
@@ -8975,16 +8984,13 @@ dependencies = [
 name = "udm-patch"
 version = "0.1.0"
 dependencies = [
- "blake3",
  "proptest",
  "rayon",
  "serde",
  "tempfile",
- "tracing",
  "udm-core",
  "udm-delta",
  "udm-platform",
- "zstd",
 ]
 
 [[package]]
@@ -9000,16 +9006,18 @@ dependencies = [
 name = "udm-sharing"
 version = "0.1.0"
 dependencies = [
+ "aes-gcm",
  "ed25519-dalek",
  "keyring",
+ "keyring-core",
  "parking_lot 0.13.0",
+ "pbkdf2",
  "proptest",
  "rand 0.10.5",
  "serde",
- "serde_json",
- "tempfile",
- "tracing",
+ "sha2",
  "udm-core",
+ "zeroize",
 ]
 
 [[package]]
@@ -9025,6 +9033,7 @@ dependencies = [
  "tracing",
  "udm-core",
  "udm-platform",
+ "uuid",
  "zstd",
 ]
 
@@ -9050,9 +9059,11 @@ dependencies = [
  "semver",
  "serde",
  "serde_json",
+ "sha2",
  "tempfile",
  "tracing",
  "udm-core",
+ "udm-platform",
  "ureq",
  "zstd",
 ]
@@ -9363,18 +9374,6 @@ checksum = "b42e295b7452c4604982280d8586001fcad9b8b201cac67bca9771e7a7475403"
 dependencies = [
  "same-file",
  "winapi-util",
-]
-
-[[package]]
-name = "walkdir"
-version = "3.1.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d99cfc326f8bdfc7d9b8db9c2f02873a493eb56853f75a568893b4a9eaa843c2"
-dependencies = [
- "cc",
- "libc",
- "same-file",
- "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -10991,7 +10990,7 @@ dependencies = [
  "log",
  "pathfinder_geometry",
  "pathfinder_simd",
- "walkdir 2.5.1",
+ "walkdir",
  "winapi",
  "yeslogic-fontconfig-sys",
 ]
@@ -11016,7 +11015,7 @@ dependencies = [
  "log",
  "pathfinder_geometry",
  "pathfinder_simd",
- "walkdir 2.5.1",
+ "walkdir",
  "winapi",
  "yeslogic-fontconfig-sys",
 ]
