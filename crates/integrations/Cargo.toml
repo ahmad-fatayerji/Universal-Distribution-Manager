@@ -12,15 +12,16 @@ udm-platform.workspace = true
 crossbeam-channel.workspace = true
 notify.workspace = true
 parking_lot.workspace = true
-serde.workspace = true
+serde_json.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
 udm-core = { workspace = true, features = ["testkit"] }
 tempfile.workspace = true
+proptest.workspace = true
 
 [lints]
 workspace = true
 
 [target.'cfg(windows)'.dependencies]
-windows = { workspace = true, features = ["Win32_System_Registry", "Win32_Foundation"] }
+windows = { workspace = true, features = ["Win32_System_Registry", "Win32_Foundation", "Win32_Storage_FileSystem"] }
