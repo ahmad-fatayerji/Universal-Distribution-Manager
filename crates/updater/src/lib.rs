@@ -29,7 +29,10 @@ pub use bundle::{pack, unpack};
 pub use client::{AvailableUpdate, CheckOutcome, StagedUpdate, Updater, recovery_command};
 pub use fetch::UpdateSource;
 pub use install::{Applied, ApplyRequest, Layout, Running, Startup, apply, confirm_started, recover};
-pub use release::{Artifact, Channel, ReleaseKeys, ReleaseManifest, digest_file, sign_manifest, verify_manifest};
+pub use release::{
+    Artifact, Channel, ReleaseKeys, ReleaseManifest, SealedRelease, digest_file, open_release, seal_release,
+    sign_manifest, verify_manifest,
+};
 
 /// File name of the application's executable inside the installation.
 pub const APP_EXE: &str = if cfg!(windows) { "udm.exe" } else { "udm" };

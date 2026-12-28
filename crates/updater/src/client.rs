@@ -11,7 +11,7 @@ use udm_core::{Error, ErrorKind, OpContext, Result};
 use crate::UPDATER_EXE;
 use crate::fetch::UpdateSource;
 use crate::install::{Layout, write_durably};
-use crate::release::{Channel, MAX_MANIFEST_BYTES, MAX_SIGNATURE_BYTES, ReleaseKeys, ReleaseManifest, verify_manifest};
+use crate::release::{Channel, MAX_RELEASE_BYTES, ReleaseKeys, ReleaseManifest, open_release};
 
 /// Result of asking for a newer release.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -43,6 +43,12 @@ pub struct StagedUpdate {
     pub artifact: PathBuf,
 }
 
+struct Offer {
+    manifest: ReleaseManifest,
+    bytes: Vec<u8>,
+    signature: Vec<u8>,
+}
+
 /// The application side of self-updating.
 pub struct Updater {
     keys: ReleaseKeys,
@@ -58,39 +64,84 @@ impl Updater {
         Self { keys, source, layout, current }
     }
 
-    /// Fetches and verifies the channel's release manifest. A release older
-    /// than the installed one, or older than one seen before (a replayed
-    /// manifest), is refused unless `allow_downgrade`.
+    /// What a channel publishes, verified.
+    fn offer(&self, channel: Channel) -> Result<Offer> {
+        let file = self.source.small(channel, &channel.file_name(), MAX_RELEASE_BYTES)?;
+        let sealed = open_release(&self.keys, &file)?;
+        if sealed.manifest.channel != channel {
+            return Err(Error::new(ErrorKind::Unauthorized, "the release belongs to a different channel"));
+        }
+        let (bytes, signature) = (sealed.bytes.to_vec(), sealed.signature.to_vec());
+        Ok(Offer { manifest: sealed.manifest, bytes, signature })
+    }
+
+    /// Fetches and verifies the newest release of the channel; who follows early
+    /// versions is offered the newer of the early and the finished one, and one
+    /// of the two may not exist yet. A release older than the installed one, or
+    /// older than one seen before (a replayed manifest), is refused unless
+    /// `allow_downgrade`.
     pub fn check(&self, channel: Channel, allow_downgrade: bool, ctx: &OpContext) -> Result<CheckOutcome> {
         if self.keys.is_empty() {
             return Ok(CheckOutcome::NotConfigured);
         }
-        ctx.check()?;
-        let bytes = self.source.small(&channel.manifest_name(), MAX_MANIFEST_BYTES)?;
-        let signature = self.source.small(&channel.signature_name(), MAX_SIGNATURE_BYTES)?;
-        let manifest = verify_manifest(&self.keys, &bytes, &signature)?;
-        if manifest.channel != channel {
-            return Err(Error::new(ErrorKind::Unauthorized, "the release belongs to a different channel"));
+        let followed: &[Channel] = match channel {
+            Channel::Stable => &[Channel::Stable],
+            Channel::Beta => &[Channel::Stable, Channel::Beta],
+        };
+        let mut offers = Vec::new();
+        let (mut missing, mut unreachable) = (None, None);
+        for &from in followed {
+            ctx.check()?;
+            match self.offer(from) {
+                Ok(offer) => offers.push(offer),
+                Err(error) if error.kind() == ErrorKind::NotFound => missing = Some(error),
+                Err(error) if error.kind() == ErrorKind::Network => unreachable = Some(error),
+                Err(error) => return Err(error),
+            }
         }
+
+        let mut newest: Option<Offer> = None;
+        let mut refused = None;
+        for offer in offers {
+            let Offer { manifest: ReleaseManifest { channel, version, .. }, .. } = &offer;
+            let seen = self.highest_seen(*channel);
+            if !allow_downgrade {
+                let older = if self.current.cmp_precedence(version).is_gt() {
+                    Some("the offered release is older than the installed version")
+                } else if seen.as_ref().is_some_and(|seen| seen.cmp_precedence(version).is_gt()) {
+                    Some("the offered release is older than one offered before")
+                } else {
+                    None
+                };
+                if let Some(why) = older {
+                    refused = Some(Error::new(ErrorKind::Conflict, why));
+                    continue;
+                }
+            }
+            if seen.as_ref().is_none_or(|seen| version.cmp_precedence(seen).is_gt()) {
+                self.remember(*channel, version)?;
+            }
+            if newest.as_ref().is_none_or(|best| version.cmp_precedence(&best.manifest.version).is_gt()) {
+                newest = Some(offer);
+            }
+        }
+
+        // What could not be asked may hold something newer: only an update that
+        // was found counts then, never "there is none".
+        let newer = |offer: &Offer| !offer.manifest.version.cmp_precedence(&self.current).is_eq();
+        let Some(Offer { manifest, bytes, signature }) = newest.filter(|offer| unreachable.is_none() || newer(offer))
+        else {
+            return match unreachable.or(refused).or(missing) {
+                Some(error) => Err(error),
+                None => Ok(CheckOutcome::UpToDate),
+            };
+        };
         let version = &manifest.version;
-        let seen = self.highest_seen(channel);
-        let newer_than = |other: &Version| version.cmp_precedence(other).is_gt();
-        if !allow_downgrade {
-            if self.current.cmp_precedence(version).is_gt() {
-                return Err(Error::new(ErrorKind::Conflict, "the offered release is older than the installed version"));
-            }
-            if seen.as_ref().is_some_and(|seen| seen.cmp_precedence(version).is_gt()) {
-                return Err(Error::new(ErrorKind::Conflict, "the offered release is older than one offered before"));
-            }
-        }
-        if seen.as_ref().is_none_or(newer_than) {
-            self.remember(channel, version)?;
-        }
         if version.cmp_precedence(&self.current).is_eq() {
             return Ok(CheckOutcome::UpToDate);
         }
         manifest.check_minimum(&self.current)?;
-        let downgrade = !newer_than(&self.current);
+        let downgrade = !version.cmp_precedence(&self.current).is_gt();
         let failed_before = self.layout.failed_version().as_ref() == Some(version);
         let update = AvailableUpdate { manifest, downgrade, failed_before, bytes, signature };
         Ok(CheckOutcome::Available(Box::new(update)))
@@ -105,7 +156,8 @@ impl Updater {
         let _lock = self.layout.lock()?;
         // Manifest and artifact must never be a mixture of two releases.
         self.layout.clear_staged()?;
-        let artifact = self.source.artifact(&update.manifest.artifact, &self.layout.downloads(), ctx)?;
+        let manifest = &update.manifest;
+        let artifact = self.source.artifact(manifest.channel, &manifest.artifact, &self.layout.downloads(), ctx)?;
         write_durably(&self.layout.signature(), &update.signature)?;
         write_durably(&self.layout.manifest(), &update.bytes)?;
         Ok(StagedUpdate { version: update.manifest.version.clone(), downgrade: update.downgrade, artifact })

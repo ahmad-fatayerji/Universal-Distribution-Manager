@@ -43,13 +43,32 @@ fn keys_bundles_and_signatures_fit_together() {
     let signed = run(&[&sign[..], &more[..]].concat());
     assert!(signed.status.success(), "{signed:?}");
 
-    let bytes = fs::read(folder.join("out/udm-beta.json")).unwrap();
-    let signature = fs::read(folder.join("out/udm-beta.json.sig")).unwrap();
-    let manifest = verify_manifest(&ReleaseKeys::parse(&public).unwrap(), &bytes, &signature).unwrap();
+    let bytes = fs::read(folder.join("out/udm-beta.release")).unwrap();
+    let manifest = open_release(&ReleaseKeys::parse(&public).unwrap(), &bytes).unwrap().manifest;
     assert_eq!((manifest.version.to_string().as_str(), manifest.channel), ("1.2.3", Channel::Beta));
     assert_eq!(manifest.notes, "Faster.\nSafer.");
     assert_eq!(manifest.minimum_version.unwrap().to_string(), "1.0.0");
     assert_eq!(manifest.artifact, digest_file(&folder.join("udm-1.2.3.udmapp")).unwrap());
+
+    let check = |keys: &str| {
+        Command::new(env!("CARGO_BIN_EXE_udm-release-sign"))
+            .args(["verify", "out/udm-beta.release"])
+            .current_dir(folder)
+            .env("UDM_RELEASE_PUBLIC_KEY", keys)
+            .output()
+            .unwrap()
+    };
+    assert_eq!(text(&check(&public)), "beta 1.2.3");
+    assert!(!check(&"0".repeat(64)).status.success());
+    // Versions compare as they do in an installation.
+    for (version, than, word) in [
+        ("0.1.0-beta.10", "0.1.0-beta.9", "newer"),
+        ("0.1.0", "0.1.0-beta.10", "newer"),
+        ("0.1.0-beta.1", "0.1.0", "older"),
+        ("0.2.0-beta.1", "0.2.0-beta.1", "same"),
+    ] {
+        assert_eq!(text(&run(&["newer", version, than])), word, "{version} against {than}");
+    }
 
     // The private key appears nowhere, not even when it is refused.
     fs::write(&key, format!("{private}ff")).unwrap();

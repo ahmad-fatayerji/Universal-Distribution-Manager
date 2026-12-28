@@ -138,6 +138,20 @@ fn change_record(engine: &Inner, change: impl FnOnce(&mut Record)) -> Result<()>
     Ok(())
 }
 
+/// What is followed, as `Stable` or `Development`: what was chosen, and without
+/// a choice what goes with the running version.
+fn follows(choice: Option<Channel>, running: &Version) -> Channel {
+    match choice {
+        Some(Channel::Stable) => Channel::Stable,
+        None if running.pre.is_empty() => Channel::Stable,
+        _ => Channel::Development,
+    }
+}
+
+fn followed(settings: &Settings) -> Channel {
+    follows(settings.app_channel, &current())
+}
+
 /// Whether a remembered release is still of interest.
 fn applies(release: &Release, channel: Channel) -> bool {
     release.channel == channel && Version::parse(&release.version).is_ok_and(|version| version != current())
@@ -155,18 +169,19 @@ fn is_wanted(staged: &Staged, settings: &Settings) -> bool {
 fn channel_of(channel: Channel) -> udm_updater::Channel {
     match channel {
         Channel::Stable => udm_updater::Channel::Stable,
-        Channel::Development => udm_updater::Channel::Beta,
-        Channel::Nightly => udm_updater::Channel::Nightly,
+        Channel::Development | Channel::Nightly => udm_updater::Channel::Beta,
     }
 }
 
 pub(crate) fn status(engine: &Inner) -> Result<AppUpdateStatus> {
     let version = current().to_string();
-    if keys(engine)?.is_empty() {
-        return Ok(AppUpdateStatus { current: version, last_checked: None, state: AppUpdateState::NotConfigured });
-    }
     let settings = engine.settings()?;
-    let channel = settings.app_channel;
+    let channel = followed(&settings);
+    let early = channel != Channel::Stable;
+    if keys(engine)?.is_empty() {
+        let state = AppUpdateState::NotConfigured;
+        return Ok(AppUpdateStatus { current: version, last_checked: None, state, early });
+    }
     let record = read_record(engine);
     let state = if let Some(staged) = ready(&record, channel).filter(|staged| is_wanted(staged, &settings)) {
         AppUpdateState::ReadyToInstall { version: staged.release.version.clone(), notes: staged.release.notes.clone() }
@@ -179,7 +194,7 @@ pub(crate) fn status(engine: &Inner) -> Result<AppUpdateStatus> {
     } else {
         AppUpdateState::UpToDate
     };
-    Ok(AppUpdateStatus { current: version, last_checked: record.last_checked, state })
+    Ok(AppUpdateStatus { current: version, last_checked: record.last_checked, state, early })
 }
 
 /// Asks the release channel and remembers the answer.
@@ -246,7 +261,7 @@ fn fetch(
 /// Checks, and downloads if the settings ask for that.
 fn check_job(engine: &Inner, updater: &Updater, job: &JobContext) -> Result<JobOutcome> {
     let settings = engine.settings()?;
-    let channel = settings.app_channel;
+    let channel = followed(&settings);
     let Some(update) = look(engine, updater, channel, &job.ctx)? else { return Ok(JobOutcome::Done) };
     // One that did not start before is left for the user to decide about.
     let automatic = settings.app_updates == AppUpdatePolicy::Download && !update.failed_before;
@@ -283,7 +298,7 @@ pub(crate) fn check(engine: &Arc<Inner>) -> Result<JobId> {
 /// Downloads the newest release; it is installed when the app closes.
 pub(crate) fn install(engine: &Arc<Inner>) -> Result<JobId> {
     start_job(engine, Some(install), |engine, updater, job| {
-        let channel = engine.settings()?.app_channel;
+        let channel = followed(&engine.settings()?);
         if ready(&read_record(engine), channel).is_some() {
             change_record(engine, |record| record.staged.iter_mut().for_each(|staged| staged.requested = true))?;
             return Ok(JobOutcome::Done);
@@ -331,7 +346,7 @@ pub(crate) fn on_open(engine: &Arc<Inner>) -> Result<()> {
 
 /// Looks again when the channel changed or looking was switched on.
 pub(crate) fn settings_changed(engine: &Arc<Inner>, before: &Settings, after: &Settings) {
-    let channel = before.app_channel != after.app_channel;
+    let channel = followed(before) != followed(after);
     if channel || before.app_updates != after.app_updates {
         engine.emit(Event::AppUpdateChanged);
     }
@@ -370,7 +385,7 @@ pub(crate) fn handoff(engine: &Inner) -> Option<Command> {
         let Some(updater) = updater(engine)? else { return Ok(None) };
         let settings = engine.settings()?;
         let record = read_record(engine);
-        let Some(staged) = ready(&record, settings.app_channel) else { return Ok(None) };
+        let Some(staged) = ready(&record, followed(&settings)) else { return Ok(None) };
         if !is_wanted(staged, &settings) || !engine.jobs.is_idle(None) {
             return Ok(None);
         }
@@ -388,6 +403,21 @@ pub(crate) fn handoff(engine: &Inner) -> Option<Command> {
 mod tests {
     use super::*;
     use crate::testing::TestEngine;
+
+    #[test]
+    fn an_early_version_follows_early_versions_until_told_otherwise() {
+        use Channel::{Development, Nightly, Stable};
+        let version = |text| Version::parse(text).unwrap();
+        for (choice, running, follows_it) in [
+            (None, "0.1.0-beta.1", Development),
+            (None, "0.1.0", Stable),
+            (Some(Stable), "0.1.0-beta.1", Stable),
+            (Some(Development), "0.1.0", Development),
+            (Some(Nightly), "0.1.0", Development),
+        ] {
+            assert_eq!(follows(choice, &version(running)), follows_it, "{choice:?} on {running}");
+        }
+    }
 
     #[test]
     fn an_app_that_stays_open_looks_again_after_a_day() {

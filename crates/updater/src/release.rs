@@ -16,16 +16,20 @@ const PRODUCT: &str = "udm";
 pub(crate) const PLATFORM: &str = "windows-x64";
 pub(crate) const MAX_MANIFEST_BYTES: u64 = 256 * 1024;
 pub(crate) const MAX_SIGNATURE_BYTES: u64 = 1024;
+pub(crate) const MAX_RELEASE_BYTES: u64 = MAX_SIGNATURE_BYTES + 1 + MAX_MANIFEST_BYTES;
 pub(crate) const MAX_ARTIFACT_BYTES: u64 = 1024 * 1024 * 1024;
 
-/// Which stream of releases to follow.
+/// Which stream of releases a release belongs to. The signed manifest names it,
+/// so that an early version can never pass for a finished one.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Channel {
+    /// Finished versions.
     #[default]
     Stable,
+    /// Early versions, for trying out. Who follows them is offered finished
+    /// versions too.
     Beta,
-    Nightly,
 }
 
 impl Channel {
@@ -33,18 +37,13 @@ impl Channel {
         match self {
             Self::Stable => "stable",
             Self::Beta => "beta",
-            Self::Nightly => "nightly",
         }
     }
 
-    /// Name of the manifest among the files of a release.
-    pub fn manifest_name(self) -> String {
-        format!("udm-{}.json", self.name())
-    }
-
-    /// Name of the manifest's signature.
-    pub fn signature_name(self) -> String {
-        format!("udm-{}.json.sig", self.name())
+    /// Name of the signed description among the files of a release
+    /// ([`seal_release`]).
+    pub fn file_name(self) -> String {
+        format!("udm-{}.release", self.name())
     }
 }
 
@@ -195,6 +194,31 @@ pub fn verify_manifest(keys: &ReleaseKeys, bytes: &[u8], signature: &[u8]) -> Re
         .map_err(|e| Error::malformed(format!("the release description could not be read: {e}")))?;
     manifest.validate()?;
     Ok(manifest)
+}
+
+/// The one file that is published to describe a release: the signature in hex,
+/// a line break, then the manifest's exact bytes. One file, so that whoever
+/// reads it while it is being replaced never gets the signature of one release
+/// with the description of another, which would look like damage.
+pub fn seal_release(manifest: &ReleaseManifest, key: &SigningKey) -> Result<Vec<u8>> {
+    let (bytes, signature) = sign_manifest(manifest, key)?;
+    Ok([signature.as_bytes(), b"\n", &bytes].concat())
+}
+
+/// A published description whose signature holds, and its two parts as the
+/// updater keeps them.
+pub struct SealedRelease<'a> {
+    pub manifest: ReleaseManifest,
+    pub bytes: &'a [u8],
+    pub signature: &'a [u8],
+}
+
+/// Reads and verifies the file that [`seal_release`] writes.
+pub fn open_release<'a>(keys: &ReleaseKeys, file: &'a [u8]) -> Result<SealedRelease<'a>> {
+    let end = file.iter().position(|&b| b == b'\n').unwrap_or(file.len());
+    let (signature, rest) = file.split_at(end);
+    let bytes = rest.get(1..).unwrap_or_default();
+    Ok(SealedRelease { manifest: verify_manifest(keys, bytes, signature)?, bytes, signature })
 }
 
 /// Both hashes and the length of a stream, computed in one pass.

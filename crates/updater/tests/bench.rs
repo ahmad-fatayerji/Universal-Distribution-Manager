@@ -85,10 +85,8 @@ fn steps_of_an_update() {
     let public: String = key.verifying_key().as_bytes().iter().map(|b| format!("{b:02x}")).collect();
     let artifact = digest_file(&bundle).unwrap();
     let manifest = ReleaseManifest::new(Version::new(2, 0, 0), Channel::Stable, String::new(), artifact);
-    let (json, signature) = sign_manifest(&manifest, &key).unwrap();
     let address = serve(vec![
-        ("udm-stable.json".into(), json),
-        ("udm-stable.json.sig".into(), signature.into_bytes()),
+        ("udm-stable.release".into(), seal_release(&manifest, &key).unwrap()),
         ("udm-2.0.0.udmapp".into(), bytes),
     ]);
     rate("limit: the same server read from a socket", packed, 5, || {

@@ -63,6 +63,7 @@ impl State {
             settings: Settings { sharing_enabled: !empty, ..Settings::default() },
             app_update: AppUpdateStatus {
                 current: env!("CARGO_PKG_VERSION").into(),
+                early: false,
                 last_checked: Some(NOW - 3 * DAY),
                 state: AppUpdateState::UpToDate,
             },
