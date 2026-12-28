@@ -75,7 +75,7 @@ impl RenderOnce for DataBar {
             Segment::Here => t.thread,
             // Not the accent: nothing is fetched for it.
             Segment::Kept => t.fg,
-            Segment::Other => t.calm,
+            Segment::Other => t.border_strong,
             Segment::Free => t.surface_sunken,
         };
         let total: u64 = self.parts.iter().map(|(_, _, bytes)| *bytes).fold(0, u64::saturating_add);

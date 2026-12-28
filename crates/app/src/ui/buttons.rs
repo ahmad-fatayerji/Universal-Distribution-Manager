@@ -2,7 +2,7 @@
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::Icon;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
 use gpui_kit::component::menu::PopupMenuItem;
 use gpui_kit::*;
 
@@ -17,6 +17,14 @@ pub fn neutral_button(id: impl Into<ElementId>, label: impl Into<SharedString>) 
 /// The one button in the accent that a view may have.
 pub fn main_button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Button {
     neutral_button(id, label).primary().font_weight(FontWeight::SEMIBOLD)
+}
+
+/// Gets a version, in a row that must not shout: the accent as a tint.
+pub fn get_button(id: impl Into<ElementId>, label: impl Into<SharedString>, cx: &App) -> Button {
+    let t = tokens(cx);
+    let tint = ButtonCustomVariant::new(cx).foreground(t.on_tile).hover(t.tile_hover).active(t.tile_border);
+    // The variant would thin its own colour out to a fifth.
+    neutral_button(id, label).custom(tint).bg(t.tile).border_1().border_color(t.tile_border)
 }
 
 /// No fill and no outline until the pointer is on it, muted, with a glyph.
@@ -34,8 +42,7 @@ pub fn quiet_button(id: impl Into<ElementId>, glyph: Option<IconName>, label: &'
             .text_body()
             .text_color(t.fg_muted)
             .font_weight(FontWeight::MEDIUM)
-            // In the colour of the words.
-            .children(glyph.map(|glyph| Icon::new(glyph).size(dp(16.0))))
+            .children(glyph.map(|glyph| Icon::new(glyph).size(dp(16.0)).text_color(t.accent_text)))
             .child(label),
     )
 }

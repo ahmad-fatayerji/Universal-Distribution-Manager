@@ -66,6 +66,9 @@ fn change(cx: &mut App, edit: impl FnOnce(&mut Settings)) {
 
 pub struct SettingsDialog {
     section: SettingsSection,
+    /// Whether another section was opened since. The first one comes with the
+    /// dialog and has no way in of its own.
+    turned: bool,
     /// Made when first shown, then kept.
     views: [Option<AnyView>; SettingsSection::ALL.len()],
     /// The whole view: a click on its ground leaves the focus in it, so that it
@@ -79,12 +82,13 @@ pub struct SettingsDialog {
 impl SettingsDialog {
     pub fn new(section: SettingsSection, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let entries = std::array::from_fn(|_| cx.focus_handle());
-        let mut dialog = Self { section, views: Default::default(), ground: cx.focus_handle(), entries };
+        let mut dialog = Self { section, turned: false, views: Default::default(), ground: cx.focus_handle(), entries };
         dialog.show(section, window, cx);
         dialog
     }
 
     fn show(&mut self, section: SettingsSection, window: &mut Window, cx: &mut Context<Self>) {
+        self.turned |= section != self.section;
         self.section = section;
         self.views[section as usize].get_or_insert_with(|| match section {
             SettingsSection::General => cx.new(|cx| general::GeneralSettings::new(window, cx)).into(),
@@ -137,11 +141,11 @@ impl SettingsDialog {
                 .focus_visible(move |s| s.shadow(ring))
                 .on_click(cx.listener(move |dialog, _, window, cx| dialog.show(section, window, cx)))
                 .map(|entry| match on {
-                    true => entry.bg(fill).font_weight(FontWeight::MEDIUM),
+                    true => entry.bg(t.tile).font_weight(FontWeight::MEDIUM),
                     false => entry.text_color(t.fg_muted),
                 })
                 // Above the content the names alone fit in one line.
-                .children((!narrow).then(|| icon(glyph(section), 18.0, if on { t.fg } else { t.fg_muted })))
+                .children((!narrow).then(|| icon(glyph(section), 18.0, if on { t.on_tile } else { t.fg_muted })))
                 .child(section.label())
         });
         let bar = (!narrow).then(|| self.bar(window, cx));
@@ -199,9 +203,11 @@ impl SettingsDialog {
             .size_full()
             .overflow_y_scrollbar()
             .child(div().px(dp(pad)).pb(dp(pad)).children(self.views[at].clone()));
-        let content =
-            motion::rise_in(("settings-section", at), div().size_full().child(content), 6.0, std::time::Duration::ZERO);
-        div().flex_1().min_h_0().w_full().child(content)
+        let content = div().size_full().child(content);
+        div().flex_1().min_h_0().w_full().map(|rows| match self.turned {
+            true => rows.child(motion::fade_in(("settings-section", at), content)),
+            false => rows.child(content),
+        })
     }
 }
 

@@ -64,8 +64,8 @@ impl RenderOnce for VersionChain {
             let piece = div().flex_none().size(dp(12.0)).rounded(dp(3.5));
             let piece = match version {
                 Version::Kept | Version::Ahead => piece.bg(t.thread),
-                Version::Installed => piece.bg(t.fg),
-                Version::Away => piece.border(px(1.5)).border_color(t.fg_faint),
+                Version::Installed => piece.bg(t.accent),
+                Version::Away => piece.border(px(1.5)).border_color(t.accent),
             };
             join.into_iter().chain([piece])
         });

@@ -22,7 +22,7 @@ use crate::ui::chain::{VersionChain, chain};
 use crate::ui::folder::{own_click, travel};
 use crate::ui::room::{Room, Step};
 use crate::ui::seam::SmallSeam;
-use crate::ui::{IconButton, Tile, dot, key_hint, neutral_button, phase_amounts};
+use crate::ui::{IconButton, Tile, dot, get_button, key_hint, neutral_button, phase_amounts};
 
 /// Rows are no higher than this, however much room there is.
 const HIGHEST: f32 = 96.0;
@@ -55,7 +55,7 @@ pub fn height(room: &Room, count: usize) -> f32 {
 /// The box of a row, the same for a folder and for what one can do without one.
 fn frame(id: impl Into<ElementId>, room: &Room, height: f32, name: String, cx: &App) -> Stateful<Div> {
     let t = tokens(cx);
-    let (hover, ring, strong, pressed) = (t.tile, t.focus_ring_inside(), t.border_strong, t.pressed);
+    let (hover, ring, line, pressed) = (t.piece_hover, t.focus_ring_inside(), t.tile_border, t.pressed);
     div()
         .id(id)
         .role(Role::ListItem)
@@ -72,7 +72,7 @@ fn frame(id: impl Into<ElementId>, room: &Room, height: f32, name: String, cx: &
         .border_color(t.border)
         .bg(t.panel)
         .cursor_pointer()
-        .hover(move |s| s.bg(hover).border_color(strong))
+        .hover(move |s| s.bg(hover).border_color(line))
         .active(move |s| s.bg(pressed))
         .focus_visible(move |s| s.shadow(ring))
 }
@@ -166,7 +166,7 @@ impl HomePage {
         };
         let action = match &job {
             Some(job) => Some(working(job, &item.name, cx)),
-            None => said.action.map(|action| button(id, action, item, transaction.as_ref())),
+            None => said.action.map(|action| button(id, action, item, transaction.as_ref(), cx)),
         };
         let second = div()
             .flex()
@@ -252,13 +252,19 @@ fn working(job: &JobInfo, folder: &str, cx: &App) -> AnyElement {
 }
 
 /// The one button of a row.
-fn button(id: CollectionId, action: Action, item: &LibraryItem, update: Option<&InterruptedUpdate>) -> AnyElement {
+fn button(
+    id: CollectionId,
+    action: Action,
+    item: &LibraryItem,
+    update: Option<&InterruptedUpdate>,
+    cx: &App,
+) -> AnyElement {
     let key = |what: &str| SharedString::from(format!("{what}-{id}"));
     let button: Button = match action {
         Action::Get { build, label, name } => {
             let full = SharedString::from(name.clone());
             let short = label != name;
-            neutral_button(key("get"), label)
+            get_button(key("get"), label, cx)
                 .accessibility_label(name)
                 .when(short, |button| button.tooltip(full))
                 .on_click(move |_, window, cx| {

@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use gpui_kit::{
     Animation, AnimationElement, AnimationExt as _, App, ElementId, Entity, IntoElement, SpringAnimation, SpringConfig,
-    Styled, Window, px,
+    Styled, Window,
 };
 
 pub const BASE: Duration = Duration::from_millis(180);
@@ -41,12 +41,6 @@ pub fn ease_out(t: f32) -> f32 {
     curve(0., 1., (low + high) / 2.)
 }
 
-fn enter(duration: Duration, delay: Duration) -> Animation {
-    let total = duration + delay;
-    let start = delay.as_secs_f32() / total.as_secs_f32();
-    Animation::new(total).with_easing(move |t| if t <= start { 0. } else { ease_out((t - start) / (1. - start)) })
-}
-
 /// What stands on a page fades in when the page opens, a moment after the frame
 /// around it is there. `part` names it; something else under another name fades in
 /// again.
@@ -55,15 +49,9 @@ pub fn content_in<E: IntoElement + Styled + 'static>(part: impl Into<ElementId>,
     content.with_animation(part, fade, |content, t| content.opacity(t))
 }
 
-/// Fades `element` in while it rises `distance` pixels into place, after
-/// `delay`, for things that come one after another.
-pub fn rise_in<E: IntoElement + Styled + 'static>(
-    id: impl Into<ElementId>,
-    element: E,
-    distance: f32,
-    delay: Duration,
-) -> AnimationElement<E> {
-    element.with_animation(id, enter(BASE, delay), move |e, t| e.relative().top(px(distance * (1. - t))).opacity(t))
+/// Fades `element` in where it stands, in place of another one.
+pub fn fade_in<E: IntoElement + Styled + 'static>(id: impl Into<ElementId>, element: E) -> AnimationElement<E> {
+    element.with_animation(id, Animation::new(BASE).with_easing(ease_out), |element, t| element.opacity(t))
 }
 
 /// Whether an element is hovered, kept across frames under its key.

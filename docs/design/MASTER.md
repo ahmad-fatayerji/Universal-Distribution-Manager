@@ -51,7 +51,7 @@ Checked in review. A screen that breaks one is not done.
 | Token | Dark | Light | Use |
 | --- | --- | --- | --- |
 | `bg` | `#1c1c1c` | `#f3f3f3` | Window, title bar |
-| `surface` | `#242424` | `#ffffff` | The folder: whole, or its new piece |
+| `surface` | `#242424` | `#ffffff` | What lies on the window |
 | `surface_raised` | `#2c2c2c` | `#ffffff` | Menus, dialogs, toasts |
 | `surface_sunken` | `#171717` | `#ebebeb` | Track of a segmented control, a toggle that is off, empty bars |
 | `button` | `#2f2f2f` | `#ffffff` | Neutral buttons, inputs, the chosen segment |
@@ -64,25 +64,30 @@ Checked in review. A screen that breaks one is not done.
 | `success` / `warning` | `#6ccb5f` / `#fce100` | `#0f7b0f` / `#9d5d00` | Dots and small glyphs only |
 | `scrim` | `#00000099` | `#00000066` | Behind dialogs |
 
-Derived tones are mixed from these, so that they follow both themes. The hex values are what comes out, for checking.
+Derived tones are mixed from these and from the accent, so that they follow both. The hex values are what comes out with Graphite, for checking.
 
 | Token | Mixed from | Dark | Light | Use |
 | --- | --- | --- | --- | --- |
 | `piece_old` | 45% `surface` in `bg` | `#202020` | `#f8f8f8` | The old piece of the folder |
 | `panel` | `surface` at 62% opacity | `#212121` on `bg` | `#fafafa` on `bg` | Rows on Home; lets the faint logo through |
-| `tile` | 5% `fg` in `surface` | `#2e2e2e` | `#f4f4f4` | Icon tiles, a row of Home under the pointer |
-| `piece_hover` | 4% `fg` in `surface` | `#2c2c2c` | `#f6f6f6` | New piece under the pointer. The old piece takes `surface` in dark, 80% `surface` in `bg` in light |
+| `tile` | 12% `accent` in `surface`, 9% in light | `#3c3c3c` | `#eaeaea` | Icon tiles, the button that gets a version, the open section in Settings |
+| `tile_hover` | 20%, 15% in light | `#4d4d4d` | `#dddddd` | That button under the pointer |
+| `tile_border` | 24%, 22% in light | `#555555` | `#cdcdcd` | Outline of a tile, and of a row of Home under the pointer |
+| `on_tile` | `accent_text`, moved toward `fg` until it has 4.5:1 on `tile_hover` | `#f0f0f0` | `#1b1b1b` | Glyphs and words on a tile |
+| `piece` | 3.5% `accent` in `surface` | `#2b2b2b` | `#f7f7f7` | The folder: whole, or its new piece |
+| `piece_border` | 14% `accent` in `border` | `#4d4d4d` | `#c9c9c9` | Outline of the folder |
+| `piece_hover` | 4% `fg` in `piece` | `#333333` | `#eeeeee` | New piece, and a row of Home, under the pointer. The old piece takes `surface` in dark, 80% `surface` in `bg` in light |
 | `hole` | dark `surface_sunken`, light 10% `fg` in `bg` | `#171717` | `#dddddd` | A stitch that is not sewn |
-| `calm` | 13% `fg` in `surface` | `#3f3f3f` | `#e1e1e1` | A seam that is done |
+| `calm` | 28% `accent` in `surface`, 24% in light | `#5d5d5d` | `#c8c8c8` | A seam that is done |
 | `thread` | 50% `fg` in `surface` | `#8a8a8a` | `#8c8c8c` | The small chain of versions |
-| `ghost` | 4% `fg` in `bg` | `#242424` | `#eaeaea` | The faint logo on the window |
-| `ghost_surface` | 3% `fg` in `surface` | `#2a2a2a` | `#f8f8f8` | The faint logo inside a folder |
+| `ghost` | 10% `accent` in `bg`, 6% in light | `#313131` | `#e6e6e6` | The faint logo on the window |
+| `ghost_surface` | 7% `accent` in `surface`, 5% in light | `#323232` | `#f4f4f4` | The faint logo inside a folder |
 
 `fg_faint` and `thread` are a little stronger than in the drawings, where they missed 4.5:1 and 3:1.
 
 ### Accent
 
-The accent marks four things and nothing else: the one main button, what is sewn, what is chosen (the 3 px bar, toggles, ticks), and links. Tiles, icons and dots of news stay neutral. Chosen in Settings; **Graphite** at the start.
+The owner wants to see their colour, "in more places and also in the background logo in the back". It comes in two strengths. **Full:** the one main button, what is sewn, what is chosen (the 3 px bar, toggles, ticks), links, the installed version in the small chain and the outline of one that can be had, the logo in the title bar, the glyphs of quiet buttons. **As a breath:** the faint logo, tiles, the button in a row that gets a version, the folder and its outline, a seam that is done. What stays neutral: text, other buttons, people, and everything that warns, which with a red accent must still be told apart by its glyph and its words. Chosen in Settings; **Graphite** at the start.
 
 | Name | Dark: `accent`, `on_accent`, `accent_text` | Light: `accent`, `on_accent`, `accent_text` |
 | --- | --- | --- |
@@ -208,15 +213,16 @@ One of each in `ui/`. A screen does not draw its own.
 
 | Piece | Measures |
 | --- | --- |
-| **Tile** | 44 square, radius 10, `tile` with a 1 px `border`, glyph 18 in `fg`; muted in quiet rows. 56 with corners of 14 and a glyph of 24 on the create and send pages (48 and 20 when tight). Glyphs come from the app's own icon set, never emoji |
+| **Tile** | 44 square, radius 10, `tile` with a 1 px `tile_border`, glyph 18 in `on_tile`; muted in quiet rows. 56 with corners of 14 and a glyph of 24 on the create and send pages (48 and 20 when tight). Glyphs come from the app's own icon set, never emoji |
 | **Neutral button** | 36 high, 18 at the sides, radius 10, `button`, outline `border` with `border_strong` below. `hover` lies over it |
+| **Get button** | the same in `tile` with an outline in `tile_border` and words in `on_tile`: gets a version from a row, where the main button would shout |
 | **Main button** | the same in `accent`, no outline. The one of a page or a piece is **big**: 44 high, 28 at the sides, in the foot at least 148 wide |
-| **Quiet button** | no fill and no outline until the pointer is on it, text `fg_muted`. Icon buttons are quiet, 36 square, with a 16 px glyph; the arrow in the tab has 22 in `fg`, as it fills only half of its box |
+| **Quiet button** | no fill and no outline until the pointer is on it, text `fg_muted`, glyph `accent_text`. Icon buttons are quiet, 36 square, with a 16 px glyph; the arrow in the tab has 22 in `fg`, as it fills only half of its box |
 | **Button that is off** | 40% opacity, and a sentence near it says what is missing |
 | **Input, dropdown** | 40 high, 14 at the sides, radius 10, `button`; when typing 2 px `accent` below. The error is a sentence below it in `danger` |
 | **Toggle** | 40 × 20, thumb 12, in an area of 36 to click; "On" or "Off" in muted text to its left |
 | **Segmented control** | track `surface_sunken`, 1 px `border`, padding 2, radius 10; segments 30 high, 16 at the sides, the chosen one `button` with an outline |
-| **Row on the window** | `row` to 96 high, radius 14, `panel` with an outline; under the pointer `tile` and `border_strong` |
+| **Row on the window** | `row` to 96 high, radius 14, `panel` with an outline; under the pointer `piece_hover` and `tile_border` |
 | **Row on a surface** | at least `row` high, no fill, a 1 px line in `border` between rows from the text line to the right; under the pointer `hover`, radius 14 |
 | **Chosen row** | `hover` and a bar of 3 at the left in `accent`, 22 from top and bottom |
 | **Menu** | `surface_raised`, radius 14, padding 8, 250 to 460 wide, 6 from what opened it, always 12 inside the window. Rows 52 high, 56 with a second line, 14 at the sides, radius 10; glyph, name, at the right a muted word or the key. Lines with 8 around them. More than eight choices: a search field on top, and it scrolls at 320 |
@@ -224,13 +230,13 @@ One of each in `ui/`. A screen does not draw its own.
 | **Toast** | centred at the lower `edge`, at least 56 high, one at a time: a sentence, a muted second one, at most one quiet button, ✕. Gone after 7 s, not while the pointer or the focus is on it |
 | **Foot** | 64 high, below the surface: at the text line a headline and one muted line, at the right the buttons, 12 apart, the main one last |
 | **Line button** | the muted line of the foot as a small button with a chevron, when it can be changed: "**Stays on this PC,** in D:\Patches ⌄" |
-| **Data bar** | 8 high, radius 4: `accent` for what must be fetched or written, `thread` for what is here, `calm` for the rest, with words below |
+| **Data bar** | 8 high, radius 4: `accent` for what must be fetched or written, `thread` for what is here, `border_strong` for the rest, with words below |
 | **Disclosure** | "▸ Details" as a quiet button; what it opens stands at the text line |
 | **Placeholder** | rows in `panel` without text, only after 200 ms |
 | **Error** | in the place of the content: a glyph in `danger`, what happened, what to do, *Try again*, *Details*. The words come from `udm_api::explain` |
 | **Drop place** | the piece itself: under dragged files its outline is 2 px in `fg` |
 
-**The faint logo** lies behind Home only: 920 square, its left 756 from the right edge of the window, its top at 8, in `ghost`. The old half of the logo is always drawn at 45% of the new one's opacity. In the title bar the small drawing (`logo-small.svg`, up to 32 px) at 18. Both are tinted with `fg`, so that they work in light.
+**The faint logo** lies behind Home only: 920 square, its left 756 from the right edge of the window, its top at 8, in `ghost`. The old half of the logo is always drawn at 45% of the new one's opacity. In the title bar the small drawing (`logo-small.svg`, up to 32 px) at 18. It is drawn in `accent_text`, so that both follow theme and accent.
 
 ## Motion
 
@@ -238,7 +244,9 @@ One of each in `ui/`. A screen does not draw its own.
 | --- | --- |
 | Pointer over a control | 100 ms |
 | Segmented control | the chosen segment glides, 180 ms |
-| Menu, toast | fade and 4 or 8 px, 120 and 180 ms. Dialog 150 ms |
+| Menu, toast | fade and 4 or 8 px, 120 and 180 ms |
+| Dialog, Settings | it and the dimmed page behind it fade in together where it stands, 180 ms, and out the same way. It does not slide, and nothing inside it moves on its own: the owner called the old way, where the box came down while its content went up, ugly |
+| Section of Settings | the bar glides, the new content fades in where it stands, 180 ms |
 | Page | its content fades in, 260 ms; the frame does not move |
 | **Row of Home to folder page** | the row grows into the folder, and its name moves into the tab: 320 ms, `1 − (1 − t)^3.4`. Back the same way |
 | Seam and pieces between two pages or states | position, angle and gap glide, 380 ms, `1 − (1 − t)^4` |

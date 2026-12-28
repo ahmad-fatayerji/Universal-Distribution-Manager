@@ -38,7 +38,7 @@ pub use brand::{Assets, ghost_logo, logo};
 // For the folder, create, send and apply pages, which are built on it next.
 #[allow(unused_imports)]
 pub use brand::ghost_in_folder;
-pub use buttons::{dialog_footer, explained_footer, main_button, menu_item, neutral_button, quiet_button};
+pub use buttons::{dialog_footer, explained_footer, get_button, main_button, menu_item, neutral_button, quiet_button};
 // For the folder, create, send and apply pages, which are built on it next.
 #[allow(unused_imports)]
 pub use buttons::{big, dropdown, line_button};

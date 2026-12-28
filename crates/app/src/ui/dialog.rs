@@ -2,7 +2,7 @@
 //! and versions look alike.
 
 use gpui_kit::component::button::Button;
-use gpui_kit::component::dialog::Dialog;
+use gpui_kit::component::dialog::{Dialog, DialogEntrance};
 use gpui_kit::*;
 
 use crate::theme::{TextRole as _, dp, tokens};
@@ -17,6 +17,9 @@ pub fn dialog_frame(dialog: Dialog, holds_work: bool, window: &Window, cx: &App)
     let pad = dp(Room::of(window).pad);
     dialog
         .centered()
+        // In place, and out the same way: the library's own way slides it down from the
+        // top edge.
+        .entrance(DialogEntrance::Fade)
         .overlay_closable(!holds_work)
         .close_button(false)
         .rounded(px(14.0))

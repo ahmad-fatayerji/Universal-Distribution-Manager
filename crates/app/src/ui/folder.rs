@@ -512,8 +512,8 @@ fn paint_plain(shape: Shape, opacity: f32, window: &mut Window, cx: &App) {
     let t = tokens(cx);
     let at = Canvas { origin: Point::default(), scale: window.rem_size() / px(16.0) };
     let outline = whole(shape.frame);
-    at.fill(&outline, t.surface.opacity(opacity), window);
-    at.line(&outline, 1.0, t.border.opacity(opacity), window);
+    at.fill(&outline, t.piece.opacity(opacity), window);
+    at.line(&outline, 1.0, t.piece_border.opacity(opacity), window);
 }
 
 impl Paint {
@@ -567,25 +567,25 @@ impl Paint {
                 let fill = match (piece, under) {
                     (0, false) => t.piece_old,
                     (0, true) => t.piece_old_hover,
-                    (_, false) => t.surface,
+                    (_, false) => t.piece,
                     (_, true) => t.piece_hover,
                 };
                 at.fill(corners, fill, window);
                 // Where the pieces touch, the seam is their only line.
                 if gap > 0.5 {
-                    at.line(corners, 1.0, t.border, window);
+                    at.line(corners, 1.0, t.piece_border, window);
                 }
             }
         }
         let outline = whole(shape.frame);
         if joined > 0.0 {
-            at.fill(&outline, t.surface.opacity(joined), window);
+            at.fill(&outline, t.piece.opacity(joined), window);
         }
         if gap <= 0.5 {
-            at.line(&outline, 1.0, t.border, window);
+            at.line(&outline, 1.0, t.piece_border, window);
             if joined < 1.0 {
                 let half = line.length / 2.0;
-                at.bar(line, -half, half, 1.0, 0.0, t.border.opacity(1.0 - joined), window);
+                at.bar(line, -half, half, 1.0, 0.0, t.piece_border.opacity(1.0 - joined), window);
             }
         }
         let style = Stitching::of(shape.flat, shape.frame.body_height());
@@ -677,7 +677,7 @@ impl Paint {
                 }
                 // One solid tone: thread and stitches lie on each other.
                 let fill = match seam {
-                    SeamState::Paused(_) => t.surface.blend(t.accent.opacity(0.5)),
+                    SeamState::Paused(_) => t.piece.blend(t.accent.opacity(0.5)),
                     _ => t.accent,
                 };
                 let reached = drawn.thread * line.length;

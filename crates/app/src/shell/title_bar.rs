@@ -27,7 +27,7 @@ pub fn title_bar(sample: bool, window: &mut Window, cx: &mut App) -> impl IntoEl
                 .gap(dp(12.0))
                 .text_support()
                 .window_control_area(WindowControlArea::Drag)
-                .child(logo(18.0, t.fg))
+                .child(logo(18.0, t.accent_text))
                 .child("UDM")
                 .when(sample, |bar| bar.child(div().text_color(t.fg_muted).child("Sample data"))),
         )
