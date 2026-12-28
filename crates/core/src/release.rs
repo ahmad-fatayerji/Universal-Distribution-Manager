@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::{BuildId, CalendarDate, CollectionId, Confidence, DeviceId, ReleaseId};
+use crate::{BuildId, CalendarDate, CollectionId, Confidence, DeviceId, ReleaseId, TrackedScope};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum Channel {
@@ -22,6 +22,9 @@ pub struct ReleaseRecord {
     /// Display name of the collection, chosen by the publisher.
     pub collection_name: String,
     pub build: BuildId,
+    /// Which files the collection tracks. Everyone who links a folder uses these
+    /// rules; with others, the same folder would have a different [`BuildId`].
+    pub scope: TrackedScope,
     /// Builds this one directly follows. Empty when unknown, more than one after
     /// a merge. This, not dates or `sequence`, is what establishes order.
     pub predecessors: Vec<BuildId>,

@@ -63,6 +63,13 @@ impl Hasher {
         self
     }
 
+    /// [`Self::update`] spread over all cores, with the same result. Worthwhile
+    /// for blocks of a few hundred KiB and more.
+    pub fn update_parallel(&mut self, bytes: &[u8]) -> &mut Self {
+        self.0.update_rayon(bytes);
+        self
+    }
+
     pub fn finish(&self) -> ContentHash {
         ContentHash(*self.0.finalize().as_bytes())
     }
@@ -93,8 +100,8 @@ pub(crate) fn parse_hex32(text: &str) -> Result<[u8; 32], ParseHexError> {
     }
     let digit = |c: u8| (c as char).to_digit(16).map(|d| d as u8).ok_or(ParseHexError);
     let mut out = [0u8; 32];
-    for (slot, pair) in out.iter_mut().zip(raw.chunks_exact(2)) {
-        *slot = digit(pair[0])? << 4 | digit(pair[1])?;
+    for (slot, [high, low]) in out.iter_mut().zip(raw.as_chunks::<2>().0) {
+        *slot = digit(*high)? << 4 | digit(*low)?;
     }
     Ok(out)
 }
@@ -203,5 +210,8 @@ mod tests {
         let data = vec![7u8; 1_000_003];
         let (hash, len) = ContentHash::of_reader(&data[..]).unwrap();
         assert_eq!((hash, len), (ContentHash::of(&data), data.len() as u64));
+        let mut hasher = Hasher::new();
+        data.chunks(300_001).for_each(|part| _ = hasher.update_parallel(part));
+        assert_eq!(hasher.finish(), hash);
     }
 }

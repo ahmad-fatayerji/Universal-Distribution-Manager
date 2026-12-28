@@ -66,7 +66,7 @@ pub struct ScanResult { pub manifest: Manifest, pub excluded_files: u64, pub exc
 /// Stable snapshot or `ErrorKind::SourceChanged`; retries files that change while being read.
 pub fn scan(root: &Path, options: &ScanOptions, ctx: &OpContext) -> Result<ScanResult>;
 
-pub trait ScanCache: Send + Sync { /* lookup and store by path + size + mtime + file id + chunking */ }
+pub trait ScanCache: Send + Sync { /* bulk recall and store by path + size + times + file id + chunking */ }
 pub struct SqliteScanCache; // open(path), one database for all folders
 
 /// Reads every byte. Ignores the cache.
@@ -168,6 +168,43 @@ pub mod packages;        // stored packages and profiles; content is owned by th
 
 Repositories on `Database` cover collections, installations, builds and manifests, version claims and relations, kept versions, profiles, release records, peers and which builds they have, jobs, and settings.
 
+### udm-engine
+
+`Engine` implements `udm_api::Backend`. It holds no logic that a lower crate could hold; it decides, combines and records. `lib.rs` only delegates to one module per use case.
+
+| Module | Responsibility |
+| --- | --- |
+| `config` | `EngineConfig { data_dir, cache_dir, keys, network, .. }`. Defaults: `%APPDATA%\UDM` (database), `%LOCALAPPDATA%\UDM` (scan cache, history, logs, app updates). Tests pass temporary folders and an in-memory key store. A lock file in `data_dir` allows one engine at a time (`ErrorKind::Busy`) |
+| `jobs` | Runs work on threads, one exclusive job per folder (others are `Queued`), pause, cancel, smoothed speed, at most ten events a second per job, history |
+| `items` | Library, adding, scanning, checking, watching folders, status |
+| `versions` | `VersionInfo` and labels from claims, relations, dates, offers and what is stored |
+| `target` | Turns an `UpdateSource` into installed version, target version and data sources |
+| `update` | Preview, install, recovery, following a publisher |
+| `packages` | Add-ons and profiles |
+| `patches` | Creating and inspecting patches, version information files |
+| `keeping` | Retention, ownership of stored chunks, clean-up, storage overview |
+| `sharing` | Identity, friends, groups, invitations, sharing, the `Host` for peers, exchange of offers and metadata |
+| `settings`, `app_update`, `diagnostics` | As named |
+
+**State of a folder.** Three facts are recorded separately: the *base build* (the version, without add-ons), the *active profile*, and the *applied build* (what the files should be: base plus enabled add-ons). They change together, in one database batch, after a transaction has finished.
+
+**Installing.** Previews are held in memory with the manifests and the plan. `install` checks that the folder still is what was previewed, then:
+
+1. `base = managed_base(scan, applied, target)`; `plan = delta::plan(base, target)` (or the plan of the patch file).
+2. Collect what must be stored in addition to the plan's blobs: with a profile, every chunk of the new base version that neither the target folder nor the store has, so that the original files can be restored offline.
+3. Write an *intent* (checkpoint: transaction id, new base, profile, applied build, version to keep) before the transaction starts.
+4. Data comes from, in this order: the patch file, the chunk store, peers. Peers deliver into the chunk store under the owner `Transaction(id)`, which makes downloads resumable.
+5. `transactions::apply` with a history sink that keeps a disappearing chunk if it belongs to a version that is to be kept, to **any other** version that is already kept, or to the originals of the profile. Leaving out the second case would silently make older kept versions unrestorable.
+6. In one batch: record the new state and dates, move ownership of the chunks from the transaction to the versions and originals, apply retention, remove the intent.
+
+On start, an intent without an interrupted transaction is settled by comparing the folder with the target: either the state is recorded after all or the intent is dropped. An interrupted transaction waits for the user's decision (`NeedsRecovery`).
+
+**Recording a folder that changed outside the app.** Without a profile the scan is the new base version. With one, a file that still has the add-on's content is not a change of the base: there the original of the previous base is kept, everywhere else the scan counts.
+
+**What others get.** Offers contain only versions of collections that were shared with that person, only complete ones, and always base versions. The blob source given to `network` answers only for chunks of offered versions: an add-on, another collection or a local change is reported as missing. The release record carries the collection's scope; whoever links a folder uses it, because with other exclusions equal folders would have different build ids. Release history overrules statements by people, so the version graph is loaded again with `VersionGraph::from_relations` whenever a signed release arrives.
+
+**Add-ons and block size.** `package::compose` needs equal chunking. Before composing, packages that were cut differently go through `Package::rechunked`.
+
 ### udm-sharing, udm-network, udm-integrations, udm-updater
 
 Used only by `udm-engine`. Their public interface is documented in each crate's `lib.rs`.
@@ -175,7 +212,7 @@ Used only by `udm-engine`. Their public interface is documented in each crate's 
 - **sharing**: device identity in the OS credential store; signed release records; groups as hash-linked signed logs with roles and revocation; invitations; `may_download(device, collection)` and similar decisions.
 - **network**: iroh endpoints, one versioned protocol, a `Host` trait that authorises every request, multi-source download with resume.
 - **integrations**: Steam discovery, version detection (launcher, executable resource, version files), folder watching with a settle period.
-- **updater**: signed application releases, verified before a separate small executable swaps the files.
+- **updater**: signed application releases, verified before a separate small executable swaps the files. The app calls `confirm_started` at every start, once its data is open, and ends or pauses all jobs before it hands over.
 
 ## Formats
 

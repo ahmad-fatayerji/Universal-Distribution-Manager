@@ -2,10 +2,11 @@
 
 use std::collections::HashSet;
 
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
-use crate::limits::{MAX_CHUNKS, MAX_FILE_BYTES, MAX_FILES};
-use crate::{BuildId, ChunkingParams, ContentHash, Error, ErrorKind, Hasher, RelPath, Result};
+use crate::limits::{MAX_CHUNKS, MAX_FILE_BYTES, MAX_FILES, MAX_PATH_BYTES};
+use crate::{BuildId, ChunkingParams, ContentHash, Error, ErrorKind, Hasher, RelPath, Result, names};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ChunkRef {
@@ -96,14 +97,22 @@ impl Manifest {
     /// empty folders, as well as every name, label, date and publisher. Equal
     /// ids therefore always mean an empty update.
     pub fn build_id(&self) -> BuildId {
+        // Hashing is several times faster in large pieces than field by field.
+        const PIECE: usize = 128 * 1024;
         let mut hasher = Hasher::with_domain("udm 2026-12 build identity v1 blake3");
-        hasher.update(&(self.files.len() as u64).to_le_bytes());
+        let mut piece = Vec::with_capacity(PIECE + 2 * MAX_PATH_BYTES);
+        piece.extend_from_slice(&(self.files.len() as u64).to_le_bytes());
         for file in &self.files {
-            hasher.update(&(file.path.as_str().len() as u64).to_le_bytes());
-            hasher.update(file.path.as_str().as_bytes());
-            hasher.update(&file.size.to_le_bytes());
-            hasher.update(file.hash.as_bytes());
+            piece.extend_from_slice(&(file.path.as_str().len() as u64).to_le_bytes());
+            piece.extend_from_slice(file.path.as_str().as_bytes());
+            piece.extend_from_slice(&file.size.to_le_bytes());
+            piece.extend_from_slice(file.hash.as_bytes());
+            if piece.len() >= PIECE {
+                hasher.update(&piece);
+                piece.clear();
+            }
         }
+        hasher.update(&piece);
         BuildId(hasher.finish().0)
     }
 
@@ -120,15 +129,20 @@ impl Manifest {
             return Err(Error::malformed("entries are not in canonical order"));
         }
 
-        let mut total = 0u64;
-        for file in &self.files {
-            total = total.checked_add(file.size).ok_or_else(|| Error::malformed("total size overflows"))?;
-            validate_file(file, &self.chunking)?;
-        }
-        self.validate_names()
+        let (files, names) = rayon::join(
+            || self.files.par_iter().with_min_len(1024).try_for_each(|file| validate_file(file, &self.chunking)),
+            || if names::all_distinct(&self.files, &self.empty_dirs) { Ok(()) } else { self.explain_names() },
+        );
+        files?;
+        self.files
+            .iter()
+            .try_fold(0u64, |total, file| total.checked_add(file.size))
+            .ok_or_else(|| Error::malformed("total size overflows"))?;
+        names
     }
 
-    fn validate_names(&self) -> Result<()> {
+    /// Finds out what is wrong with the names, if anything.
+    fn explain_names(&self) -> Result<()> {
         let mut leaves = HashSet::with_capacity(self.files.len() + self.empty_dirs.len());
         for path in self.files.iter().map(|f| &f.path).chain(&self.empty_dirs) {
             if !leaves.insert(path.collision_key()) {
@@ -167,4 +181,49 @@ fn validate_file(file: &FileEntry, chunking: &ChunkingParams) -> Result<()> {
         return bad("chunks do not add up to the file size");
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use proptest::prelude::*;
+
+    use super::*;
+
+    fn entry(path: RelPath) -> FileEntry {
+        FileEntry {
+            path,
+            size: 0,
+            hash: ContentHash::of(b""),
+            attributes: FileAttributes::default(),
+            chunks: Vec::new(),
+        }
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(2000))]
+
+        /// The fast check agrees with the plain one, including at the borders
+        /// of the parts that are checked in parallel.
+        #[test]
+        fn the_fast_name_check_agrees_with_the_plain_one(
+            files in prop::collection::btree_set("[aAbÄä-]{1,2}(/[aAbÄä.-]{1,2}x){0,3}", 0..9),
+            dirs in prop::collection::btree_set("[aAbÄä]{1,2}(/[aAb]{1,2}x){0,2}", 0..4),
+            filler in prop_oneof![9 => Just(0usize), 1 => 8180..8200usize],
+        ) {
+            let filler = (0..filler).map(|i| format!("!{:02}/{i:05}", i % 7));
+            let mut files: Vec<_> = files.into_iter().chain(filler).map(|p| entry(RelPath::parse(&p).unwrap())).collect();
+            files.sort_unstable_by(|a, b| a.path.cmp(&b.path));
+            let empty_dirs = dirs.iter().map(|p| RelPath::parse(p).unwrap()).collect();
+            let manifest = Manifest { chunking: ChunkingParams::DEFAULT, files, empty_dirs };
+            let plain = manifest.explain_names();
+            prop_assert_eq!(names::all_distinct(&manifest.files, &manifest.empty_dirs), plain.is_ok(), "{:?}", plain);
+        }
+    }
+
+    #[test]
+    fn sizes_that_overflow_are_refused() {
+        let huge = |path: &str| FileEntry { size: MAX_FILE_BYTES + 1, ..entry(RelPath::parse(path).unwrap()) };
+        let manifest = Manifest { chunking: ChunkingParams::DEFAULT, files: vec![huge("a")], empty_dirs: Vec::new() };
+        assert_eq!(manifest.validate().unwrap_err().kind(), ErrorKind::LimitExceeded);
+    }
 }

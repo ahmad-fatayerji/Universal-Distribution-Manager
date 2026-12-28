@@ -379,6 +379,10 @@ pub enum Relationship {
 #[derive(Debug, Clone, Default)]
 pub struct VersionGraph {
     relations: Vec<BuildRelation>,
+    /// Places in `relations`, by subject, ascending.
+    by_subject: HashMap<BuildId, Vec<usize>>,
+    /// Builds that something is newer than.
+    outdated: HashSet<BuildId>,
 }
 
 impl VersionGraph {
@@ -434,7 +438,11 @@ impl VersionGraph {
             (r.subject, r.kind, r.object, r.basis, r.contributor)
                 == (a, relation.kind, b, relation.basis, relation.contributor)
         };
-        if !self.relations.iter().any(duplicate) {
+        if !self.about(a).any(duplicate) {
+            if relation.kind == RelationKind::NewerThan {
+                self.outdated.insert(b);
+            }
+            self.by_subject.entry(a).or_default().push(self.relations.len());
             self.relations.push(relation);
         }
         Ok(())
@@ -461,19 +469,24 @@ impl VersionGraph {
         }
     }
 
+    /// The relations with this subject, in the order they were added.
+    fn about(&self, subject: BuildId) -> impl Iterator<Item = &BuildRelation> {
+        self.by_subject.get(&subject).into_iter().flatten().map(|&at| &self.relations[at])
+    }
+
     fn unordered(&self, a: BuildId, b: BuildId) -> impl Iterator<Item = BuildRelation> + '_ {
-        self.relations
-            .iter()
-            .filter(move |r| {
-                r.kind != RelationKind::NewerThan
-                    && ((r.subject, r.object) == (a, b) || (r.subject, r.object) == (b, a))
-            })
-            .cloned()
+        let one_way = self.about(a).filter(move |r| r.object == b);
+        let other_way = self.about(b).filter(move |r| r.object == a);
+        one_way.chain(other_way).filter(|r| r.kind != RelationKind::NewerThan).cloned()
     }
 
     /// A chain of "newer than" steps from `newer` down to `older`, each at
     /// least as strong as `basis`.
     fn path(&self, newer: BuildId, older: BuildId, basis: RelationBasis) -> Option<Vec<BuildRelation>> {
+        // The common case when a history is loaded from its start.
+        if !self.outdated.contains(&older) {
+            return None;
+        }
         let mut came_from: HashMap<BuildId, &BuildRelation> = HashMap::new();
         let mut queue = VecDeque::from([newer]);
         while let Some(at) = queue.pop_front() {
@@ -500,7 +513,7 @@ impl VersionGraph {
     }
 
     fn steps_down(&self, at: BuildId, basis: RelationBasis) -> impl Iterator<Item = &BuildRelation> {
-        self.relations.iter().filter(move |r| r.kind == RelationKind::NewerThan && r.subject == at && r.basis >= basis)
+        self.about(at).filter(move |r| r.kind == RelationKind::NewerThan && r.basis >= basis)
     }
 
     /// Two builds that both descend from a third by signed release history, and
