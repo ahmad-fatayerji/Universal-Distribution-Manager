@@ -418,3 +418,36 @@ fn access_is_denied_unless_granted_and_blocking_beats_everything() {
     assert!(!world.access(me_id, &groups).is_known(member_id));
     assert!(!world.access(me_id, &groups).may_sync_group(member_id, log.state()));
 }
+
+#[test]
+fn an_invitation_is_found_inside_a_chat_message() {
+    let host = Identity::generate();
+    let made = Invitation::create(&host, InviteScope::Friend, 2_000, Vec::new(), 1_000).unwrap();
+    let text = made.to_text();
+    let wrapped: String =
+        text.as_bytes().chunks(40).map(|line| format!("{}\r\n", str::from_utf8(line).unwrap())).collect();
+    let messages = [
+        text.clone(),
+        format!("Get versions of my folders with UDM. Open UDM, then Paste invitation:\n{text}"),
+        format!("[21:04] Alex: here you go: {}\nsee you on friday", text.to_uppercase()),
+        format!("udm1 is what it begins with \"{text}\"."),
+        format!("here:\n{wrapped}thanks and bye"),
+    ];
+    for message in messages {
+        let found = Invitation::find(&message).unwrap_or_else(|error| panic!("{error}: {message:?}"));
+        assert_eq!(found.secret_hash(), made.secret_hash());
+    }
+}
+
+#[test]
+fn looking_for_an_invitation_takes_bounded_length_and_effort() {
+    let kind = |message: &str| Invitation::find(message).unwrap_err().kind();
+    assert_eq!(kind("see you on friday"), ErrorKind::Malformed);
+    assert_eq!(kind("udm1abcdefgh and no more"), ErrorKind::Malformed);
+    assert_eq!(kind(&"a".repeat(64 * 1024 + 1)), ErrorKind::LimitExceeded);
+    // Full of beginnings, or of short words after one: given up soon.
+    let started = std::time::Instant::now();
+    assert_eq!(kind(&"udm1 ".repeat(13_000)), ErrorKind::Malformed);
+    assert_eq!(kind(&format!("udm1 {}", "ab ".repeat(21_000))), ErrorKind::Malformed);
+    assert!(started.elapsed() < std::time::Duration::from_secs(20), "{:?}", started.elapsed());
+}

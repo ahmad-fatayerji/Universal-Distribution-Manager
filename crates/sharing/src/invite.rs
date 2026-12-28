@@ -19,6 +19,12 @@ use crate::{Identity, Role};
 const PREFIX: &str = "udm1";
 /// Longest invitation text accepted, ignoring white space.
 pub const MAX_TEXT_CHARS: usize = 8 * 1024;
+/// Longest pasted message that is searched for an invitation, in bytes.
+pub const MAX_MESSAGE_BYTES: usize = 64 * 1024;
+/// Places in a message that are tried, and lines or words that are joined at
+/// each: what [`Invitation::find`] may spend on a text that only looks like one.
+const MAX_STARTS: usize = 8;
+const MAX_PIECES: usize = 256;
 pub const MAX_HINTS: usize = 8;
 pub const MAX_HINT_BYTES: usize = 256;
 const CHECKSUM: usize = 4;
@@ -140,6 +146,44 @@ impl Invitation {
         require_signer(&signed, body.inviter, INVITATION.what)?;
         check(&body)?;
         Ok(Self::assemble(signed, body))
+    }
+
+    /// The invitation in a pasted message: what stands before and after it
+    /// does not matter, nor do line breaks within it.
+    pub fn find(message: &str) -> Result<Self> {
+        if message.len() > MAX_MESSAGE_BYTES {
+            return Err(Error::new(ErrorKind::LimitExceeded, "this text is too long to hold an invitation"));
+        }
+        let lower = message.to_ascii_lowercase();
+        let mut starts = lower.match_indices(PREFIX).take(MAX_STARTS).peekable();
+        let none = match starts.peek() {
+            Some(_) => "this is not a complete UDM invitation",
+            None => "there is no invitation in this text",
+        };
+        starts.find_map(|(at, _)| Self::starting(&lower[at..])).ok_or_else(|| Error::malformed(none))
+    }
+
+    /// The invitation that `text` begins with. Its end is not marked, so it is
+    /// tried after each word or line.
+    fn starting(mut text: &str) -> Option<Self> {
+        let mut joined = String::new();
+        for _ in 0..MAX_PIECES {
+            let end = text.find(|c: char| !c.is_ascii_alphanumeric()).unwrap_or(text.len());
+            joined.push_str(&text[..end]);
+            if joined.len() > MAX_TEXT_CHARS {
+                break;
+            }
+            if let Ok(found) = Self::parse(&joined) {
+                return Some(found);
+            }
+            let next = text[end..].trim_start();
+            // Only white space breaks a line; anything else ends it.
+            if next.len() == text.len() - end {
+                break;
+            }
+            text = next;
+        }
+        None
     }
 
     pub fn inviter(&self) -> DeviceId {
