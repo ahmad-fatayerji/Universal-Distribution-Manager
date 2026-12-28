@@ -1,0 +1,40 @@
+# What `cargo deny` looks for in everything UDM is built from: known security
+# holes, licences that do not fit beside UDM's MIT licence, and crates from
+# anywhere but crates.io.
+
+[graph]
+targets = ["x86_64-pc-windows-msvc"]
+all-features = true
+
+[advisories]
+# A crate that is no longer looked after is told about only where UDM asks for it
+# itself: what our dependencies depend on is not ours to change.
+unmaintained = "workspace"
+
+[licenses]
+# Licences that allow UDM to be given away as an MIT program. All ask at most
+# that their text and notices are kept. None of them is a copyleft licence for a
+# whole program (GPL, AGPL, LGPL).
+allow = [
+    "0BSD",
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "BSL-1.0",
+    "CC0-1.0",
+    "CDLA-Permissive-2.0",
+    "ISC",
+    "MIT",
+    "Unicode-3.0",
+    "Zlib",
+]
+# Copyleft per file: it fits as long as its own files are used as published.
+exceptions = [{ crate = "option-ext", allow = ["MPL-2.0"] }]
+
+[licenses.private]
+# UDM's own crates are never published to a registry.
+ignore = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
