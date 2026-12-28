@@ -121,7 +121,7 @@ impl SettingsDialog {
         let t = tokens(cx);
         let entries = SettingsSection::ALL.map(|section| {
             let on = section == self.section;
-            let (fill, ring) = (t.hover_fill(1.0), t.focus_ring_inside());
+            let (fill, ring) = (if on { t.tile } else { t.hover_fill(1.0) }, t.focus_ring_inside());
             div()
                 .id(section.label())
                 .role(Role::Tab)
@@ -141,7 +141,7 @@ impl SettingsDialog {
                 .focus_visible(move |s| s.shadow(ring))
                 .on_click(cx.listener(move |dialog, _, window, cx| dialog.show(section, window, cx)))
                 .map(|entry| match on {
-                    true => entry.bg(t.tile).font_weight(FontWeight::MEDIUM),
+                    true => entry.bg(fill).font_weight(FontWeight::MEDIUM),
                     false => entry.text_color(t.fg_muted),
                 })
                 // Above the content the names alone fit in one line.
