@@ -5,6 +5,8 @@ use std::hint::black_box;
 use std::time::Instant;
 
 use proptest::prelude::*;
+use udm_core::codec::{Fields, encode_framed};
+use udm_core::plan::DeltaCodec;
 use udm_core::testkit::{TEST_CHUNKING, Tree};
 use udm_core::*;
 
@@ -113,10 +115,117 @@ fn a_million_files() {
     let stats = PlanStats::default();
     let plan = UpdatePlan { base: base.build_id(), target: target.build_id(), files, removals: Vec::new(), stats };
     let encoded = codec::encode_manifest(&base).unwrap();
+    // A plan for all of the target's files, as for a complete replacement.
+    let files = target.files.iter().map(|f| FilePlan::Assemble {
+        path: f.path.clone(),
+        segments: vec![Segment::Local { source: f.path.clone(), offset: 0, len: f.size }],
+    });
+    let whole = UpdatePlan { files: files.collect(), ..plan.clone() };
+    let whole_bytes = encode_framed(MAGIC, 1, &whole).unwrap();
 
     time("Manifest::build_id", &mut || _ = black_box(base.build_id()));
     time("Manifest::validate", &mut || base.validate().unwrap());
     time("UpdatePlan::validate", &mut || plan.validate(&base, &target).unwrap());
+    time("UpdatePlan::read", &mut || {
+        let mut fields = Fields::open(MAGIC, 1, &whole_bytes, "a plan").unwrap();
+        black_box(UpdatePlan::read(&mut fields, &target).unwrap());
+    });
+    time("the same without limits", &mut || {
+        black_box(codec::decode_framed::<UpdatePlan>(MAGIC, 1, &whole_bytes, "a plan").unwrap());
+    });
     time("encode_manifest", &mut || _ = black_box(codec::encode_manifest(&base).unwrap()));
     time("decode_manifest", &mut || _ = black_box(codec::decode_manifest(&encoded).unwrap()));
+}
+
+const MAGIC: [u8; 8] = *b"UDMTESTS";
+
+/// Reads a plan to `target` from the fields that `plan` encodes to.
+fn read_plan(plan: &impl serde::Serialize, target: &Manifest) -> Result<UpdatePlan> {
+    let bytes = encode_framed(MAGIC, 1, plan)?;
+    let mut fields = Fields::open(MAGIC, 1, &bytes, "a test")?;
+    let plan = UpdatePlan::read(&mut fields, target)?;
+    fields.finish()?;
+    Ok(plan)
+}
+
+#[test]
+fn a_plan_is_read_as_it_was_written() {
+    let base = Tree::new().file("a", vec![1; 3]).file("d", vec![4; 9]).file("gone", vec![9; 2]).manifest(TEST_CHUNKING);
+    let target = Tree::new().file("a", vec![2; 40_000]).file("b", vec![1; 3]).file("c", *b"").file("d", vec![5; 9]);
+    let target = target.manifest(TEST_CHUNKING);
+    let path = |name: &str| RelPath::parse(name).unwrap();
+    let mut segments: Vec<_> =
+        target.files[0].chunks.iter().map(|c| Segment::Blob(BlobRef { hash: c.hash, len: c.len })).collect();
+    segments[0] = Segment::Local { source: path("d"), offset: 1, len: 2 };
+    let plan = UpdatePlan {
+        base: base.build_id(),
+        target: target.build_id(),
+        files: vec![
+            FilePlan::Assemble { path: path("a"), segments },
+            FilePlan::CopyOf { path: path("b"), source: path("a") },
+            FilePlan::Assemble { path: path("c"), segments: vec![] },
+            FilePlan::Delta {
+                path: path("d"),
+                source: path("d"),
+                source_hash: base.files[1].hash,
+                codec: DeltaCodec::Rolling,
+                delta: BlobRef { hash: ContentHash::of(b"delta"), len: 5 },
+            },
+        ],
+        removals: vec![Removal { path: path("gone"), expected: base.files[2].hash }],
+        stats: PlanStats { needed_bytes: 7, ..PlanStats::default() },
+    };
+    assert_eq!(read_plan(&plan, &target).unwrap(), plan);
+    let mut swapped = plan;
+    swapped.files.swap(0, 1);
+    assert_eq!(read_plan(&swapped, &target).unwrap_err().kind(), ErrorKind::Malformed);
+}
+
+/// Pieces take five bytes in a file and many times that in memory. None of
+/// these claims is backed by data, so that reading on would fail differently.
+#[test]
+fn claims_of_a_plan_are_refused_before_anything_is_read() {
+    let target = Tree::new().file("a", vec![2; 100]).manifest(TEST_CHUNKING);
+    let (id, a) = (target.build_id(), RelPath::parse("a").unwrap());
+    let refused = |plan: Result<UpdatePlan>| {
+        let error = plan.unwrap_err();
+        assert!(error.to_string().contains("more than it can"), "{error}");
+    };
+    refused(read_plan(&(id, id, 2_000_000_000u64), &target));
+    refused(read_plan(&(id, id, 1u8, 1u8, &a, 2_000_000_000u64), &target));
+    refused(read_plan(&(id, id, 1u8, 1u8, &a, 2u8), &target));
+    refused(read_plan(&(id, id, 0u8, 2_000_000_000u64), &target));
+    let unknown = read_plan(&(id, id, 1u8, 9u8, &a), &target).unwrap_err();
+    assert!(unknown.to_string().contains("unknown instructions"), "{unknown}");
+}
+
+#[test]
+fn claims_of_a_manifest_are_refused_before_anything_is_read() {
+    let magic = codec::MANIFEST_MAGIC;
+    for claim in [
+        encode_framed(magic, codec::MANIFEST_VERSION, &(TEST_CHUNKING, 2_000_000_000u64)),
+        encode_framed(magic, codec::MANIFEST_VERSION, &(TEST_CHUNKING, 0u8, 2_000_000_000u64)),
+    ] {
+        let error = codec::decode_manifest(&claim.unwrap()).unwrap_err();
+        assert!(error.to_string().contains("could not be read"), "{error}");
+        assert_eq!(error.kind(), ErrorKind::Malformed);
+    }
+}
+
+#[test]
+fn a_file_has_no_more_pieces_than_chunks() {
+    let base = Tree::new().file("a", vec![1; 100]).manifest(TEST_CHUNKING);
+    let target = Tree::new().file("a", vec![1; 100]).file("b", vec![1; 50]).manifest(TEST_CHUNKING);
+    let (a, b) = (RelPath::parse("a").unwrap(), RelPath::parse("b").unwrap());
+    let piece = |offset| Segment::Local { source: a.clone(), offset, len: 25 };
+    let mut plan = UpdatePlan {
+        base: base.build_id(),
+        target: target.build_id(),
+        files: vec![FilePlan::Assemble { path: b.clone(), segments: vec![piece(0), piece(25)] }],
+        removals: vec![],
+        stats: PlanStats::default(),
+    };
+    assert!(plan.validate(&base, &target).is_err());
+    plan.files = vec![FilePlan::Assemble { path: b, segments: vec![Segment::Local { source: a, offset: 0, len: 50 }] }];
+    plan.validate(&base, &target).unwrap();
 }

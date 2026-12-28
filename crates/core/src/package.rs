@@ -18,6 +18,8 @@ use std::io::{self, Read};
 
 use serde::{Deserialize, Serialize};
 
+use crate::codec::at_most;
+use crate::limits::MAX_FILES;
 use crate::names::{NameKind, Spelling};
 use crate::{
     BlobRef, BlobSink, BlobSource, BuildId, ChunkRef, ChunkingParams, ContentHash, Error, ErrorKind, FileEntry, Hasher,
@@ -66,6 +68,7 @@ pub struct Package {
     /// what decides is whether the original files still match.
     pub made_for: Vec<BuildId>,
     /// Sorted by path, one change per path.
+    #[serde(deserialize_with = "at_most::<MAX_FILES, _, _>")]
     pub changes: Vec<PackageChange>,
 }
 

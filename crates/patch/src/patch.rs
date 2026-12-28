@@ -4,8 +4,8 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::Path;
 
-use serde::{Deserialize, Serialize};
-use udm_core::codec::decode_framed;
+use serde::Serialize;
+use udm_core::codec::Fields;
 use udm_core::release::SignedBytes;
 use udm_core::{
     BlobRef, BlobSource, BuildId, CollectionId, Error, ErrorKind, FilePlan, Manifest, OpContext, Result, Segment,
@@ -20,8 +20,9 @@ pub(crate) const META_VERSION: u16 = 1;
 const MAX_CLAIMS: usize = 256;
 const MAX_RELEASE_BYTES: usize = 1 << 20;
 
-/// The metadata record of a `.udmpatch`.
-#[derive(Serialize, Deserialize)]
+/// The metadata record of a `.udmpatch`. [`PatchFile::open`] reads it field by
+/// field: what comes first limits what follows.
+#[derive(Serialize)]
 pub(crate) struct PatchMeta<'a> {
     pub base: BuildId,
     pub claims: Cow<'a, [VersionClaim]>,
@@ -78,20 +79,20 @@ impl PatchFile {
     pub fn open(path: &Path) -> Result<Self> {
         let mut opened = Opened::open(path, PATCH_MAGIC)?;
         let meta = std::mem::take(&mut opened.meta);
-        let meta: PatchMeta = decode_framed(META_MAGIC, META_VERSION, &meta, "patch information")?;
-        let container = opened.into_container(meta.table)?;
-        let target = meta.target.into_owned();
+        let mut fields = Fields::open(META_MAGIC, META_VERSION, &meta, "patch information")?;
+        let base = fields.next()?;
+        let claims = (0..fields.count(MAX_CLAIMS)?).map(|_| fields.next()).collect::<Result<_>>()?;
+        let (release, collection) = fields.next()?;
+        let target: Manifest = fields.next()?;
         target.validate()?;
-        let header = PatchHeader {
-            base: meta.base,
-            target: target.build_id(),
-            claims: meta.claims.into_owned(),
-            release: meta.release,
-            collection: meta.collection,
-        };
+        let plan = UpdatePlan::read(&mut fields, &target)?;
+        let table: Table = fields.next()?;
+        fields.finish()?;
+        drop(meta);
+        let container = opened.into_container(table)?;
+        let header = PatchHeader { base, target: target.build_id(), claims, release, collection };
         check_claims(&header.claims, header.base, header.target)?;
         check_release(header.release.as_ref())?;
-        let plan = meta.plan.into_owned();
         check_plan(&plan, &header, &target, &container)?;
         Ok(Self { header, target, plan, container })
     }
