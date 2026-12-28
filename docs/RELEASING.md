@@ -55,7 +55,7 @@ UDM_RELEASE_PUBLIC_KEY=8a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b
 ./installer/build.ps1
 ```
 
-Results are in `installer/out`. The setup program is the built `udm.exe` with `udm-cli.exe` and `udm-updater.exe` compressed behind it and a BLAKE3 over all of it (`crates/setup`). Sign the finished setup program, not the programs going into it: packing refuses a signed `udm.exe`, and the installed `udm.exe` is written without the setup's signature.
+Results are in `installer/out`. The script links the C runtime into the programs and refuses ones that need it installed, and builds for tests; to try the setup program with test builds, see `-BinDir` and `-ForTests`. The setup program is the built `udm.exe` with `udm-cli.exe` and `udm-updater.exe` compressed behind it and a BLAKE3 over all of it (`crates/setup`). Sign the finished setup program, not the programs going into it: packing refuses a signed `udm.exe`, and the installed `udm.exe` is written without the setup's signature.
 
 ## How an update is applied
 

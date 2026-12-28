@@ -42,11 +42,12 @@ udm-x.y.z-setup.exe /S                                     # install or update, 
 | Exit code | Meaning |
 | --- | --- |
 | 0 | Done. For an uninstall: it has started and runs on for a moment. |
-| 1 | It failed; nothing was changed. |
-| 2 | UDM was still open after a minute. |
+| 1 | It failed. A setup has put everything back; an uninstall can be started again. |
+| 2 | UDM was still open after a minute, or an update or another setup was still at work. |
 | 3 | A newer version is installed and was left alone. |
 | 4 | The setup file is damaged. |
 | 5 | The folder cannot take UDM, or holds no installation to remove. |
+| 6 | It failed and not everything could be put back; run it again. |
 
 A silent uninstall continues from a copy of the program in the temporary folder, so its exit code only says that it began. The programs have no console, so to see the code of a silent setup, wait for it: `(Start-Process udm-x.y.z-setup.exe /S -Wait -PassThru).ExitCode`.
 
