@@ -29,7 +29,7 @@ pub enum Owner {
 
 pub(super) const VERSION: u8 = 0;
 pub(super) const PACKAGE: u8 = 1;
-const PROFILE_ORIGINALS: u8 = 2;
+pub(super) const PROFILE_ORIGINALS: u8 = 2;
 pub(super) const TRANSACTION: u8 = 3;
 pub(super) const CACHE: u8 = 4;
 

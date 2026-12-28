@@ -53,7 +53,7 @@ use udm_core::{BlobRef, BlobSink, BlobSource, ContentHash, Error, ErrorKind, Res
 pub use gc::GcReport;
 pub use owners::{Owner, OwnerSink};
 pub(crate) use owners::{delete_owner, move_owners};
-pub use usage::{CollectionUsage, PackageUsage, StoreUsage, VersionUsage, chunk_set};
+pub use usage::{CollectionUsage, Lasting, PackageUsage, StoreUsage, VersionUsage, chunk_set};
 
 use crate::Database;
 use crate::repo::execute;

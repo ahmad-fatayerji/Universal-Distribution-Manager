@@ -26,5 +26,5 @@ pub use repo::releases::StoredRelease;
 pub use repo::sharing::SharedWith;
 pub use repo::versions::{KeptVersion, KnownVersion, VersionEvent};
 pub use store::{
-    ChunkStore, CollectionUsage, GcReport, Owner, OwnerSink, PackageUsage, StoreUsage, VersionUsage, chunk_set,
+    ChunkStore, CollectionUsage, GcReport, Lasting, Owner, OwnerSink, PackageUsage, StoreUsage, VersionUsage, chunk_set,
 };

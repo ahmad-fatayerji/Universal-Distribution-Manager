@@ -6,10 +6,15 @@ use rusqlite::Connection;
 use udm_core::{BlobRef, BuildId, CollectionId, ContentHash, Error, ErrorKind, Manifest, PackageId, Result};
 
 use super::index::Lengths;
-use super::owners::{CACHE, PACKAGE, TRANSACTION, VERSION, owned, row_id};
+use super::owners::{CACHE, PACKAGE, PROFILE_ORIGINALS, TRANSACTION, VERSION, owned, row_id};
 use super::refs::IdSet;
 use super::{ChunkStore, Owner, find, pack};
 use crate::repo::rows;
+
+/// The chunks that stay until somebody decides otherwise: those of kept
+/// versions, add-ons and the original files behind them. See
+/// [`ChunkStore::lasting`].
+pub struct Lasting(IdSet);
 
 /// Space one kept version takes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -216,26 +221,73 @@ impl ChunkStore {
         Ok(if missing.is_empty() { Vec::new() } else { chunks.filter(|blob| missing.remove(blob)).collect() })
     }
 
+    /// Who holds what for good, to be asked with [`ChunkStore::passing`]. It
+    /// reads every list of those owners, so ask once for many questions.
+    pub fn lasting(&self) -> Result<Lasting> {
+        self.db.read(|c| {
+            let mut ids = IdSet::default();
+            let query = "SELECT id FROM owners WHERE kind IN (?1, ?2, ?3)";
+            for owner in rows(c, query, [VERSION, PACKAGE, PROFILE_ORIGINALS], |r| r.get(0))? {
+                owned(c, owner, |chunk| _ = ids.insert(chunk.id))?;
+            }
+            Ok(Lasting(ids))
+        })
+    }
+
+    /// Those of `wanted` that nothing holds for good, stored or not. A block
+    /// that only an unfinished download has, or nobody, can be collected at any
+    /// moment, so nothing that relies on it may be promised.
+    pub fn passing(&self, lasting: &Lasting, mut wanted: Vec<BlobRef>) -> Result<Vec<BlobRef>> {
+        wanted.sort_unstable();
+        wanted.dedup();
+        self.db.read(|c| {
+            let mut passing = Vec::new();
+            for blob in wanted {
+                if find(c, &blob.hash)?.is_none_or(|found| !lasting.0.contains(found.id)) {
+                    passing.push(blob);
+                }
+            }
+            Ok(passing)
+        })
+    }
+
     /// Those of `wanted` that are not in the store, each once and by hash. See
     /// [`ChunkStore::missing_blobs`]. Much faster than asking for one at a time.
     pub fn missing(&self, mut wanted: Vec<BlobRef>) -> Result<Vec<BlobRef>> {
         let _shared = self.enter()?;
         self.flush_shared()?;
-        // What is really there now, not what was there at the start.
-        let lengths = Lengths::of(&pack::list(&self.folder())?);
         // Looked up in the order of the index, each chunk once.
         wanted.sort_unstable();
         wanted.dedup();
-        self.db.read(|c| {
-            let mut missing = Vec::new();
-            for blob in wanted {
-                let stored = find(c, &blob.hash)?
-                    .is_some_and(|f| !f.bad && f.record.len == blob.len && lengths.holds(&f.record));
-                if !stored {
-                    missing.push(blob);
+        let mut missing = Vec::new();
+        // With each, where the index had it when the packs did not show it.
+        let mut doubtful: Vec<(BlobRef, Option<(u32, u64)>)> = wanted.into_iter().map(|blob| (blob, None)).collect();
+        while !doubtful.is_empty() {
+            // What is really there now, not what was there at the start.
+            let lengths = Lengths::of(&pack::list(&self.folder())?);
+            self.reached("packs listed")?;
+            doubtful = self.db.read(|c| {
+                let mut again = Vec::new();
+                for &(blob, before) in &doubtful {
+                    match find(c, &blob.hash)?.filter(|f| !f.bad && f.record.len == blob.len) {
+                        None => missing.push(blob),
+                        Some(found) if lengths.holds(&found.record) => {}
+                        Some(found) => {
+                            // A collection may have moved it since the packs
+                            // were listed. Only a place that stays is lost.
+                            let at = (found.record.pack, found.record.start);
+                            if before == Some(at) {
+                                missing.push(blob);
+                            } else {
+                                again.push((blob, Some(at)));
+                            }
+                        }
+                    }
                 }
-            }
-            Ok(missing)
-        })
+                Ok(again)
+            })?;
+        }
+        missing.sort_unstable();
+        Ok(missing)
     }
 }
