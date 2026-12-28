@@ -91,7 +91,11 @@ impl Server {
     }
 }
 
+/// Laid out like the releases of a GitHub project.
+const FINISHED: &str = "latest/download/udm-stable.release";
+const EARLY: &str = "download/early/udm-beta.release";
 const NAME: &str = "udm-2.0.0.udmapp";
+const FILE: &str = "download/v2.0.0/udm-2.0.0.udmapp";
 
 struct Fixture {
     _base: tempfile::TempDir,
@@ -139,13 +143,12 @@ impl Fixture {
         let mut manifest =
             ReleaseManifest::new(version(number), Channel::Stable, "Faster.".into(), digest_file(&bundle).unwrap());
         change(&mut manifest);
-        let folder = match manifest.channel {
-            Channel::Stable => "",
-            Channel::Beta => "early/",
+        self.server.put(&format!("download/v{number}/udm-{number}.udmapp"), fs::read(&bundle).unwrap());
+        let description = match manifest.channel {
+            Channel::Stable => FINISHED,
+            Channel::Beta => EARLY,
         };
-        self.server.put(&format!("{folder}udm-{number}.udmapp"), fs::read(&bundle).unwrap());
-        self.server
-            .put(&format!("{folder}{}", manifest.channel.file_name()), seal_release(&manifest, &self.key).unwrap());
+        self.server.put(description, seal_release(&manifest, &self.key).unwrap());
     }
 
     fn publish_early(&self, number: &str) {
@@ -313,20 +316,20 @@ fn bad_signatures_and_wrong_keys_are_refused() {
     let other = fixture.updater(keys(&key(2)), "1.0.0");
     unauthorized(other.check(Channel::Stable, false, &OpContext::detached()));
 
-    let mut edited = fixture.server.file("udm-stable.release");
+    let mut edited = fixture.server.file(FINISHED);
     let at = edited.windows(5).position(|w| w == b"2.0.0").unwrap();
     edited[at] = b'3';
-    fixture.server.put("udm-stable.release", edited.clone());
+    fixture.server.put(FINISHED, edited.clone());
     unauthorized(fixture.check("1.0.0"));
     for signature in [&b"00".repeat(64)[..], b"junk", b""] {
         let after = edited.iter().position(|&b| b == b'\n').unwrap();
-        fixture.server.put("udm-stable.release", [signature, &edited[after..]].concat());
+        fixture.server.put(FINISHED, [signature, &edited[after..]].concat());
         unauthorized(fixture.check("1.0.0"));
     }
-    fixture.server.put("udm-stable.release", b"no line break".to_vec());
+    fixture.server.put(FINISHED, b"no line break".to_vec());
     unauthorized(fixture.check("1.0.0"));
 
-    fixture.server.put("udm-stable.release", vec![b' '; 300_000]);
+    fixture.server.put(FINISHED, vec![b' '; 300_000]);
     assert_eq!(fixture.check("1.0.0").unwrap_err().kind(), ErrorKind::LimitExceeded);
 }
 
@@ -338,20 +341,20 @@ fn downgrades_replays_and_other_channels_are_refused() {
     let asked = updater.check(Channel::Stable, true, &OpContext::detached()).unwrap();
     assert!(matches!(asked, CheckOutcome::Available(update) if update.downgrade));
 
-    let older = fixture.server.file("udm-stable.release");
+    let older = fixture.server.file(FINISHED);
     fixture.publish("2.5.0", |_| {});
     assert!(matches!(fixture.check("1.0.0").unwrap(), CheckOutcome::Available(_)));
-    fixture.server.put("udm-stable.release", older.clone());
+    fixture.server.put(FINISHED, older.clone());
     assert_eq!(fixture.check("1.0.0").unwrap_err().kind(), ErrorKind::Conflict);
 
     // A validly signed finished release offered as an early one, and the other
     // way round.
-    fixture.server.put("early/udm-beta.release", older);
+    fixture.server.put(EARLY, older);
     let error = fixture.offered_early("1.0.0").unwrap_err();
     assert_eq!(error.kind(), ErrorKind::Unauthorized);
     fixture.publish_early("3.0.0-beta.1");
-    let early = fixture.server.file("early/udm-beta.release");
-    fixture.server.put("udm-stable.release", early);
+    let early = fixture.server.file(EARLY);
+    fixture.server.put(FINISHED, early);
     assert_eq!(fixture.check("1.0.0").unwrap_err().kind(), ErrorKind::Unauthorized);
 
     fixture.publish("9.0.0", |m| m.minimum_version = Some(version("5.0.0")));
@@ -377,13 +380,15 @@ fn who_follows_early_versions_is_offered_the_newer_of_both() {
     assert_eq!(offered("2.1.0-beta.10").as_deref(), Some("2.1.0"));
     assert_eq!(offered("2.1.0"), None);
 
-    // It is downloaded from where it was found.
+    // One that was found can still be downloaded when the next is published.
     fixture.publish_early("2.2.0-beta.1");
     let updater = fixture.updater(keys(&fixture.key), "2.1.0");
     let CheckOutcome::Available(update) = updater.check(Channel::Beta, false, &OpContext::detached()).unwrap() else {
         panic!("2.2.0-beta.1 is newer");
     };
+    fixture.publish_early("2.2.0-beta.2");
     assert_eq!(updater.download(&update, &OpContext::detached()).unwrap().version, version("2.2.0-beta.1"));
+    assert_eq!(offered("2.2.0-beta.1").as_deref(), Some("2.2.0-beta.2"));
     // Following them no more keeps what is installed until something newer is
     // finished.
     assert_eq!(fixture.check("2.2.0-beta.1").unwrap_err().kind(), ErrorKind::Conflict);
@@ -396,19 +401,22 @@ fn one_missing_release_is_normal_and_none_is_an_error() {
     let fixture = Fixture::new();
     let take = |name: &str| fixture.server.state.lock().unwrap().files.remove(name);
     // Only an early one, as before the first finished version.
-    take("udm-stable.release");
+    take(FINISHED);
     assert_eq!(fixture.offered_early("1.0.0").unwrap_err().kind(), ErrorKind::NotFound);
     fixture.publish_early("2.0.0-beta.1");
     assert_eq!(fixture.offered_early("1.0.0").unwrap().as_deref(), Some("2.0.0-beta.1"));
     assert_eq!(fixture.offered_early("2.0.0-beta.1").unwrap(), None);
-    // While its files are exchanged.
-    take("early/udm-beta.release");
+    // Who has it and does not follow early ones waits for the first finished one.
+    assert_eq!(fixture.check("2.0.0-beta.1").unwrap(), CheckOutcome::UpToDate);
+    assert_eq!(fixture.check("1.0.0").unwrap_err().kind(), ErrorKind::NotFound);
+    // While the early one is exchanged.
+    take(EARLY);
     assert_eq!(fixture.offered_early("2.0.0-beta.1").unwrap_err().kind(), ErrorKind::NotFound);
 
     // A server that fails for one of them: an update found elsewhere still
     // counts, but not that there is none.
     fixture.publish("2.0.0", |_| {});
-    fixture.server.state.lock().unwrap().broken = Some("early/");
+    fixture.server.state.lock().unwrap().broken = Some("download/early/");
     assert_eq!(fixture.offered_early("1.0.0").unwrap().as_deref(), Some("2.0.0"));
     assert_eq!(fixture.offered_early("2.0.0").unwrap_err().kind(), ErrorKind::Network);
     fixture.server.state.lock().unwrap().broken = Some("");
@@ -433,18 +441,18 @@ fn a_staged_downgrade_is_not_installed_unasked() {
 #[test]
 fn a_truncated_download_resumes() {
     let fixture = Fixture::new();
-    let size = fixture.server.file(NAME).len();
+    let size = fixture.server.file(FILE).len();
     fixture.server.state.lock().unwrap().cut = Some(size / 2);
     assert_eq!(fixture.download().unwrap_err().kind(), ErrorKind::Network);
     assert!(!fixture.layout.work().join("release.json").exists());
     let staged = fixture.download().unwrap();
-    assert_eq!(fs::read(staged.artifact).unwrap(), fixture.server.file(NAME));
+    assert_eq!(fs::read(staged.artifact).unwrap(), fixture.server.file(FILE));
     assert_eq!(fixture.server.state.lock().unwrap().ranges, [size as u64 / 2]);
 }
 
 #[test]
 fn a_server_without_ranges_or_a_stale_partial_file_starts_over() {
-    let size = |f: &Fixture| f.server.file(NAME).len();
+    let size = |f: &Fixture| f.server.file(FILE).len();
     let fixture = Fixture::new();
     fixture.server.state.lock().unwrap().cut = Some(size(&fixture) / 2);
     assert!(fixture.download().is_err());
@@ -458,19 +466,19 @@ fn a_server_without_ranges_or_a_stale_partial_file_starts_over() {
     let abandoned = part.with_file_name("udm-1.5.0.udmapp.part");
     fs::write(&abandoned, "old").unwrap();
     let staged = fixture.download().unwrap();
-    assert_eq!(fs::read(staged.artifact).unwrap(), fixture.server.file(NAME));
+    assert_eq!(fs::read(staged.artifact).unwrap(), fixture.server.file(FILE));
     assert!(!abandoned.exists());
 }
 
 #[test]
 fn wrong_content_is_never_staged() {
     let fixture = Fixture::new();
-    let good = fixture.server.file(NAME);
+    let good = fixture.server.file(FILE);
     let mut flipped = good.clone();
     flipped[good.len() / 2] ^= 1;
-    fixture.server.put(NAME, flipped);
+    fixture.server.put(FILE, flipped);
     assert_eq!(fixture.download().unwrap_err().kind(), ErrorKind::Corrupted);
-    fixture.server.put(NAME, [good.clone(), vec![0]].concat());
+    fixture.server.put(FILE, [good.clone(), vec![0]].concat());
     assert_eq!(fixture.download().unwrap_err().kind(), ErrorKind::Corrupted);
     assert!(!fixture.layout.work().join("download").join(NAME).exists());
     assert!(!fixture.layout.work().join("release.json").exists());

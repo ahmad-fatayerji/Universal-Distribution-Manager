@@ -86,12 +86,12 @@ fn steps_of_an_update() {
     let artifact = digest_file(&bundle).unwrap();
     let manifest = ReleaseManifest::new(Version::new(2, 0, 0), Channel::Stable, String::new(), artifact);
     let address = serve(vec![
-        ("udm-stable.release".into(), seal_release(&manifest, &key).unwrap()),
-        ("udm-2.0.0.udmapp".into(), bytes),
+        ("latest/download/udm-stable.release".into(), seal_release(&manifest, &key).unwrap()),
+        ("download/v2.0.0/udm-2.0.0.udmapp".into(), bytes),
     ]);
     rate("limit: the same server read from a socket", packed, 5, || {
         let mut stream = TcpStream::connect(&address).unwrap();
-        stream.write_all(b"GET /udm-2.0.0.udmapp HTTP/1.1\r\n\r\n").unwrap();
+        stream.write_all(b"GET /download/v2.0.0/udm-2.0.0.udmapp HTTP/1.1\r\n\r\n").unwrap();
         while stream.read(&mut buffer).unwrap() > 0 {}
     });
     let layout = Layout::new(&work.path().join("app")).unwrap();

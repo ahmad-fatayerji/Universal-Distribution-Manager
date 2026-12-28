@@ -18,7 +18,8 @@ use udm_updater::{Channel, ReleaseManifest, UPDATER_EXE, digest_file, pack, seal
 #[derive(Clone, Default)]
 struct Server {
     files: Arc<Mutex<HashMap<String, Vec<u8>>>>,
-    requests: Arc<Mutex<usize>>,
+    /// The names of the files that were asked for.
+    requests: Arc<Mutex<Vec<String>>>,
     url: String,
 }
 
@@ -35,7 +36,7 @@ impl Server {
                 let Some(Ok(request)) = lines.next() else { continue };
                 let _ = lines.map_while(Result::ok).take_while(|line| !line.is_empty()).count();
                 let name = request.split(' ').nth(1).unwrap().rsplit('/').next().unwrap().to_owned();
-                *shared.requests.lock().unwrap() += 1;
+                shared.requests.lock().unwrap().push(name.clone());
                 let response = match shared.files.lock().unwrap().get(&name) {
                     None => b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec(),
                     Some(body) => {
@@ -52,7 +53,7 @@ impl Server {
     }
 
     fn requests(&self) -> usize {
-        *self.requests.lock().unwrap()
+        self.requests.lock().unwrap().len()
     }
 
     /// Publishes version 2.0.0, signed with `key`.
@@ -145,7 +146,8 @@ fn a_release_is_announced_downloaded_on_request_and_handed_over() {
     assert_eq!((version.as_str(), notes.as_str()), ("2.0.0", "Faster."));
     assert!(bytes > 0);
     assert!(t.engine.app_update().unwrap().last_checked.is_some());
-    assert_eq!(server.requests(), 1, "only the description was fetched");
+    let asked = server.requests.lock().unwrap().clone();
+    assert!(!asked.iter().any(|name| name.ends_with(".udmapp")), "only a description was fetched: {asked:?}");
     assert!(t.engine.app_handoff().is_none());
 
     t.done(t.engine.install_app_update().unwrap());
@@ -214,11 +216,10 @@ fn a_release_that_is_not_signed_by_us_is_refused() {
     assert_eq!(failure.kind, ErrorKind::Network);
 }
 
-/// The version that this build takes itself to be is finished, so it follows
-/// early versions only when told. What an early build does by itself is tested
-/// in the engine.
+/// Without a choice it depends on the version of this build, which is an early
+/// one from time to time.
 #[test]
-fn early_versions_are_offered_only_to_who_asks_for_them() {
+fn early_versions_are_offered_to_who_has_one_or_asks_for_them() {
     let server = Server::start();
     server.publish(&key());
     server.publish_version(&key(), "2.1.0-beta.1", Channel::Beta);
@@ -235,8 +236,9 @@ fn early_versions_are_offered_only_to_who_asks_for_them() {
         t.engine.save_settings(settings).unwrap();
     };
     assert_eq!(t.engine.settings().unwrap().app_channel, None);
-    assert!(!t.engine.app_update().unwrap().early);
-    assert_eq!(offered(&t), "2.0.0");
+    let early = !Version::parse(&t.engine.app_update().unwrap().current).unwrap().pre.is_empty();
+    assert_eq!(t.engine.app_update().unwrap().early, early);
+    assert_eq!(offered(&t), if early { "2.1.0-beta.1" } else { "2.0.0" });
 
     follow(&t, Some(Follow::Development));
     assert!(t.engine.app_update().unwrap().early);
@@ -246,6 +248,7 @@ fn early_versions_are_offered_only_to_who_asks_for_them() {
     assert_eq!(offered(&t), "2.1.0-beta.1");
 
     follow(&t, Some(Follow::Stable));
+    assert!(!t.engine.app_update().unwrap().early);
     assert_eq!(state(&t), AppUpdateState::UpToDate, "what was found as early is not promised any more");
     assert_eq!(offered(&t), "2.0.0");
 }

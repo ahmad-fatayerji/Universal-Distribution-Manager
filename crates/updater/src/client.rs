@@ -66,7 +66,7 @@ impl Updater {
 
     /// What a channel publishes, verified.
     fn offer(&self, channel: Channel) -> Result<Offer> {
-        let file = self.source.small(channel, &channel.file_name(), MAX_RELEASE_BYTES)?;
+        let file = self.source.description(channel, MAX_RELEASE_BYTES)?;
         let sealed = open_release(&self.keys, &file)?;
         if sealed.manifest.channel != channel {
             return Err(Error::new(ErrorKind::Unauthorized, "the release belongs to a different channel"));
@@ -75,10 +75,11 @@ impl Updater {
         Ok(Offer { manifest: sealed.manifest, bytes, signature })
     }
 
-    /// Fetches and verifies the newest release of the channel; who follows early
+    /// Fetches and verifies the newest release of the channel. Who follows early
     /// versions is offered the newer of the early and the finished one, and one
-    /// of the two may not exist yet. A release older than the installed one, or
-    /// older than one seen before (a replayed manifest), is refused unless
+    /// of the two may not exist yet. Who does not, but has an early version, is
+    /// up to date until one is finished. A release older than the installed one,
+    /// or older than one seen before (a replayed manifest), is refused unless
     /// `allow_downgrade`.
     pub fn check(&self, channel: Channel, allow_downgrade: bool, ctx: &OpContext) -> Result<CheckOutcome> {
         if self.keys.is_empty() {
@@ -131,7 +132,8 @@ impl Updater {
         let newer = |offer: &Offer| !offer.manifest.version.cmp_precedence(&self.current).is_eq();
         let Some(Offer { manifest, bytes, signature }) = newest.filter(|offer| unreachable.is_none() || newer(offer))
         else {
-            return match unreachable.or(refused).or(missing) {
+            let none_finished_yet = channel == Channel::Stable && !self.current.pre.is_empty();
+            return match unreachable.or(refused).or(missing.filter(|_| !none_finished_yet)) {
                 Some(error) => Err(error),
                 None => Ok(CheckOutcome::UpToDate),
             };
@@ -156,8 +158,7 @@ impl Updater {
         let _lock = self.layout.lock()?;
         // Manifest and artifact must never be a mixture of two releases.
         self.layout.clear_staged()?;
-        let manifest = &update.manifest;
-        let artifact = self.source.artifact(manifest.channel, &manifest.artifact, &self.layout.downloads(), ctx)?;
+        let artifact = self.source.artifact(&update.manifest, &self.layout.downloads(), ctx)?;
         write_durably(&self.layout.signature(), &update.signature)?;
         write_durably(&self.layout.manifest(), &update.bytes)?;
         Ok(StagedUpdate { version: update.manifest.version.clone(), downgrade: update.downgrade, artifact })
