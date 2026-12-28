@@ -246,12 +246,12 @@ impl Host for Port {
         })
     }
 
-    fn manifest_for(&self, device: &DeviceId, collection: CollectionId, build: BuildId) -> Result<Option<Vec<u8>>> {
+    fn manifest(&self, device: &DeviceId, collection: CollectionId, build: BuildId) -> Result<Option<Vec<u8>>> {
         let engine = self.engine()?;
         serve::manifest(&engine, *device, collection, build)
     }
 
-    fn blobs_for(&self, device: &DeviceId, collection: CollectionId) -> Option<Arc<dyn BlobSource>> {
+    fn blobs(&self, device: &DeviceId, collection: CollectionId) -> Option<Arc<dyn BlobSource>> {
         let engine = self.engine().ok()?;
         serve::blobs(&engine, *device, collection).unwrap_or_else(|error| {
             tracing::warn!(%error, "could not serve an item");

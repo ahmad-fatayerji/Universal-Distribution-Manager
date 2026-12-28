@@ -70,31 +70,20 @@ pub trait Host: Send + Sync + 'static {
     }
 
     /// The manifest of a build of this collection, as produced by
-    /// `udm_core::codec::encode_manifest`.
-    fn manifest(&self, collection: CollectionId, build: BuildId) -> Result<Option<Vec<u8>>> {
-        let _ = (collection, build);
+    /// `udm_core::codec::encode_manifest`. `None` also for a build that `device`
+    /// may not have.
+    fn manifest(&self, device: &DeviceId, collection: CollectionId, build: BuildId) -> Result<Option<Vec<u8>>> {
+        let _ = (device, collection, build);
         Ok(None)
     }
 
-    /// Local content of `collection`, **and of nothing else**: whatever this
-    /// source holds can be fetched by every device authorised for the
-    /// collection. Its `read` must verify what it returns, so that files that
-    /// changed on disk are reported as missing instead of being sent.
-    fn blobs(&self, collection: CollectionId) -> Option<Arc<dyn BlobSource>> {
-        let _ = collection;
+    /// Local content of `collection` that `device` may have, **and nothing
+    /// else**: whatever this source holds can be fetched by it. Its `read` must
+    /// verify what it returns, so that files that changed on disk are reported
+    /// as missing instead of being sent.
+    fn blobs(&self, device: &DeviceId, collection: CollectionId) -> Option<Arc<dyn BlobSource>> {
+        let _ = (device, collection);
         None
-    }
-
-    /// [`Host::manifest`] where what there is depends on who asks.
-    fn manifest_for(&self, device: &DeviceId, collection: CollectionId, build: BuildId) -> Result<Option<Vec<u8>>> {
-        let _ = device;
-        self.manifest(collection, build)
-    }
-
-    /// [`Host::blobs`] where what may be had depends on who asks.
-    fn blobs_for(&self, device: &DeviceId, collection: CollectionId) -> Option<Arc<dyn BlobSource>> {
-        let _ = device;
-        self.blobs(collection)
     }
 
     /// Answers an opaque group-log or metadata exchange from a known device.

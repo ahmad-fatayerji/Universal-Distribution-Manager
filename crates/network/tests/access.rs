@@ -74,12 +74,19 @@ fn two_devices_exchange_offers_a_manifest_and_blobs() {
     assert_eq!((status.done_bytes, status.active_peers), (status.total_bytes, 0));
 
     assert_eq!(friend.node.sync(publisher.id(), vec![1, 2, 3]).unwrap(), [3, 2, 1]);
+    // A question it does not know is no offence, and no lost connection.
+    for _ in 0..5 {
+        assert_eq!(friend.node.try_sync(publisher.id(), UNKNOWN.to_vec()).unwrap(), None);
+    }
+    assert_eq!(friend.node.sync(publisher.id(), UNKNOWN.to_vec()).unwrap_err().kind(), ErrorKind::Network);
+    assert_eq!(friend.node.try_sync(publisher.id(), vec![1, 2]).unwrap(), Some(vec![2, 1]));
     assert!(friend.node.traffic().received > 300_000);
     assert!(publisher.node.traffic().sent > 300_000);
     assert!(publisher.node.traffic().sent < 500_000, "the text was compressed");
 
     publisher.node.stop();
     assert!(friend.node.ping(publisher.id()).is_err());
+    assert_eq!(friend.node.try_sync(publisher.id(), UNKNOWN.to_vec()).unwrap_err().kind(), ErrorKind::Network);
     std::thread::sleep(Duration::from_millis(200));
     let events = friend.host.events.read().unwrap();
     assert_eq!(events.first(), Some(&Event::Connected(publisher.id())));

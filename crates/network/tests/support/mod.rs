@@ -13,6 +13,8 @@ use udm_core::{BlobRef, BlobSource, BuildId, CollectionId, DeviceId, Error, Erro
 use udm_network::{CollectionOffer, Event, Host, Node, Relays, Settings};
 
 pub const INVITATION: &[u8] = b"let me in";
+/// A request that the other side cannot make sense of.
+pub const UNKNOWN: &[u8] = b"what is new?";
 pub const BLOB: usize = 64 * 1024;
 
 #[derive(Default)]
@@ -39,14 +41,17 @@ impl Host for TestHost {
     fn offers(&self, _: &DeviceId) -> Vec<CollectionOffer> {
         self.offered.read().unwrap().clone()
     }
-    fn manifest(&self, collection: CollectionId, build: BuildId) -> Result<Option<Vec<u8>>> {
+    fn manifest(&self, _: &DeviceId, collection: CollectionId, build: BuildId) -> Result<Option<Vec<u8>>> {
         Ok(self.manifests.read().unwrap().get(&(collection, build)).cloned())
     }
-    fn blobs(&self, collection: CollectionId) -> Option<Arc<dyn BlobSource>> {
+    fn blobs(&self, _: &DeviceId, collection: CollectionId) -> Option<Arc<dyn BlobSource>> {
         self.sources.read().unwrap().get(&collection).cloned()
     }
     fn sync(&self, _: &DeviceId, request: &[u8]) -> Result<Vec<u8>> {
-        Ok(request.iter().rev().copied().collect())
+        match request {
+            UNKNOWN => Err(Error::malformed("a question nobody knows")),
+            known => Ok(known.iter().rev().copied().collect()),
+        }
     }
     fn accept_invitation(&self, device: &DeviceId, invitation: &[u8]) -> Result<Vec<u8>> {
         if invitation != INVITATION {

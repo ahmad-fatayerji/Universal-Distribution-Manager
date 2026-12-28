@@ -190,9 +190,16 @@ impl Node {
     /// Exchanges opaque group and metadata bytes with a device, at most
     /// [`crate::MAX_SYNC_BYTES`] each way.
     pub fn sync(&self, device: DeviceId, request: Vec<u8>) -> Result<Vec<u8>> {
+        self.try_sync(device, request)?.ok_or_else(|| client::unexpected(&Response::Failed))
+    }
+
+    /// The same, but `None` where the device is there and says that it could
+    /// not answer, as one does that does not know the question.
+    pub fn try_sync(&self, device: DeviceId, request: Vec<u8>) -> Result<Option<Vec<u8>>> {
         check_size(&request, MAX_SYNC_BYTES)?;
         self.call(device, &Request::Sync(request), |response| match response {
-            Response::Sync(reply) => Ok(reply),
+            Response::Sync(reply) => Ok(Some(reply)),
+            Response::Failed => Ok(None),
             other => Err(other),
         })
     }
