@@ -64,4 +64,4 @@ cargo test -p udm-core
 
 ## Licence
 
-No licence has been chosen yet.
+[MIT](LICENSE)
