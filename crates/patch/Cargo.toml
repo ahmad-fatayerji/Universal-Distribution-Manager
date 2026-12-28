@@ -1,0 +1,25 @@
+[package]
+name = "udm-patch"
+description = "The offline patch container: writing, reading and inspecting."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+udm-core.workspace = true
+udm-platform.workspace = true
+udm-delta.workspace = true
+blake3.workspace = true
+rayon.workspace = true
+serde.workspace = true
+tempfile.workspace = true
+tracing.workspace = true
+zstd.workspace = true
+
+[dev-dependencies]
+udm-core = { workspace = true, features = ["testkit"] }
+proptest.workspace = true
+
+[lints]
+workspace = true

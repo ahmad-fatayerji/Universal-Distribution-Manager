@@ -1,0 +1,25 @@
+[package]
+name = "udm-storage"
+description = "Local database, history chunk store, retention and profiles."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+udm-core.workspace = true
+udm-platform.workspace = true
+parking_lot.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+zstd.workspace = true
+
+[dev-dependencies]
+udm-core = { workspace = true, features = ["testkit"] }
+proptest.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,82 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+publish = false
+
+[workspace.dependencies]
+udm-api = { path = "crates/api" }
+udm-core = { path = "crates/core" }
+udm-manifest = { path = "crates/manifest" }
+udm-delta = { path = "crates/delta" }
+udm-platform = { path = "crates/platform" }
+udm-patch = { path = "crates/patch" }
+udm-transactions = { path = "crates/transactions" }
+udm-storage = { path = "crates/storage" }
+udm-sharing = { path = "crates/sharing" }
+udm-network = { path = "crates/network" }
+udm-integrations = { path = "crates/integrations" }
+udm-engine = { path = "crates/engine" }
+udm-updater = { path = "crates/updater" }
+
+anyhow = "1.0.105"
+blake3 = { version = "1.8.9", features = ["rayon"] }
+clap = { version = "4.6.10", features = ["derive"] }
+criterion = "0.8.2"
+crossbeam-channel = "0.5.17"
+directories = "6.0.0"
+ed25519-dalek = { version = "3.0.0", features = ["rand_core"] }
+fastcdc = "5.0.0"
+futures = "0.3"
+globset = "0.4"
+gpui-kit = "1.1.0"
+iroh = "1.7.0"
+keyring = "4.2.0"
+notify = "9.0.1"
+parking_lot = "0.13.0"
+postcard = { version = "1.2.0", features = ["use-std"] }
+proptest = "1.12.0"
+rand = "0.10.5"
+rayon = "1.12.0"
+rfd = "0.18.0"
+rusqlite = { version = "0.44.0", features = ["bundled"] }
+semver = { version = "1.0.28", features = ["serde"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+tempfile = "3.27.0"
+thiserror = "2.0.26"
+tokio = { version = "1.55.1", features = ["rt-multi-thread", "macros", "sync", "time", "io-util", "fs"] }
+tracing = "0.1.45"
+tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }
+unicode-normalization = "0.1.26"
+ureq = "3.6.1"
+uuid = { version = "1.30.0", features = ["v4", "serde"] }
+walkdir = "3.1.1"
+windows = "0.101.0"
+zstd = { version = "0.14.6", features = ["zstdmt", "experimental"] }
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[profile.dev]
+debug = "line-tables-only"
+
+# Hashing, chunking and compression are unusably slow unoptimised.
+[profile.dev.package.blake3]
+opt-level = 3
+[profile.dev.package.fastcdc]
+opt-level = 3
+[profile.dev.package.zstd-sys]
+opt-level = 3
+
+[profile.release]
+lto = "thin"
+codegen-units = 4
+strip = "symbols"

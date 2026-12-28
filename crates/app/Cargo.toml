@@ -1,0 +1,16 @@
+[package]
+name = "udm-app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "udm"
+path = "src/main.rs"
+
+[dependencies]
+gpui-kit.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,167 @@
+# Architecture
+
+## Layers
+
+```text
+udm-app (GPUI)      udm-cli
+      \              /
+       udm-api            Backend trait, view data, events, wording
+          |
+       udm-engine         use cases: jobs, previews, wiring; the only crate that knows all others
+          |
+ manifest  patch  transactions  storage  sharing  network  integrations  updater
+          \    |    /              |         |       |
+             delta                 |         |       |
+                \                  |         |       |
+                 udm-platform  (Windows filesystem behaviour)
+                      |
+                 udm-core      (types, formats, limits, progress, version claims)
+```
+
+Crates on one level do not depend on each other, except: `patch` and `transactions` use `delta`, and `network` uses `sharing`. Interfaces between them are the traits and types in `udm-core`, so any missing data can come from a patch, a peer, the history store or another folder without the consumer knowing.
+
+`udm-api` is separate from `udm-engine` so that the UI builds, runs (`--demo`) and is tested without the engine.
+
+## Concepts
+
+| Type | Meaning |
+| --- | --- |
+| `Manifest` | A coherent snapshot of the tracked files: path, size, hash, chunks |
+| `BuildId` | Identity of the content: BLAKE3 over paths, sizes and file hashes. Not affected by chunk sizes, attributes, timestamps, empty folders, names or dates |
+| `VersionClaim` | An attributed statement about a build: number, name, release date, notes |
+| `VersionGraph` | Known order between builds, always acyclic. Signed predecessor links outrank statements by people |
+| `UpdatePlan` | How each differing file is rebuilt from local ranges and blobs |
+| `BlobRef`, `BlobSource`, `BlobSink` | Hash-addressed bytes and who can provide or store them |
+
+One operation covers updates, downgrades, kept versions, profiles and restores: *make this folder match that manifest*. They differ only in where the target manifest and the blobs come from.
+
+```text
+scan folder -> base manifest --+
+                               +-> delta::plan -> UpdatePlan -> transactions::apply -> verified folder
+known target manifest ---------+                      ^
+                                                      | BlobSource: patch | peers | history | other folder
+```
+
+## Crate interfaces
+
+These signatures are the contract between crates. Additional public items are fine; changing one of these means changing every user of it.
+
+### udm-manifest
+
+```rust
+pub struct ScanOptions<'a> { pub scope: &'a ScopeMatcher, pub chunking: ChunkingParams, pub cache: Option<&'a dyn ScanCache> }
+pub struct ScanResult { pub manifest: Manifest, pub excluded_files: u64, pub excluded_examples: Vec<RelPath>,
+                        pub unsupported: Vec<(String, String)>, pub stats: ScanStats }
+/// Stable snapshot or `ErrorKind::SourceChanged`; retries files that change while being read.
+pub fn scan(root: &Path, options: &ScanOptions, ctx: &OpContext) -> Result<ScanResult>;
+
+pub trait ScanCache: Send + Sync { /* lookup and store by path + size + mtime + file id + chunking */ }
+pub struct SqliteScanCache; // open(path), one database for all folders
+
+/// Reads every byte. Ignores the cache.
+pub fn check(root: &Path, manifest: &Manifest, scope: &ScopeMatcher, ctx: &OpContext) -> Result<CheckResult>;
+/// Metadata only: is a rescan worthwhile?
+pub fn looks_unchanged(root: &Path, manifest: &Manifest, cache: &dyn ScanCache) -> Result<bool>;
+
+pub struct TreeDiff { pub added: Vec<RelPath>, pub modified: Vec<RelPath>, pub removed: Vec<RelPath>, pub moved: Vec<(RelPath, RelPath)>, pub unchanged: u64 }
+pub fn diff(old: &Manifest, new: &Manifest) -> TreeDiff;
+
+/// Serves the chunks of an installed folder. Verifies every read.
+pub struct FolderBlobs; // new(root: &Path, manifest: Arc<Manifest>) -> Result<Self>; impl BlobSource
+
+/// The `.udmlist` file: a manifest, optionally with rolling signatures, compressed.
+pub mod file_list { pub fn write(..); pub fn read(path) -> Result<FileList>; pub fn summary_json(&Manifest) -> String; }
+
+/// Similarity of two trees for suggesting matches, 0.0..=1.0. Never a permission.
+pub fn similarity(a: &Manifest, b: &Manifest) -> f32;
+```
+
+### udm-delta
+
+```rust
+/// Deterministic, reads no files: matches whole files, then chunks, across the entire base tree.
+pub fn plan(base: &Manifest, target: &Manifest) -> Result<UpdatePlan>;
+
+pub mod compress { pub fn compress(bytes: &[u8], effort: Effort) -> Result<Option<Vec<u8>>>;   // None: not worth it
+                   pub fn decompress(bytes: &[u8], exact_len: usize) -> Result<Vec<u8>>; }      // never allocates more than exact_len
+pub enum Effort { Fast, Balanced, Maximum }
+
+/// Rolling-checksum signatures of a file, so that a publisher without the old bytes can make small deltas.
+pub struct FileSignature; pub struct SignatureSet; // serde, bounded, validated
+
+/// Tries to replace expensive `Assemble` entries by smaller `Delta` entries. Delta blobs go to `out`.
+pub fn refine(plan: UpdatePlan, base: &Manifest, target: &Manifest, target_root: &Path, old: OldData, effort: Effort,
+              out: &dyn BlobSink, ctx: &OpContext) -> Result<UpdatePlan>;
+pub enum OldData<'a> { None, Signatures(&'a SignatureSet), Folder(&'a Path) }
+
+pub fn decode(codec: DeltaCodec, source: &mut (impl Read + Seek), delta: &[u8], expected_len: u64, out: &mut impl Write) -> Result<()>;
+```
+
+### udm-patch
+
+```rust
+pub struct PatchInputs<'a> { pub base: &'a Manifest, pub target: &'a Manifest, pub target_root: &'a Path, pub old: OldData<'a>,
+                             pub effort: Effort, pub claims: Vec<VersionClaim>, pub release: Option<SignedBytes>, pub collection: Option<CollectionId> }
+pub fn create(inputs: PatchInputs, output: &Path, ctx: &OpContext) -> Result<PatchReport>;   // writes a temporary file, then renames
+
+pub struct PatchFile; // impl BlobSource
+impl PatchFile {
+    pub fn open(path: &Path) -> Result<Self>;          // validates everything except payload bytes
+    pub fn header(&self) -> &PatchHeader;              // base build, target build, claims, release, collection
+    pub fn target(&self) -> &Manifest;
+    /// The embedded plan if `local` is the expected base; otherwise a new plan if the patch and local data suffice;
+    /// otherwise `ErrorKind::IncompatibleBase`.
+    pub fn plan_for(&self, local: &Manifest) -> Result<UpdatePlan>;
+    pub fn verify(&self, ctx: &OpContext) -> Result<()>;
+}
+```
+
+### udm-transactions
+
+```rust
+pub fn preflight(root: &Path, base: &Manifest, target: &Manifest, plan: &UpdatePlan) -> Result<Preflight>;
+pub struct Preflight { pub conflicts: Vec<Conflict>, pub blocked_by: Vec<String>, pub staging_bytes: u64, pub final_change: i64, pub available: u64 }
+
+pub struct Apply<'a> { pub id: TransactionId, pub root: &'a Path, pub base: &'a Manifest, pub target: &'a Manifest, pub plan: &'a UpdatePlan,
+                       pub blobs: &'a dyn BlobSource, pub history: Option<&'a dyn BlobSink>, pub conflicts: ConflictPolicy }
+pub fn apply(request: Apply, ctx: &OpContext) -> Result<ApplyReport>;
+
+pub fn interrupted(root: &Path) -> Result<Option<Interrupted>>;
+pub fn resume(root: &Path, blobs: &dyn BlobSource, history: Option<&dyn BlobSink>, ctx: &OpContext) -> Result<ApplyReport>;
+pub fn restore(root: &Path, ctx: &OpContext) -> Result<()>;
+```
+
+Work happens in `<root>/.udm/`, on the same volume, so that commits are renames. The scanner never reports that folder and `RelPath` never accepts it.
+
+### udm-storage
+
+```rust
+pub struct Database;     // open(path): WAL, versioned migrations with a backup before each
+pub struct ChunkStore;   // open(folder, &Database): BlobSource + BlobSink, pack files, reference-counted owners
+pub mod retention;       // pure: which versions a policy keeps
+pub mod profiles;        // Overlay { added, replaced, removed }: diff(base, modified), apply(base, overlay) -> Manifest
+```
+
+Repositories on `Database` cover collections, installations, builds and manifests, version claims and relations, kept versions, profiles, release records, peers and which builds they have, jobs, and settings.
+
+### udm-sharing, udm-network, udm-integrations, udm-updater
+
+Used only by `udm-engine` (and `sharing` by `network`). Their public interface is documented in each crate's `lib.rs`.
+
+- **sharing**: device identity in the OS credential store; signed release records; groups as hash-linked signed logs with roles and revocation; invitations; `may_download(device, collection)` and similar decisions.
+- **network**: iroh endpoints, one versioned protocol, authorisation on every request, multi-source download with resume.
+- **integrations**: Steam discovery, version detection (launcher, executable resource, version files), folder watching with a settle period.
+- **updater**: signed application releases, verified before a separate small executable swaps the files.
+
+## Formats
+
+All framed records are `magic | version | postcard | BLAKE3` through `udm_core::codec`. Readers reject unknown versions, trailing bytes and anything outside `udm_core::limits` before allocating. `.udmpatch` is described in `docs/PATCH_FORMAT.md`.
+
+## Trust
+
+| Boundary | Rule |
+| --- | --- |
+| Patch files | May come from anyone. Only data and plans; validated against both manifests; every blob and final file is hashed |
+| Peers | Authenticated by device key; each request is authorised against the collection. A hash is not a permission |
+| Version claims | Always attributed. A received claim can never be "official"; only a release signed by someone who may publish is |
+| App updates | Signed by a separate release key. Never obtained from peers, groups or patches |

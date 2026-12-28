@@ -1,0 +1,26 @@
+[package]
+name = "udm-integrations"
+description = "Optional launcher discovery and folder watching."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+udm-core.workspace = true
+udm-platform.workspace = true
+crossbeam-channel.workspace = true
+notify.workspace = true
+parking_lot.workspace = true
+serde.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+udm-core = { workspace = true, features = ["testkit"] }
+tempfile.workspace = true
+
+[lints]
+workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true, features = ["Win32_System_Registry", "Win32_Foundation"] }

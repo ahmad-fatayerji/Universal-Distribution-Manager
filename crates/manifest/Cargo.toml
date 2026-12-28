@@ -1,0 +1,30 @@
+[package]
+name = "udm-manifest"
+description = "Scanning, caching, comparing and checking folders."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+udm-core.workspace = true
+udm-platform.workspace = true
+blake3.workspace = true
+crossbeam-channel.workspace = true
+notify.workspace = true
+parking_lot.workspace = true
+rayon.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+walkdir.workspace = true
+zstd.workspace = true
+
+[dev-dependencies]
+udm-core = { workspace = true, features = ["testkit"] }
+proptest.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true
