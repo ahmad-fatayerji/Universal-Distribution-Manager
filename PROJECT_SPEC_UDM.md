@@ -31,6 +31,8 @@ Correctness, recoverability, user control and authorization are non-negotiable. 
 - Never require both complete versions on the publisher's computer.
 - Support direct updates between nonconsecutive versions.
 - Keep the engine independent of game engines, launchers and file formats.
+- Identify content by the content itself; treat names, numbers, dates and order as attributed claims about it.
+- Let the user choose which version to use. Never assume that the newest one is wanted.
 - Require no account, mandatory application server or collection category.
 - Make the common workflows understandable without technical knowledge.
 - Distribute only content the publisher is entitled to share and the recipient is entitled to receive.
@@ -52,10 +54,11 @@ These savings depend on actual content similarity; a small logical software upda
 | --- | --- | --- |
 | P0 | Filesystem scanning and manifests | Describe any installation reliably |
 | P0 | Manifest-based differential patching | Generate updates without old source files |
+| P0 | Content identity and version information | Tell builds apart reliably and describe them honestly |
 | P0 | Offline patch installation and integrity | Deliver a usable end-to-end update tool |
 | P0 | Native GPUI interface | Make core workflows accessible |
 | P1 | Version retention and storage | Optional offline version switching |
-| P1 | Generic profiles | Switch authorized configurations without duplication |
+| P1 | Package-based profiles | Switch authorized modifications and configurations without duplication |
 | P1 | Installer and signed self-updater | Reliable desktop distribution |
 | P1 | Direct P2P transfers | Eliminate manual patch exchange when connected |
 | P2 | Private groups and multi-peer distribution | Efficient sharing among several trusted people |
@@ -89,6 +92,7 @@ Use everyday terminology:
 | Collection | Folder / Library item |
 | Register collection | Add folder |
 | Manifest | File list / Version information |
+| BuildId | Not shown outside advanced details |
 | Delta synchronization | Update |
 | Repository | Shared folder |
 | Peer | Friend / Device |
@@ -97,6 +101,7 @@ Use everyday terminology:
 | Retention policy | Keep previous versions |
 | Garbage collection | Free up space |
 | Overlay | Profile |
+| Package | Add-on |
 
 Provide technical controls only in advanced settings and diagnostics. Do not force categories, chunk sizes, algorithm selection, storage configuration or network setup during registration.
 
@@ -104,12 +109,12 @@ Provide technical controls only in advanced settings and diagnostics. Do not for
 
 Use a small, consistent set of primary navigation areas:
 
-- **Library:** registered folders, version, current status, update/share actions.
+- **Library:** registered folders, version, current status, update/share actions, and items shared with you that have no local folder yet.
 - **Friends & groups:** trusted devices, shared folders, invitations, access management.
 - **Transfers:** downloads, uploads, progress, pause/resume, errors and history.
 - **Settings:** storage, network, appearance, application updates and advanced options.
 
-Place version history, profiles, release notes, check files and storage details on the relevant library item's detail screen. Provide an offline patch creation/import flow accessible from the library or a simple tools menu.
+Place version history (3.5), profiles (9.6), release notes, check files and storage details on the relevant library item's detail screen. Provide an offline patch creation/import flow accessible from the library or a simple tools menu.
 
 The precise visual identity, layout and interaction design are to be prototyped before implementation. Do not clone an existing proprietary interface.
 
@@ -124,20 +129,22 @@ The precise visual identity, layout and interaction design are to be prototyped 
 
 Registration does not move, copy, rename or duplicate existing content. Name and path are the only required inputs. Optional integrations are detected automatically; no mandatory type field.
 
-**Share a release**
+**Share my version**
 
 1. Open a registered folder.
-2. Choose Share and select a trusted friend/group, or generate an invitation.
-3. Review the content scope and confirm publication.
-4. The application scans and publishes version information.
+2. Choose Share my version and select a trusted friend/group, or generate an invitation.
+3. Review the content scope, anything that looks private, and the version name and date. Confirm the date if it is uncertain (4.5), and which version this one follows if that is known; the application may suggest one but never fills it in unasked.
+4. Confirm publication and upload consent. The application scans and publishes version information.
 
-**Receive an update**
+**Receive a version**
 
-1. Accept an invitation or open an available update.
+1. Accept an invitation or open a version that somebody offers.
 2. Choose the existing local installation if no confirmed association exists.
-3. Show the planned download size, estimated time, additional disk requirement and any sensitive changes or conflicts.
+3. Compare both sides and the direction of the change (4.7). Show the planned download size, estimated time, additional disk requirement and any sensitive changes or conflicts.
 4. Choose whether to keep the previous version.
-5. Click Update; download, reconstruct and verify happen automatically.
+5. Confirm with Receive this version (Update when the new version is known to be newer, Go back to when it is known to be older); download, reconstruct and verify happen automatically.
+
+Any member who is authorized to publish may offer a version; there is no fixed publisher. When another member has a different build, offer Share my version and Receive this version with equal weight, and list other available versions. Do not preselect the newest. Upgrades, downgrades, divergent builds, nonconsecutive builds and unknown versions all use the same workflow. Nothing is installed without approval unless the user explicitly enabled automatic updates from a named, trusted publisher (11.1).
 
 **Offline patch**
 
@@ -150,17 +157,38 @@ Offline operation must not require connectivity, identity registration or a netw
 
 ### 3.4 Defaults and accessibility
 
-- Latest version only by default; retaining historical data is optional.
+- Keep only the installed version by default; retaining historical data is optional.
 - Select patch algorithms and available sources automatically.
 - Integrity checks and crash recovery always enabled.
 - Preserve personal files by default; show conflicts instead of silently overwriting.
 - Never automatically run received software.
 - Explicit consent before sharing, background uploads or automatic publication.
-- Automatic installation disabled by default.
+- Automatic installation and following a publisher disabled by default.
 - Display meaningful progress, throughput, estimated remaining time and actual bandwidth/storage savings.
 - Keep the UI responsive during intensive disk/network operations.
 - Support keyboard navigation, readable typography, sufficient contrast, dark/light themes and actionable error messages.
 - Clearly communicate when a task can be paused, cancelled or safely resumed.
+
+### 3.5 Version history
+
+The version history of an item lists every known build once (4.4). Columns: version name (or *Unknown version*), labeled date, status, who has it, availability, size to keep and size to download.
+
+| Status label | Shown when |
+| --- | --- |
+| Current version | It is the installed version |
+| Same version | Identical tracked content to what it is compared with |
+| Newer version available | Reliable evidence shows it is newer |
+| Previous version | Reliable evidence shows it is older |
+| Different version available | It is on another branch, or it has a name but its order is not known |
+| Unknown version | It has no reliable name and its order is not known |
+| Alternative build | Marked as an alternative of the same age |
+
+Availability is shown separately: Installed, Available offline, Requires download, or Not available right now.
+
+- Use newer and older wording only with evidence (4.6).
+- Sorting uses explicitly named criteria, such as known order, release date, date shared, date first seen, name or size. Only a sort by known order may suggest which version is newer.
+- Common actions: receive this version or go back to it, share my version, edit version information, confirm a date, state how two versions relate, keep or stop keeping a version, and create an offline patch.
+- Build identifiers and other technical identifiers appear only in advanced details.
 
 ---
 
@@ -174,11 +202,14 @@ Maintain separate identifiers:
 
 - **CollectionId:** stable, randomly generated UUID for a shared logical collection.
 - **InstallationId:** stable identifier for a local registered root/device association.
-- **BuildId:** deterministic content-derived identifier of the canonical target manifest, including the tracked file tree and relevant format parameters.
+- **BuildId:** identity of the tracked content of a build.
 - **ReleaseId:** identifier for a published release record referring to a build, with publisher identity, optional label, channel and release notes.
 - **ProfileId:** identifier for an alternative authorized configuration, relative to a compatible base build.
+- **PackageId:** identifier for a stored add-on: a set of file changes that profiles can use (section 9).
 
-A display label (e.g. V2, Build 48 or a Steam Build ID) is not sufficient proof of exact content identity.
+The BuildId is BLAKE3 over the canonical content of the tracked files (canonical `/`-separated relative paths, sizes and file hashes) under a fixed identity version. It does not depend on location, computer, timestamps, source, collection name, publisher, labels, dates, chunk sizes, file attributes or empty folders. Equal BuildIds therefore always mean identical tracked content and an empty update. Identical tracked content is not the same as an identical physical installation: excluded files, attributes, timestamps and empty folders may differ.
+
+A BuildId says nothing about which build is newer or older. Never infer order from hashes, sizes, counts, folder names or file times. A display label (e.g. V2, Build 48 or a Steam Build ID) is not sufficient proof of exact content identity. Without reliable information the version is shown as **Unknown version**.
 
 Store local absolute paths only locally. Use normalized, relative paths in portable manifests. Optional source metadata such as Steam App IDs is an integration hint, not a foundational identity or authorization mechanism.
 
@@ -209,7 +240,66 @@ For arbitrary projects, the sender-created collection identity plus recipient co
 
 Each collection defines tracked relative paths and exclusions. Exclusions cover appropriate local configuration, logs, caches, personal data and saves. Never send absolute paths, account credentials or private configuration merely because they are present in an installation.
 
-Make excluded files visible to the user and distinguish them from tracked files. Preview newly added, changed, removed and conflicting tracked files. Do not infer that differently sourced editions, executables or protected components are interchangeable. Reject incompatible targets or require a compatible authorized release; never attempt to modify licensing or security mechanisms.
+Excluded files never affect the BuildId. Changing the exclusions changes which files are tracked and can therefore change it. Make excluded files visible to the user and distinguish them from tracked files. Preview newly added, changed, removed and conflicting tracked files. Do not infer that differently sourced editions, executables or protected components are interchangeable. Reject incompatible targets or require a compatible authorized release; never attempt to modify licensing or security mechanisms.
+
+### 4.4 Version information
+
+For every known build the application records:
+
+- Detected version number and custom name, when present. A number is never invented.
+- Version date (4.5) and notes.
+- Source and confidence of each value, and who contributed it.
+- Authorized peers that have the build.
+- Local installation and retention status.
+
+Peers with identical content are one entry. Naming, dating or annotating a build never affects its identity.
+
+The title of a version is its custom name, otherwise its version number, otherwise a release date that is more than an estimate (*Build from* that date), otherwise **Unknown version**.
+
+Version information is shared as claims about a BuildId, separate from the manifest:
+
+- Each claim is attributed and carries its provenance. A newer claim from the same contributor and the same source corrects the older one.
+- A weaker claim never silently replaces a stronger one. Disagreements about a version number or date that are more than guesses are shown for the user to settle; a different name or note is a preference, not a conflict.
+- A received claim is never official by itself. Official is concluded locally, from a release record signed by someone allowed to publish in the collection, or from official metadata read on the device.
+- Information recorded for a BuildId applies to every installation and peer with that content.
+- Received text is untrusted: validate it and limit its length.
+
+### 4.5 Dates
+
+Candidate sources of a release date, in the order in which they are consulted for a suggestion:
+
+1. Official release metadata.
+2. Information embedded in the build.
+3. Version manifests or version files.
+4. Confirmed information recorded for an identical BuildId.
+5. File times, only as a low-confidence suggestion.
+6. Manual confirmation.
+
+Each date carries a confidence level: officially verified, automatically detected, user-confirmed, unverified estimate, or unknown. When values disagree, confidence decides, not the order of this list: officially verified outranks user-confirmed, which outranks automatically detected, which outranks an unverified estimate. Between equal confidence, this device's own value is used before a received one, then the most recent. When the date is missing or only an estimate, offer a quick confirmation with a date picker; do not force it when a reliable date exists, and allow the date to stay unknown.
+
+Keep these dates separate: release date, first discovery, sharing, installation and last scan. Never substitute one for another silently, and always label which date is shown. Next to a version's name, show the release date if it is more than an estimate, otherwise the sharing date, otherwise the date of first discovery. An uncertain date is marked as an estimate and is not proof of order.
+
+### 4.6 Relationships
+
+Order between builds comes from two sources:
+
+- **Release history:** predecessor links in release records signed by someone allowed to publish (8.4).
+- **People:** manual statements that one build is newer than, older than, an alternative of, or divergent from another. They are attributed, can be withdrawn by their author, and are shown as distinct from release history.
+
+Release history outranks statements by people: an earlier statement that it contradicts no longer counts and is reported. A new statement that contradicts what is known, including one that would create a cycle, is refused visibly. Builds that descend from a common predecessor in the release history without being ordered are divergent. Without evidence the relationship is unknown.
+
+### 4.7 Comparing versions
+
+Identical tracked content means zero payload. Different BuildIds do not necessarily mean different official versions: for example, one installation may contain extra or modified tracked files.
+
+Before synchronizing, show:
+
+- Both versions with their names and labeled dates, and the direction of the change.
+- The known relationship and where the information comes from.
+- The sources that can supply data.
+- Affected files.
+- Reusable data, download size and savings compared with the full version.
+- Temporary space, and the optional retention of the current version.
 
 ---
 
@@ -224,11 +314,11 @@ A manifest describes a snapshot of the tracked data and is portable between devi
 - Strong file hashes.
 - Ordered chunk records with hashes, lengths and locations.
 - Supported metadata required for faithful reconstruction.
-- Build identifier and optional collection association.
+- The BuildId, derived from the content as defined in 4.1. The collection association travels with the patch or release record.
 - Optional file signatures suitable for a rolling-checksum delta algorithm.
-- Version labels and provenance in a separate release envelope, not in the content hash.
+- No version names, dates or provenance: these are claims and release records kept separately (4.4, 8.4).
 
-Define a canonical serialization and deterministic BuildId calculation. Do not include machine-specific paths, timestamps used only for caching or display labels in the content identity.
+Define a canonical serialization. The BuildId calculation is deterministic and versioned; it covers only what 4.1 lists, so the same content gives the same BuildId however it was chunked or wherever it is stored. Do not put machine-specific paths in a portable manifest.
 
 Use a compact, versioned binary representation for large chunk tables; allow a human-readable summary/export. JSON may be useful for summaries and initial debugging but should not be required for millions of chunk entries.
 
@@ -276,6 +366,8 @@ Support a single file or a complete directory. Directly generate V1 → V5 witho
 | HDiffPatch or equivalent | Generate compact conventional binary deltas | Yes, for normal old/new generation |
 | Zstandard replacement | Compress unique/unmatched bytes or full files | No |
 
+The patch format defines two delta codecs: Zstandard with the old file as its prefix, and copy/insert instructions from rolling signatures. HDiffPatch remains a candidate.
+
 Start with FastCDC matching and Zstandard literals. Integrate and benchmark signature-based and conventional deltas after the baseline works. Candidate dependencies must be evaluated for maintenance, Windows support, license and resource consumption.
 
 Tune chunk sizes empirically. A provisional benchmark matrix should include average sizes of 16 KiB, 64 KiB, 256 KiB and 1 MiB. Smaller chunks increase manifest/index overhead; large chunks can waste bandwidth when small edits occur. Do not promise that any one chunk size or algorithm is always optimal.
@@ -298,7 +390,7 @@ Expose optional presets: **Fast**, **Balanced** (default), and **Maximum bandwid
 
 ### 6.4 Patch container
 
-Design and document an open, versioned patch format. Extension examples are provisional: .patch or a project-specific extension.
+Design and document an open, versioned patch format. Offline patches use the `.udmpatch` extension, which is provisional while the product name is open.
 
 An offline patch contains:
 
@@ -356,11 +448,11 @@ Minimum permanent storage does not imply zero temporary storage. A large archive
 
 ## 8. Version retention and storage (P1)
 
-Versions and profiles are separate concepts: versions are releases over time; profiles are alternate configurations of a compatible release.
+Versions and profiles are separate concepts: versions are releases over time (8.4); profiles are alternate configurations of a compatible release (section 9). Which versions exist in the history and which of them can be restored are separate facts.
 
 ### 8.1 Retention policies
 
-Recipient chooses retention independently of what the publisher sends. Default: **Latest only**.
+Retention is local and optional: each user chooses it independently of what the publisher sends. Default: **Latest only**.
 
 | Policy | Behavior |
 | --- | --- |
@@ -397,24 +489,67 @@ When returning to V1, also preserve required V2-only data if the user intends to
 
 Preserve metadata separately from bulk data. Delete exported/downloaded patch packages after successful installation when the user has not chosen to keep them. Provide projected **peak temporary space**, **final disk use**, and **additional retained history** as distinct concepts.
 
+### 8.4 Version history
+
+A publisher describes a release with a signed release record: version number and name, release date with its confidence, publication date, predecessors, publisher, channel, notes and BuildId. Predecessor links, not dates or publication order, establish order. The publisher confirms them. A record may have no known predecessor or, after a merge, several; histories may diverge and a collection may have several publishers.
+
+Keep version information independently of content: a build stays in the history after its old bytes are removed. A file list or release record is no promise that the version can be recovered; show availability from the data that is actually on this device or offered by reachable peers.
+
+For each version in the history the user can see its information, correct or annotate it, state how it relates to another, switch to it in either direction, keep or stop keeping it, and use it as the base of an offline patch.
+
 ---
 
 ## 9. Generic profile management (P1)
 
-Support multiple authorized configurations of one installation without duplicating unrelated data, such as vanilla vs modded, experimental assets, development settings and alternate control configurations.
+Support persistent, package-based profiles for authorized modifications and configurations of one installation without duplicating unrelated data, such as vanilla vs modded, experimental assets, development settings and alternate control configurations. The user is responsible for being authorized to use what they import.
 
-- Create, name, duplicate, delete and switch profiles.
-- Define explicitly added, replaced and removed tracked files relative to a base build.
-- Compare an authorized modified directory against a known base, or capture an explicitly scoped set of changed files.
-- Preserve original data and profile-specific data in the shared storage/transaction system.
-- Restore the base files when returning to the original profile.
-- Maintain optional separate settings/save paths when supported and explicitly configured.
-- Verify compatibility with a given base release; after an update, flag conflicts rather than blindly apply old modifications.
+### 9.1 Packages and profiles
+
+- A **package** (shown as *Add-on*) is a set of added, replaced and removed tracked files. It records the hashes of the original files it replaces or removes, and the base builds it was made for.
+- A **profile** is a named, ordered list of packages, each on or off. The original files are always available as a choice.
+- Packages and profiles are stored independently of the installation and survive updates of the base. Several profiles can use one package.
+- Create, name, duplicate, delete and switch profiles. Deleting a profile keeps its packages. The active profile, and a package it uses, cannot be deleted.
+
+### 9.2 Importing packages
+
+Recognized forms, none of which requires keeping a second installation:
+
+- A folder whose files are laid over the original ones (additions and replacements).
+- A modified copy, compared with the known base; missing files count as removed.
+- The current differences in the item's own folder.
+- An exported `.udmaddon` file.
+
+The user reviews which files are included before anything is captured. Only the changed files are stored, so the imported folder or copy can be removed afterwards. Importing never enables a package. Packages received from others are untrusted input; export and import are optional and require explicit review. Profile data is local by default.
+
+### 9.3 Compatibility and conflicts
+
+- A package fits a base when the files it replaces or removes are still the ones it was made for and no different base file is in the way of one it adds. A base that already contains the package's own version of a file, or no longer contains a file the package removes, is not a problem. The list of builds it was made for is information; the file content decides.
+- A package that does not fit cannot be enabled. Show which files are affected and why.
+- When two enabled packages change the same file differently, the later one in the profile wins. Show the overlap and let the user change the order. Refuse a combination that cannot exist on disk, such as a file where another package needs a folder.
+- Packages must not target DRM, authentication, licensing, anti-cheat or platform-security components. One that touches known files of this kind, or a kernel driver, can be stored and inspected but never enabled. The list of known files cannot be complete; a package that is not on it is not thereby authorized.
+
+### 9.4 Activation and restoration
+
+Profile management is composition on top of the versioning, storage, planning and transaction components: **base version + enabled packages = an ordinary target version**. There is no second patching engine.
+
+- Enabling, disabling and switching use the normal plan, preview and recoverable transaction (section 7). Nothing changes on disk before the user applies the change.
+- Original files that a package replaces or removes are captured in the chunk store before the commit, even with *Latest only*, so returning to the original files works offline. Cleanup never removes them while the active profile still replaces or removes those files.
+- An interrupted switch can be continued or restored like any other update. Edited files are reported as conflicts, not overwritten silently.
+- Reuse all unchanged content; small add-ons switch with minimal disk writes.
 - Block switching while the associated application holds affected files open.
-- Reuse all unchanged content; small overlays should switch with minimal disk writes.
-- Profile data is local by default. Import/export of authorized profile changes is optional and requires explicit review.
+- Maintain optional separate settings/save paths when supported and explicitly configured.
 
-Profiles must not target DRM, authentication, licensing, anti-cheat or platform-security components for circumvention. The generic profile system is for supported modifications and legitimate configurations.
+### 9.5 Updates of the base
+
+The installed base version and the active profile are recorded separately. When the base changes, check the enabled packages against the new base. Compatible ones stay enabled. The others, whatever the reason they cannot be applied, are switched off, remain stored, and are named in the preview and afterwards; they do not block the update. Never apply an old modification blindly.
+
+If another program, such as a launcher, updates the folder while a profile is active, files that came from packages must not silently become part of the recorded base version.
+
+Matching and sharing always use the base version: a folder with an active profile still counts as having its base version, and only base files are offered to others.
+
+### 9.6 User experience
+
+The item's Profiles tab lists *Original files* first, then the user's profiles, as a single choice with the active one marked. A profile shows its add-ons in order, each with a switch. Add-ons that do not fit are off with the reason; protected ones offer only removal. Changes to the active profile are applied with one button through the normal preview.
 
 ---
 
@@ -431,11 +566,11 @@ Profiles must not target DRM, authentication, licensing, anti-cheat or platform-
 - Optional self-hosted coordination/discovery infrastructure to improve reliability.
 - No central bulk game/file hosting requirement.
 
-Evaluate iroh and its ecosystem for Rust P2P connectivity, discovery and optional gossip. Protocol and relay selections are provisional, subject to a working Windows prototype and dependency review. External discovery and relay services may have availability, privacy and capacity limitations; document fallback options and do not promise infrastructure-free connectivity for all networks.
+Use iroh for Rust P2P connectivity and discovery; gossip from its ecosystem is optional. Relay and discovery service selections are provisional, subject to a working Windows prototype and dependency review. External discovery and relay services may have availability, privacy and capacity limitations; document fallback options and do not promise infrastructure-free connectivity for all networks.
 
 ### 10.2 Private friends and groups
 
-Groups are private, explicitly opted-in sharing spaces.
+Groups are private, explicitly opted-in sharing spaces. Membership lets a device receive; offering versions requires publish permission.
 
 - Create a group with stable ID and owner identity.
 - Invite trusted people with a signed, scoped invitation link/file/token.
@@ -454,11 +589,13 @@ Invitation onboarding and discovery may require an online existing member or rea
 
 Connected recipients should not manually exchange manifests.
 
-1. Publisher creates and announces a coherent signed target release.
-2. Recipient discovers it via its confirmed collection association.
-3. Recipient scans/indexes local files and computes needed target data.
-4. Application fetches only required authorized data or a suitable differential representation.
-5. Application verifies, reconstructs and commits the target.
+1. A member authorized to publish announces a coherent signed release of the version they have.
+2. Recipients discover it via their confirmed collection association and see how it compares with their own version (4.7). The user decides the direction.
+3. The recipient scans/indexes local files and computes needed target data.
+4. The application fetches only required authorized data or a suitable differential representation.
+5. The application verifies, reconstructs and commits the target.
+
+If the chosen build has the same tracked content as the local one, there is nothing to transfer.
 
 Support an offline package fallback and resumable transfer. Prefer on-demand serving of verified chunks from an existing registered release rather than generating a full temporary patch first. Compress suitable payloads before transmission. Avoid repeated downloads of already validated data.
 
@@ -469,8 +606,10 @@ The source must remain consistent with the announced manifest. If Steam or anoth
 Recipients may opt in to sharing data they already possess. Build a private, version-independent chunk distribution network:
 
 - Advertise authorized availability of chunks or compact inventories scoped to agreed releases.
+- Track which BuildIds each authorized peer has, grouping peers with identical content into one version.
+- Keep a separate index of verified chunks; any authorized peer with identical chunks may contribute, whatever compatible version it has.
 - Retrieve missing data from multiple suitable trusted devices simultaneously.
-- Reuse identical chunks held by peers on different compatible versions.
+- Plan on the recipient; do not require a pre-generated patch for each recipient.
 - Serve verified data directly from installed files or an optional bounded cache.
 - Continue when peers disconnect; reschedule incomplete transfers.
 - Prioritize unavailable/rare chunks, local network sources and reliable upload capacity.
@@ -497,15 +636,16 @@ Allow the user to register any file/directory, including standalone games and pa
 
 - Optional watched directory.
 - Explicit Publish button and optional automatic publication after a stable scan.
-- Optional build label, release notes and stable/development/nightly channels.
+- Optional version name and number, release date, notes and stable/development/nightly channels.
 - File exclusion rules and visible publication scope.
-- Subscriber notification when a new release becomes available.
+- Optional following of a trusted publisher, off by default: a notification when that publisher shares another version, or automatic installation if the user explicitly enables it.
 
 ### 11.2 Game launcher integrations
 
 Start with read-only Steam discovery and metadata integration, then consider other launchers only when useful.
 
 - Discover supported installed game paths and optional build identifiers.
+- Detect version information from launcher data, executable resources and version files, recorded with its source (4.4).
 - Detect completed updates and wait for files to settle before scanning.
 - Preserve previous manifests before the source files change whenever possible.
 - Register existing directories automatically only with user consent.
@@ -562,7 +702,7 @@ Use a separate, minimal Rust updater executable. The self-updater is independent
 - Wait for active transactions/transfers to finish or for a safe pause before restart.
 - Apply the update after the primary executable exits.
 - Keep a recoverable working installation until the new version is activated.
-- Preserve user identities, settings, collection associations, versions and profiles.
+- Preserve user identities, settings, collection associations, versions, add-ons and profiles.
 - Use safe, compatible database migrations with backup/recovery planning.
 - Handle downgrade/rollback and incompatible peer protocol versions explicitly.
 
@@ -591,31 +731,36 @@ Keep core business logic independent of GPUI and launcher integrations. Start wi
 workspace/
 ├── Cargo.toml
 ├── crates/
-│   ├── app/            # GPUI views and application orchestration
-│   ├── core/           # Domain models, interfaces, errors
+│   ├── app/            # GPUI views
+│   ├── api/            # Backend trait, view data, events and wording
+│   ├── engine/         # Use cases: jobs, previews, wiring of all other crates
+│   ├── core/           # Domain types, formats, limits, progress, version claims, packages
+│   ├── platform/       # Windows filesystem behavior
 │   ├── manifest/       # Scan, hash, chunk, cache and portable manifests
-│   ├── delta/          # Chunk reuse, signatures and binary delta strategies
-│   ├── patch/          # Planning, package IO and verification
-│   ├── transactions/  # Staging, commit, rollback and recovery
-│   ├── storage/       # Chunk store, version retention, profiles
-│   ├── network/       # Authenticated transport and transfers
-│   ├── sharing/       # Groups, releases, scheduling and access control
-│   ├── integrations/  # Optional launcher and directory integrations
-│   ├── cli/           # Headless interface
-│   └── updater/       # Dedicated application updater
-├── installer/
-├── tests/
-├── benchmarks/
-└── docs/
+│   ├── delta/          # Update planning, chunk reuse, compression, signatures, delta codecs
+│   ├── patch/          # Offline patch creation, reading and verification
+│   ├── transactions/   # Staging, commit, rollback and recovery
+│   ├── storage/        # Database, chunk store, retention, packages and profiles
+│   ├── network/        # Authenticated transport and transfers
+│   ├── sharing/        # Identity, groups, releases and access control
+│   ├── integrations/   # Optional launcher, version detection and folder watching
+│   ├── cli/            # Headless interface
+│   └── updater/        # Dedicated application updater
+├── tools/              # Development scripts
+├── docs/
+├── installer/          # Planned
+└── benchmarks/         # Planned
 ```
 
-The GUI and CLI should call common use-case interfaces. All heavyweight file operations run outside the UI thread, report structured progress and support cancellation at safe points. Keep platform-specific filesystem behavior behind a platform abstraction.
+`api` is separate from `engine` so that the UI builds, runs with sample data and is tested without the engine. `engine` is the only crate that knows all the others. `platform` keeps operating-system behavior in one place. `docs/ARCHITECTURE.md` describes the interfaces between the crates.
 
-### 13.1 Candidate dependencies (not locked)
+The GUI and CLI call common use-case interfaces. All heavyweight file operations run outside the UI thread, report structured progress and support cancellation at safe points. Keep platform-specific filesystem behavior in `platform`.
+
+### 13.1 Dependencies (candidates, not locked, unless marked decided)
 
 | Area | Candidate |
 | --- | --- |
-| UI | GPUI, gpui-component |
+| UI | GPUI through gpui-kit |
 | Async | Tokio |
 | CPU work | Rayon, bounded worker pools |
 | File scanning | walkdir/jwalk, notify |
@@ -624,8 +769,8 @@ The GUI and CLI should call common use-case interfaces. All heavyweight file ope
 | Delta algorithms | librsync/native equivalent; HDiffPatch through audited FFI or a suitable wrapper |
 | Compression | zstd |
 | Persistence | SQLite, rusqlite |
-| Serialization | Serde + documented compact binary encoding |
-| P2P | iroh/QUIC, optional gossip |
+| Serialization | Serde; postcard in a versioned, checksummed frame (decided) |
+| P2P | iroh/QUIC (decided), optional gossip |
 | CLI | clap |
 | Logs/errors | tracing, thiserror, anyhow |
 | Windows integration | windows-rs |
@@ -642,9 +787,11 @@ Track at least:
 - Local identity and trusted devices.
 - Collections, local installations and confirmed associations.
 - Manifests, builds, release records and source locations.
+- Version claims, relationships between builds and follow settings.
+- The builds each authorized peer has, and an index of verified chunks.
 - File scan cache and reusable chunk range index.
 - Cached historical chunks and durable references.
-- Profiles and base-build compatibility.
+- Packages, profiles and the recorded base version of each installation.
 - Active transaction journal, transfer checkpoints and history.
 - Group membership, signed announcements and permissions.
 - Retention policies, settings and application schema version.
@@ -712,7 +859,9 @@ Treat imported manifests, patches, network messages and local filesystem metadat
 - Validate file sizes, offsets, counts, decompression limits, allocation bounds and integer arithmetic.
 - Never blindly follow links, junctions or reparse points; defend against files changing during operations.
 - Prevent duplicate/conflicting canonical paths and destination collisions.
-- No arbitrary command execution from release manifests, profiles, patch packages or invitations.
+- No arbitrary command execution from release manifests, profiles, patch packages, add-ons or invitations.
+- Treat received version information as attributed claims; it never grants itself official status.
+- Never enable an add-on automatically on import, and never one that touches licensing, anti-cheat or platform protection.
 - Keep application update trust distinct from peer sharing trust.
 - Rate-limit abusive or invalid transfer behavior; allow blocking and revocation.
 - Include clear, privacy-preserving logs and opt-in diagnostics only.
@@ -736,6 +885,8 @@ Security-sensitive implementation details must be reviewed and tested before pro
 
 - [ ] Register any existing directory without copying it or choosing a category.
 - [ ] Generate deterministic manifests and reusable chunk indexes.
+- [ ] Derive BuildIds from content only; show "Unknown version" without reliable information.
+- [ ] Record version information with source, confidence and labeled dates, including date confirmation.
 - [ ] Export/import manifests.
 - [ ] Generate compressed manifest-based patches with only the target installation and base manifest present on sender.
 - [ ] Apply to a verified base and reproduce the managed target byte-for-byte.
@@ -753,7 +904,12 @@ Security-sensitive implementation details must be reviewed and tested before pro
 - [ ] Local capture of necessary rollback data before commit.
 - [ ] Offline V1 → V2 → V1 → V2 switching for retained versions.
 - [ ] Chunk store, reference accounting and safe garbage collection.
-- [ ] Generic authorized profiles with add/replace/remove semantics and original-state recovery.
+- [ ] Version history with status labels, attributed relationships and contradiction refusal.
+- [ ] Persistent add-on packages with added, replaced and removed files, imported from a folder, a modified copy or an exported file without a duplicate installation.
+- [ ] Profiles composed into ordinary targets through the existing planner and transactions, with original-state recovery.
+- [ ] Package compatibility validation, overlap reporting and refusal of protected components.
+- [ ] Profiles survive base updates; incompatible packages are switched off and reported.
+- [ ] Simple UI to manage, enable and disable add-ons and profiles.
 - [ ] Storage overview with logical, physical and temporary requirements.
 - [ ] Installer and signed full-package self-updater.
 
@@ -764,6 +920,8 @@ Security-sensitive implementation details must be reviewed and tested before pro
 - [ ] Local identities, trusted friend pairing and authenticated direct transport.
 - [ ] Manual sharing and collection association.
 - [ ] Automatic manifest exchange and recipient-specific planning.
+- [ ] Share my version / Receive this version in either direction, with a comparison before synchronizing.
+- [ ] Share version information with provenance; optional publisher following, off by default.
 - [ ] Resume after peer disconnect/restart.
 - [ ] Direct serving from existing files with no mandatory full patch cache.
 - [ ] Explicit upload consent, bandwidth limits and source integrity checks.
@@ -775,6 +933,7 @@ Security-sensitive implementation details must be reviewed and tested before pro
 - [ ] Signed group invitations and replicated membership metadata.
 - [ ] Membership/publisher permissions and revocation handling.
 - [ ] Multi-peer retrieval and version-independent chunk reuse.
+- [ ] Group peers by BuildId and index their verified chunks separately.
 - [ ] Availability-aware scheduling and reconnect/failover.
 - [ ] Group release notifications and transfer statistics.
 - [ ] Optional coordination/relay configuration.
@@ -800,7 +959,12 @@ Security-sensitive implementation details must be reviewed and tested before pro
 - Malformed input and size-limit handling.
 - Filesystem/path safety and unsupported file behavior.
 - Crash/interruption and low-disk recovery at transaction boundaries.
-- Version retention and garbage-collection correctness.
+- Version retention and garbage-collection correctness, including optional retention.
+- Deterministic fingerprints: identical installations at different paths give equal BuildIds; excluded files and metadata do not affect them.
+- Unknown chronology, conflicting labels and dates, and propagation of information between identical builds.
+- Divergent histories, and direct upgrades and downgrades.
+- Zero-payload synchronization and multi-peer chunk reuse.
+- Package composition, incompatibility and overlap detection, protected components, survival of base updates, and restoration of originals, also after an interrupted switch.
 - Authentication, group authorization and trust isolation.
 - Transfer interruption, invalid payload rejection and multi-peer availability.
 - Installer/update migration and rollback across supported release versions.
@@ -809,14 +973,23 @@ Security-sensitive implementation details must be reviewed and tested before pro
 
 ## 17. Open decisions
 
+**Decided**
+
+- P2P library: iroh.
+- Framing of manifests, patches and other records: magic, version, postcard body and BLAKE3 checksum.
+- Platform: Windows only for now.
+- Average chunk size: 64 KiB, provisional until benchmarked.
+
+**Open**
+
 The following decisions should be resolved through prototypes and benchmarks rather than prematurely locking implementation:
 
-1. Product name, branding, file extensions and visual identity.
+1. Product name (still open), branding, file extensions and visual identity.
 2. Exact Windows versions and any later Linux/macOS targets.
-3. Final canonical manifest/container serialization and compatibility policy.
-4. Chunk sizes, signature formats, compression settings and hybrid scoring.
+3. Long-term compatibility policy for the manifest and patch formats.
+4. Final chunk sizes, signature formats, compression settings and hybrid scoring.
 5. Retention store representation and safe staging strategy for especially large files.
-6. P2P library and discovery/relay providers; optional self-hosted coordinator design.
+6. Discovery/relay providers and optional self-hosted coordinator design.
 7. Group metadata conflict resolution and device identity recovery.
 8. Initial installer tooling and release-signing budget.
 9. Whether the CLI ships in the initial public installer or remains a development tool initially.
