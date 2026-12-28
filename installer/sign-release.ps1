@@ -4,14 +4,14 @@ Checks the release key and signs the description of the built files.
 
 .DESCRIPTION
 The private key comes from UDM_RELEASE_PRIVATE_KEY, or from the file named by
-UDM_RELEASE_PRIVATE_KEY_FILE; the public keys that installations trust from
+UDM_RELEASE_PRIVATE_KEY_FILE; the public keys that this build trusts from
 UDM_RELEASE_PUBLIC_KEY. The files in -Dir must be the ones SHA256SUMS lists.
 A version with a pre-release part is signed as an early one, so that neither
 kind can pass for the other. After signing, SHA256SUMS is written again over
 every file.
 
 .PARAMETER CheckOnly
-Only check that the private key fits a public key; nothing is signed.
+Only check that the private key fits the public key; nothing is signed.
 #>
 [CmdletBinding()]
 param(
@@ -23,17 +23,13 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
-if (-not $env:UDM_RELEASE_PUBLIC_KEY) { throw 'The repository variable UDM_RELEASE_PUBLIC_KEY is not set.' }
 if (-not $env:UDM_RELEASE_PRIVATE_KEY -and -not $env:UDM_RELEASE_PRIVATE_KEY_FILE) {
     throw 'There is no private key: the repository secret UDM_RELEASE_PRIVATE_KEY is not set.'
 }
 
-$public = & $Signer public-key
-if ($LASTEXITCODE -ne 0) { throw 'The private key could not be read.' }
-# There are several public keys while a key is being replaced.
-$trusted = $env:UDM_RELEASE_PUBLIC_KEY.Split(',') | ForEach-Object { $_.Trim() }
-if ($trusted -notcontains $public) {
-    throw 'The private key does not fit the public key in UDM_RELEASE_PUBLIC_KEY.'
+& $Signer check
+if ($LASTEXITCODE -ne 0) {
+    throw 'The secret UDM_RELEASE_PRIVATE_KEY does not fit the variable UDM_RELEASE_PUBLIC_KEY of this build. Correct what is wrong, then run all jobs again: the public key is inside the programs.'
 }
 if ($CheckOnly) {
     Write-Host 'The private key fits the public key.'

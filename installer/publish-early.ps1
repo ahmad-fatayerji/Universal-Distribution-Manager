@@ -1,110 +1,76 @@
 <#
 .SYNOPSIS
-Puts an early version where installations that follow early versions look for it:
-the release with the fixed tag `early`.
+Tells installations that follow early versions about an early version that has
+been published.
 
 .DESCRIPTION
 GitHub never counts a pre-release as the latest release, so those installations
-cannot find an early version the way they find a finished one. The `early`
-release holds the signed description of the newest early version and its file.
+cannot find one the way they find a finished version. They read the description
+in the release with the fixed tag `early`. This puts the signed description of
+the given version there, taken from its own release, where its files stay. A newer
+one that is there already is left alone, and doing it twice changes nothing.
 
-The file is uploaded first, under its own name; then the new description under
-another name; then the old description is deleted and the new one renamed, so
-that it is missing only between two requests. The file of the version before
-stays, for who is just downloading it. An older version never replaces a newer
-one. A run that stopped half way is finished by the next.
+While the description is replaced there is none for a moment, which to an
+installation is a failed connection.
 
 .NOTES
-Only one run of this at a time (a concurrency group). The signer needs
-UDM_RELEASE_PUBLIC_KEY to read what is published.
+Needs gh, signed in or with a GH_TOKEN that may write releases. It can also be
+run on a PC when the workflow could not finish it.
 #>
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string]$Version,
-    [Parameter(Mandatory)][string]$Dir,
-    [Parameter(Mandatory)][string]$Signer,
     [string]$Repository = $env:GITHUB_REPOSITORY
 )
 
 $ErrorActionPreference = 'Stop'
 $tag = 'early'
 $name = 'udm-beta.release'
-$waiting = "$name.new"
-$bundle = "udm-$Version-windows-x64.udmapp"
 
-function Invoke-Checked([string]$Program, [string[]]$Arguments) {
-    & $Program @Arguments
-    if ($LASTEXITCODE -ne 0) { throw "$Program $($Arguments[0]) $($Arguments[1]) failed with exit code $LASTEXITCODE" }
+function Invoke-Gh([string[]]$Arguments) {
+    & gh @Arguments --repo $Repository
+    if ($LASTEXITCODE -ne 0) { throw "gh $($Arguments[0]) $($Arguments[1]) $($Arguments[2]) failed with exit code $LASTEXITCODE" }
 }
 
-function Read-Json([string[]]$Arguments) {
-    Invoke-Checked gh $Arguments | Out-String | ConvertFrom-Json | ForEach-Object { $_ }
+# What a description says. Its first line is the signature, which installations
+# check: nobody who can change a release here needs to be kept from this.
+function Read-Description([string]$Release) {
+    $folder = New-Item -ItemType Directory -Force (Join-Path $work $Release)
+    Invoke-Gh @('release', 'download', $Release, '--pattern', $name, '--dir', $folder.FullName)
+    $text = Get-Content (Join-Path $folder.FullName $name) -Raw -Encoding utf8
+    $text.Substring($text.IndexOf("`n") + 1) | ConvertFrom-Json
 }
 
-function Get-Assets {
-    $release = Read-Json @('api', "repos/$Repository/releases/tags/$tag")
-    @(Read-Json @('api', "repos/$Repository/releases/$($release.id)/assets?per_page=100"))
+# Comparable: the finished version comes after all of its early ones.
+function Get-Order([string]$Version) {
+    if ($Version -notmatch '^(\d+\.\d+\.\d+)(?:-beta\.(\d+))?$') { throw "$Version is not a version of UDM" }
+    $early = if ($Matches[2]) { $Matches[2] } else { [int]::MaxValue }
+    [version]"$($Matches[1]).$early"
 }
 
-function Get-Asset($Assets, [string]$Name) { $Assets | Where-Object { $_.name -ceq $Name } }
+$work = Join-Path ([IO.Path]::GetTempPath()) "udm-early-$([guid]::NewGuid())"
+New-Item -ItemType Directory $work | Out-Null
 
-function Remove-Asset($Asset) {
-    Invoke-Checked gh @('api', '--method', 'DELETE', "repos/$Repository/releases/assets/$($Asset.id)") | Out-Null
+$new = Read-Description "v$Version"
+if ($new.version -cne $Version -or $new.channel -cne 'beta') {
+    throw "The description in release v$Version is of version $($new.version) ($($new.channel))."
 }
 
-function Rename-Asset($Asset, [string]$To) {
-    Invoke-Checked gh @('api', '--method', 'PATCH', "repos/$Repository/releases/assets/$($Asset.id)", '-f', "name=$To") |
-        Out-Null
-}
-
-$releases = @(Read-Json @('release', 'list', '--repo', $Repository, '--limit', '200', '--json', 'tagName'))
+$releases = Invoke-Gh @('release', 'list', '--limit', '200', '--json', 'tagName') | Out-String | ConvertFrom-Json
 if (@($releases | ForEach-Object { $_.tagName }) -cnotcontains $tag) {
-    # Its tag points at the default branch: what matters are the files.
-    Invoke-Checked gh @('release', 'create', $tag, '--repo', $Repository,
-        '--prerelease', '--latest=false', '--title', 'Early versions: the files UDM reads',
-        '--notes', 'UDM looks here for early versions of itself. To try one, take the setup file from the page of the newest early version instead.')
+    # Its tag points at the default branch, which means nothing: the file matters.
+    Invoke-Gh @('release', 'create', $tag, '--prerelease', '--latest=false',
+        '--title', 'For UDM itself: which early version is the newest',
+        '--notes', 'UDM looks here for early versions of itself. There is nothing to download: take the newest early version from the list of releases.')
 }
 
-$work = Join-Path ([IO.Path]::GetTempPath()) "udm-early-$PID"
-New-Item -ItemType Directory -Force $work | Out-Null
-
-$assets = Get-Assets
-$current = Get-Asset $assets $name
-$left = Get-Asset $assets $waiting
-if (-not $current -and $left) {
-    # A run stopped between the two: its description is the published one.
-    Rename-Asset $left $name
-    $assets = Get-Assets
-    $current = Get-Asset $assets $name
-}
-
-$published = $null
-if ($current) {
-    Invoke-Checked gh @('release', 'download', $tag, '--repo', $Repository, '--pattern', $name, '--dir', $work, '--clobber')
-    $said = Invoke-Checked $Signer @('verify', (Join-Path $work $name))
-    $published = ($said -split ' ')[1]
-    $order = Invoke-Checked $Signer @('newer', $Version, $published)
-    if ($order -ne 'newer') {
-        Write-Host "::notice title=Early version not replaced::$published is published there, and $Version is not newer."
+$assets = (Invoke-Gh @('release', 'view', $tag, '--json', 'assets') | Out-String | ConvertFrom-Json).assets
+if ($assets | Where-Object { $_.name -ceq $name -and $_.state -eq 'uploaded' }) {
+    $there = (Read-Description $tag).version
+    if ((Get-Order $there) -gt (Get-Order $Version)) {
+        Write-Host "::notice title=Early version not replaced::$there is offered already, which is newer than $Version."
         return
     }
 }
-
-Invoke-Checked gh @('release', 'upload', $tag, (Join-Path $Dir $bundle), '--repo', $Repository, '--clobber')
-$copy = Join-Path $work $waiting
-Copy-Item (Join-Path $Dir $name) $copy -Force
-Invoke-Checked gh @('release', 'upload', $tag, $copy, '--repo', $Repository, '--clobber')
-
-$assets = Get-Assets
-$new = Get-Asset $assets $waiting
-if (-not $new) { throw "$waiting was uploaded and is not there." }
-$old = Get-Asset $assets $name
-if ($old) { Remove-Asset $old }
-Rename-Asset $new $name
-
-$keep = @($bundle)
-if ($published) { $keep += "udm-$published-windows-x64.udmapp" }
-foreach ($asset in $assets) {
-    if ($asset.name -clike '*.udmapp' -and $keep -cnotcontains $asset.name) { Remove-Asset $asset }
-}
-Write-Host "Installations that follow early versions now find $Version."
+Invoke-Gh @('release', 'upload', $tag, (Join-Path $work "v$Version/$name"), '--clobber')
+Write-Host "Installations that follow early versions are now offered $Version."

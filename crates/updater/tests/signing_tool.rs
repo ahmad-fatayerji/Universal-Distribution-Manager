@@ -50,24 +50,26 @@ fn keys_bundles_and_signatures_fit_together() {
     assert_eq!(manifest.minimum_version.unwrap().to_string(), "1.0.0");
     assert_eq!(manifest.artifact, digest_file(&folder.join("udm-1.2.3.udmapp")).unwrap());
 
-    let check = |keys: &str| {
+    let trusting = |keys: &str, arguments: &[&str]| {
         Command::new(env!("CARGO_BIN_EXE_udm-release-sign"))
-            .args(["verify", "out/udm-beta.release"])
+            .args(arguments)
             .current_dir(folder)
+            .env_remove("UDM_RELEASE_PRIVATE_KEY")
+            .env("UDM_RELEASE_PRIVATE_KEY_FILE", &key)
             .env("UDM_RELEASE_PUBLIC_KEY", keys)
             .output()
             .unwrap()
     };
-    assert_eq!(text(&check(&public)), "beta 1.2.3");
-    assert!(!check(&"0".repeat(64)).status.success());
-    // Versions compare as they do in an installation.
-    for (version, than, word) in [
-        ("0.1.0-beta.10", "0.1.0-beta.9", "newer"),
-        ("0.1.0", "0.1.0-beta.10", "newer"),
-        ("0.1.0-beta.1", "0.1.0", "older"),
-        ("0.2.0-beta.1", "0.2.0-beta.1", "same"),
-    ] {
-        assert_eq!(text(&run(&["newer", version, than])), word, "{version} against {than}");
+    let verify = ["verify", "out/udm-beta.release"];
+    let other = udm_core::ContentHash(ed25519_dalek::SigningKey::from_bytes(&[3; 32]).verifying_key().to_bytes());
+    for keys in [public.clone(), format!("{other},{public}")] {
+        assert_eq!(text(&trusting(&keys, &verify)), "beta 1.2.3");
+        assert!(trusting(&keys, &["check"]).status.success(), "{keys}");
+    }
+    // A damaged key beside the right one leaves an installation without any.
+    for keys in [other.to_string(), String::new(), format!("{public},key")] {
+        assert!(!trusting(&keys, &verify).status.success(), "{keys}");
+        assert!(!trusting(&keys, &["check"]).status.success(), "{keys}");
     }
 
     // The private key appears nowhere, not even when it is refused.

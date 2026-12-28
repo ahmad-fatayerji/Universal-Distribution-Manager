@@ -148,6 +148,11 @@ impl ReleaseKeys {
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
+
+    /// Whether a release signed with `key` is accepted.
+    pub fn trusts(&self, key: &SigningKey) -> bool {
+        self.0.contains(&key.verifying_key())
+    }
 }
 
 pub(crate) fn from_hex<const N: usize>(text: &str) -> Result<[u8; N]> {
