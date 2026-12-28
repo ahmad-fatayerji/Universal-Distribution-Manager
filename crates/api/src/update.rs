@@ -163,8 +163,9 @@ pub enum Preset {
 
 #[derive(Debug, Clone)]
 pub struct CreatePatch {
-    /// Folder that contains the new version.
-    pub new_folder: PathBuf,
+    /// What people get by applying the patch.
+    pub new: PatchTarget,
+    /// What they have now.
     pub base: PatchBase,
     pub output: PathBuf,
     pub preset: Preset,
@@ -172,7 +173,15 @@ pub struct CreatePatch {
     pub notes: String,
 }
 
-#[derive(Debug, Clone)]
+/// Both sides of a patch can be any two versions on this PC: folders, or
+/// versions of a library item whose files are here, installed or kept.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PatchTarget {
+    Folder(PathBuf),
+    KnownVersion { item: CollectionId, build: BuildId },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PatchBase {
     OldFolder(PathBuf),
     /// Exported version information; the old files are not needed.

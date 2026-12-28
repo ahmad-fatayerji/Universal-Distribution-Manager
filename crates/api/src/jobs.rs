@@ -91,15 +91,22 @@ pub struct LiveProgress {
 #[derive(Debug, Clone)]
 pub enum JobOutcome {
     Done,
-    Scanned { changed: bool, build: BuildId },
+    Scanned {
+        changed: bool,
+        build: BuildId,
+    },
     Checked(CheckReport),
     Preview(Box<UpdatePreview>),
     Installed(InstallSummary),
     PatchCreated(PatchSummary),
+    /// Both versions have the same files, so there is no patch and no file.
+    NothingToPatch,
     ImportPreview(Box<ImportPreview>),
     PackageImported(PackageId),
     Exported(PathBuf),
-    CleanedUp { freed_bytes: u64 },
+    CleanedUp {
+        freed_bytes: u64,
+    },
 }
 
 /// Actual savings, shown after an update.
