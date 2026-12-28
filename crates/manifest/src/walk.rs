@@ -3,6 +3,7 @@
 use std::collections::HashSet;
 use std::io;
 use std::os::windows::fs::MetadataExt;
+use std::path::Path;
 
 use rayon::slice::ParallelSliceMut;
 use udm_core::path::{PathProblem, WORK_DIR};
@@ -25,6 +26,8 @@ const COLLISION: &str = "its name differs only in upper or lower case or in acce
 #[derive(Debug, Clone)]
 pub(crate) struct Listed {
     pub path: RelPath,
+    /// As the listing says, which can be out of date while a file is written.
+    pub size: u64,
     pub read_only: bool,
 }
 
@@ -80,6 +83,29 @@ struct Folder {
     path: Option<RelPath>,
     /// Its files are only counted.
     excluded: bool,
+}
+
+/// What a scan would and would not cover, without reading any file.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Survey {
+    pub tracked_files: u64,
+    pub tracked_bytes: u64,
+    pub excluded_files: u64,
+    pub excluded_examples: Vec<RelPath>,
+    /// Paths that cannot be tracked, with a plain reason.
+    pub unsupported: Vec<(String, String)>,
+}
+
+/// Lists the folder and adds up what `scope` tracks and leaves out.
+pub fn survey(root: &Path, scope: &ScopeMatcher, ctx: &OpContext) -> Result<Survey> {
+    let listing = list(&SafeRoot::open(root)?, Some(scope), pool::threads(root), ctx)?;
+    Ok(Survey {
+        tracked_files: listing.files.len() as u64,
+        tracked_bytes: listing.files.iter().map(|file| file.size).sum(),
+        excluded_files: listing.excluded_files,
+        excluded_examples: listing.excluded_examples,
+        unsupported: listing.unsupported,
+    })
 }
 
 /// Lists the folder on up to `threads` threads. With no `scope`, everything is
@@ -179,7 +205,8 @@ fn list_folder(
         } else if metadata.is_dir() {
             folders.push(Folder { path: Some(path), excluded: false });
         } else {
-            listing.files.push(Listed { path, read_only: is_read_only(metadata.file_attributes()) });
+            let read_only = is_read_only(metadata.file_attributes());
+            listing.files.push(Listed { path, size: metadata.len(), read_only });
         }
     }
     if let Some(path) = &folder.path
@@ -245,8 +272,33 @@ fn list_only(
             listing.unsupported(path.to_string(), COLLISION);
         } else {
             let read_only = is_read_only(metadata.file_attributes());
-            listing.files.push(Listed { path: path.clone(), read_only });
+            listing.files.push(Listed { path: path.clone(), size: metadata.len(), read_only });
         }
     }
     Ok(listing.finish())
+}
+
+#[cfg(test)]
+mod tests {
+    use udm_core::scope::TrackedScope;
+    use udm_core::testkit::Tree;
+
+    use super::*;
+
+    #[test]
+    fn a_survey_counts_what_a_scan_would_cover() {
+        let dir = tempfile::tempdir().unwrap();
+        let tree = Tree::new().file("a.bin", "12345").file("data/b.bin", "123").file("logs/x.log", "left out");
+        tree.write_to(dir.path());
+        let scope = |only: Option<&str>| {
+            let only = only.map(|path| vec![RelPath::parse(path).unwrap()]);
+            TrackedScope { only, exclude: vec!["logs".into()] }.compile().unwrap()
+        };
+        let all = survey(dir.path(), &scope(None), &OpContext::detached()).unwrap();
+        assert_eq!((all.tracked_files, all.tracked_bytes, all.excluded_files), (2, 8, 1));
+        assert_eq!(all.excluded_examples, [RelPath::parse("logs/x.log").unwrap()]);
+        let one = survey(dir.path(), &scope(Some("data/b.bin")), &OpContext::detached()).unwrap();
+        assert_eq!((one.tracked_files, one.tracked_bytes), (1, 3));
+        assert!(survey(&dir.path().join("none"), &scope(None), &OpContext::detached()).is_err());
+    }
 }

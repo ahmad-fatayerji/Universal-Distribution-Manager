@@ -3,6 +3,8 @@
 use std::net::SocketAddr;
 use std::time::Duration;
 
+use iroh::RelayUrl;
+
 /// Which relay servers help when two devices cannot reach each other directly.
 /// Relays only ever see encrypted traffic.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -28,6 +30,11 @@ pub struct Settings {
     pub public_discovery: bool,
     /// Local address to listen on. `None`: all interfaces, any port.
     pub bind: Option<SocketAddr>,
+    /// Port to listen on if it is free and `bind` names none; 0 for any. With
+    /// the one a device had before ([`crate::Node::port`]), the addresses others
+    /// remember of it are still good after a restart. Without public discovery
+    /// that is all they have to go by.
+    pub port: u16,
     /// Bytes per second of content sent, across all peers.
     pub upload_limit: Option<u64>,
     /// Bytes per second of content received, across all peers.
@@ -62,6 +69,7 @@ impl Default for Settings {
             relays: Relays::Default,
             public_discovery: true,
             bind: None,
+            port: 0,
             upload_limit: None,
             download_limit: None,
             connect_timeout: Duration::from_secs(15),
@@ -73,6 +81,26 @@ impl Default for Settings {
             upload_readers: 4,
             ban_after: 3,
             ban_duration: Duration::from_secs(10 * 60),
+        }
+    }
+}
+
+/// Whether a relay typed by the user can be used as [`Relays::Custom`].
+pub fn is_relay_address(text: &str) -> bool {
+    let web = |url: &RelayUrl| matches!(url.scheme(), "http" | "https") && url.host_str().is_some();
+    text.parse::<RelayUrl>().is_ok_and(|url| web(&url))
+}
+
+#[cfg(test)]
+mod relay_tests {
+    use super::is_relay_address;
+
+    #[test]
+    fn only_web_addresses_are_relays() {
+        assert!(is_relay_address("https://relay.example.org"));
+        assert!(is_relay_address("http://127.0.0.1:3340/"));
+        for wrong in ["", "relay", "relay.example.org", "ftp://relay.example", "https://", "a b"] {
+            assert!(!is_relay_address(wrong), "{wrong}");
         }
     }
 }

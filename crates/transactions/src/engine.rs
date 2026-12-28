@@ -7,7 +7,7 @@ use udm_core::{
     BlobSink, BlobSource, BuildId, Error, ErrorKind, Manifest, OpContext, Phase, Progress, RelPath, Result,
     TransactionId, UpdatePlan,
 };
-use udm_platform::SafeRoot;
+use udm_platform::{FileStamp, SafeRoot};
 
 use crate::analyze::{Analysis, ConflictPolicy, analyze, space_needed};
 use crate::env::{Drive, Env};
@@ -45,6 +45,11 @@ pub struct ApplyReport {
     pub files_removed: u64,
     /// The user's files that were kept beside the new ones.
     pub kept_copies: Vec<RelPath>,
+    /// Files written, each in the state in which it was read again in its place
+    /// and found correct. As long as a file has that stamp it has the content of
+    /// the target, so a scan need not read it once more. Empty where file times
+    /// are too coarse to say so.
+    pub verified: Vec<(RelPath, FileStamp)>,
 }
 
 /// An update that did not finish.
@@ -137,6 +142,7 @@ fn report_of(record: &Record) -> ApplyReport {
             })
             .chain(record.displaced_dirs.iter().map(|(_, copy)| copy.clone()))
             .collect(),
+        verified: Vec::new(),
     }
 }
 
@@ -352,7 +358,8 @@ impl<'a> Run<'a> {
     fn commit(&self, work: &WorkDir, state: State, proofs: Option<&'a Proofs>, ctx: &OpContext) -> Result<ApplyReport> {
         let install = self.install(proofs);
         let discard = || work.discard(self.transaction, self.env, self.drive.threads);
-        if let Err(error) = install.forward(state, ctx) {
+        let mut verified = Vec::new();
+        if let Err(error) = install.forward(state, ctx).map(|files| verified = files) {
             if self.env.dead() {
                 return Err(error);
             }
@@ -376,6 +383,6 @@ impl<'a> Run<'a> {
         if self.env.dead() {
             return Err(Error::internal("simulated crash"));
         }
-        Ok(report_of(self.record))
+        Ok(ApplyReport { verified, ..report_of(self.record) })
     }
 }

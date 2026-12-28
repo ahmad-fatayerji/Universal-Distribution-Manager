@@ -231,7 +231,16 @@ fn collection_keeps_owned_and_new_chunks_and_compacts_packs() {
     let fresh = put(&*fixture.store, &random_bytes(101, 30_000));
     assert_eq!(fixture.collect().freed_bytes, 0);
 
+    let would_free = |released: &[Owner]| fixture.store.collectable_bytes(released, &OpContext::detached()).unwrap();
+    assert_eq!((would_free(&[]), would_free(&[old])), (Some(0), Some(300_000)));
+    // Too little of the pack to be worth copying the rest.
+    assert_eq!(would_free(&[Owner::Cache, Owner::Transaction(TransactionId::new())]), Some(0));
+    {
+        let _running = fixture.store.upkeep.lock();
+        assert_eq!(would_free(&[old]), None, "it does not wait for a collection or a move");
+    }
     fixture.store.release_owner(old).unwrap();
+    assert_eq!(would_free(&[old]), Some(300_000));
     let preview = fixture.store.collect_garbage(true, &OpContext::detached()).unwrap();
     assert_eq!((preview.freed_bytes, preview.removed_chunks, preview.rewritten_packs), (300_000, 10, 1));
     assert!(fixture.store.contains(&dead[0]), "a dry run removes nothing");
@@ -363,6 +372,18 @@ fn shared_chunks_are_counted_once_and_versions_restore_from_what_is_kept() {
     assert_eq!(of(m2.build_id()).unique_bytes, 100_000);
     let added = fixture.store.added_bytes(collection, &[BuildId([9; 32]), m1.build_id(), m2.build_id()]);
     assert_eq!(added.unwrap(), [200_000, 0, 100_000]);
+
+    // What is not there cannot be given to anybody, and says so.
+    let absent = BlobRef { hash: ContentHash::of(b"absent"), len: 6 };
+    let wanted = [absent, only(&m1, &set2)[0], absent, only(&m2, &set1)[0]];
+    assert_eq!(fixture.store.missing(wanted.to_vec()).unwrap(), [absent]);
+    let some = Owner::Version { collection, build: BuildId([8; 32]) };
+    assert!(fixture.store.add_owner_blobs(some, &wanted).is_err());
+    assert_eq!(fixture.usage(collection).versions.len(), 3, "all or nothing");
+    assert_eq!(fixture.store.add_stored_blobs(some, &wanted).unwrap(), [absent]);
+    let given = *fixture.usage(collection).versions.iter().find(|v| v.build == BuildId([8; 32])).unwrap();
+    assert_eq!(given.logical_bytes, u64::from(wanted[1].len) + u64::from(wanted[3].len));
+    fixture.store.release_owner(some).unwrap();
 
     // A missing pack is not reported as available.
     for pack in fixture.pack_files() {

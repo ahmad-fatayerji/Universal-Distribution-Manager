@@ -106,6 +106,13 @@ impl PatchFile {
         &self.target
     }
 
+    /// The instructions as they were made for [`PatchHeader::base`]: which files
+    /// they build and remove. Its statistics are only the maker's claim; use
+    /// [`PatchFile::plan_for`] to apply the patch.
+    pub fn base_plan(&self) -> &UpdatePlan {
+        &self.plan
+    }
+
     /// The plan that turns `local` into the target with this patch: the embedded
     /// one if `local` is the expected base, an empty one if it already is the
     /// target, and otherwise a new one if local data and the patch together
@@ -113,15 +120,34 @@ impl PatchFile {
     /// result has passed [`UpdatePlan::validate`] and carries true statistics.
     /// `local` must be a valid manifest, as every scanned or decoded one is.
     pub fn plan_for(&self, local: &Manifest) -> Result<UpdatePlan> {
-        let found = local.build_id();
-        let mut plan = if found == self.header.base { self.plan.clone() } else { self.replan(local)? };
-        plan.validate(local, &self.target)?;
-        plan.stats = udm_delta::stats(&plan, local, &self.target);
-        Ok(plan)
+        match self.planned(local)? {
+            (plan, true) => Ok(plan),
+            (_, false) => Err(Error::new(
+                ErrorKind::IncompatibleBase,
+                "this patch was made for a different version and does not contain everything yours needs",
+            )),
+        }
     }
 
-    fn replan(&self, local: &Manifest) -> Result<UpdatePlan> {
+    /// The same for a caller who may find data elsewhere: what neither `local`
+    /// nor this patch has stays in the plan. Compare its needed blobs with
+    /// [`BlobSource::contains`].
+    pub fn plan_with_others(&self, local: &Manifest) -> Result<UpdatePlan> {
+        self.planned(local).map(|(plan, _)| plan)
+    }
+
+    /// The best plan, and whether `local` and this patch are enough for it.
+    fn planned(&self, local: &Manifest) -> Result<(UpdatePlan, bool)> {
+        let for_base = local.build_id() == self.header.base;
+        let (mut plan, complete) = if for_base { (self.plan.clone(), true) } else { self.replan(local)? };
+        plan.validate(local, &self.target)?;
+        plan.stats = udm_delta::stats(&plan, local, &self.target);
+        Ok((plan, complete))
+    }
+
+    fn replan(&self, local: &Manifest) -> Result<(UpdatePlan, bool)> {
         let mut plan = udm_delta::plan(local, &self.target)?;
+        let mut enough = true;
         let mut by_hash = HashMap::new();
         for file in &local.files {
             by_hash.entry(file.hash).or_insert(&file.path);
@@ -154,14 +180,12 @@ impl PatchFile {
                 }
                 _ => None,
             });
-            *file = delta.ok_or_else(|| {
-                Error::new(
-                    ErrorKind::IncompatibleBase,
-                    "this patch was made for a different version and does not contain everything yours needs",
-                )
-            })?;
+            match delta {
+                Some(delta) => *file = delta,
+                None => enough = false,
+            }
         }
-        Ok(plan)
+        Ok((plan, enough))
     }
 
     /// Reads the whole file and checks every block and blob.

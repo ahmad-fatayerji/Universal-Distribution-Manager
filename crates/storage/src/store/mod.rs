@@ -51,8 +51,8 @@ use udm_core::limits::MAX_BLOB_BYTES;
 use udm_core::{BlobRef, BlobSink, BlobSource, ContentHash, Error, ErrorKind, Result};
 
 pub use gc::GcReport;
-pub(crate) use owners::delete_owner;
 pub use owners::{Owner, OwnerSink};
+pub(crate) use owners::{delete_owner, move_owners};
 pub use usage::{CollectionUsage, PackageUsage, StoreUsage, VersionUsage, chunk_set};
 
 use crate::Database;
@@ -164,7 +164,7 @@ fn lock_folder(folder: &Path, store_id: &str, ours: bool) -> Result<File> {
 
 /// The folder the database remembers, if the store is still there.
 fn remembered(database: &Database) -> Result<Option<PathBuf>> {
-    let Some(folder) = database.read(|c| meta(c, "store_folder"))?.map(PathBuf::from) else { return Ok(None) };
+    let Some(folder) = ChunkStore::remembered_folder(database)? else { return Ok(None) };
     // Tools that clean up lock files are no reason to give up the packs.
     if folder.join(LOCK_FILE).is_file() || (folder.is_dir() && !pack::list(&folder)?.is_empty()) {
         return Ok(Some(folder));
@@ -264,6 +264,12 @@ impl ChunkStore {
             Ok(())
         })?;
         Self::open(folder, database)
+    }
+
+    /// The folder a database says its store is in, whether or not it is there.
+    /// `None` before the first use.
+    pub fn remembered_folder(database: &Database) -> Result<Option<PathBuf>> {
+        Ok(database.read(|c| meta(c, "store_folder"))?.map(PathBuf::from))
     }
 
     /// Where the pack files are.

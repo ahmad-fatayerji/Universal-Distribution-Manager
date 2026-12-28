@@ -79,6 +79,7 @@ pub fn describe(kind: ErrorKind) -> (&'static str, &'static str, bool) {
             true,
         ),
         ErrorKind::Busy => ("This folder is busy", "Wait for the current task to finish.", true),
+        ErrorKind::NotPossible => ("This is not possible", "Choose something else. The details say why.", false),
         ErrorKind::RecoveryRequired => {
             ("An earlier update was interrupted", "Finish it or restore the previous files first.", false)
         }
@@ -93,5 +94,18 @@ pub fn describe(kind: ErrorKind) -> (&'static str, &'static str, bool) {
             ("Something went wrong", "Try again. If it keeps happening, export diagnostics from Settings.", true)
         }
         _ => ("Something went wrong", "Try again. If it keeps happening, export diagnostics from Settings.", true),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_refused_request_is_not_blamed_on_a_file() {
+        let failure = failure(&Error::new(ErrorKind::NotPossible, "this folder is already in the library"));
+        assert_eq!(failure.title, "This is not possible");
+        assert_eq!(failure.detail, "this folder is already in the library");
+        assert!(!failure.can_retry);
     }
 }

@@ -135,8 +135,10 @@ impl BlobSource for Stuck {
 
 #[test]
 fn others_take_over_from_a_peer_that_hangs() {
-    // The hanging peer alone would hold up the download for 30 seconds.
-    let receiver = Device::with(5, Settings { request_timeout: Duration::from_secs(30), ..settings() });
+    // The hanging peer alone would hold up the download for 30 seconds. Giving up
+    // takes as long, or it would come before others may help after two seconds.
+    let patience = Duration::from_secs(30);
+    let receiver = Device::with(5, Settings { request_timeout: patience, stall_timeout: patience, ..settings() });
     let (hanging, healthy) = (Device::new(6), Device::new(7));
     let (store, refs) = blobs(5, 200);
     let collection = CollectionId::new();

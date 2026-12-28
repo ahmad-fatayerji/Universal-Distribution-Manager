@@ -5,7 +5,7 @@ use std::cmp::Reverse;
 use std::collections::HashMap;
 
 use rusqlite::{Connection, Row, params};
-use udm_core::version::{BuildRelation, Field, RelationBasis, VersionFact, VersionGraph, record_claim};
+use udm_core::version::{BuildRelation, Field, MetadataSource, RelationBasis, VersionFact, VersionGraph, record_claim};
 use udm_core::{BuildId, CollectionId, DeviceId, Error, ErrorKind, Result, VersionClaim};
 
 use super::{bytes32, execute, json, optional, rows, to_json};
@@ -110,6 +110,10 @@ fn change_claims(
 fn relations_of(connection: &Connection, collection: CollectionId) -> Result<Vec<BuildRelation>> {
     let query = "SELECT relation FROM relations WHERE collection = ?1";
     rows(connection, query, [collection.0.as_bytes()], |r| json(r, 0))
+}
+
+fn same_members<T: PartialEq>(a: &[T], b: &[T]) -> bool {
+    a.len() == b.len() && a.iter().all(|one| b.contains(one))
 }
 
 fn field_of(fact: &VersionFact) -> Field {
@@ -272,6 +276,69 @@ impl Database {
                 add(&mut VersionGraph::from_relations(known).0, new_said)?;
             }
             Ok(rejected)
+        })
+    }
+
+    /// Makes what is known about a build agree with the newest release that
+    /// `publisher` signed for it; `None` is this device. That replaces what
+    /// earlier releases of the same build by the same publisher established,
+    /// also by leaving something out. `published` counts as the moment it was
+    /// shared if that is the earliest one known.
+    ///
+    /// True if anything changed. [`ErrorKind::LimitExceeded`], changing
+    /// nothing, when there is too much about these versions already.
+    pub fn apply_release(
+        &self,
+        collection: CollectionId,
+        build: BuildId,
+        publisher: Option<DeviceId>,
+        published: i64,
+        claims: Vec<VersionClaim>,
+        relations: Vec<BuildRelation>,
+    ) -> Result<bool> {
+        for claim in &claims {
+            claim.fact.validate()?;
+        }
+        let key = collection.0.as_bytes();
+        let contributor = publisher.map_or(Vec::new(), |device| device.0.to_vec());
+        let history = |tx: &Connection| -> Result<Vec<BuildRelation>> {
+            let query = "SELECT relation FROM relations \
+                         WHERE collection = ?1 AND subject = ?2 AND basis = 1 AND contributor = ?3";
+            rows(tx, query, params![key, build.0, contributor], |r| json(r, 0))
+        };
+        self.batch(|| {
+            let mut changed = self.write(|tx| {
+                let query = "UPDATE versions SET shared = ?3 WHERE collection = ?1 AND build = ?2 \
+                             AND (shared IS NULL OR shared > ?3)";
+                let earlier = execute(tx, query, params![key, build.0, published])? > 0;
+                let corrected = change_claims(tx, collection, build, |all| {
+                    let (before, mut rest): (Vec<_>, Vec<_>) = std::mem::take(all)
+                        .into_iter()
+                        .partition(|c| c.source == MetadataSource::Release && c.contributor == publisher);
+                    if same_members(&before, &claims) {
+                        return Ok(false);
+                    }
+                    for claim in claims {
+                        record_claim(&mut rest, claim);
+                    }
+                    CLAIMS.check(rest.iter().map(|c| c.contributor))?;
+                    *all = rest;
+                    Ok(true)
+                })?;
+                Ok(earlier || corrected)
+            })?;
+            let before = self.read(history)?;
+            if !same_members(&before, &relations) {
+                self.write(|tx| {
+                    let query = "DELETE FROM relations \
+                                 WHERE collection = ?1 AND subject = ?2 AND basis = 1 AND contributor = ?3";
+                    execute(tx, query, params![key, build.0, contributor])
+                })?;
+                // What contradicts the releases of others is left out again.
+                self.relate_all(collection, relations)?;
+                changed |= !same_members(&before, &self.read(history)?);
+            }
+            Ok(changed)
         })
     }
 
