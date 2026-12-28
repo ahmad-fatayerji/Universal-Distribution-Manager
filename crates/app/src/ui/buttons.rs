@@ -22,9 +22,9 @@ pub fn main_button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> 
 /// Gets a version, in a row that must not shout: the accent as a tint.
 pub fn get_button(id: impl Into<ElementId>, label: impl Into<SharedString>, cx: &App) -> Button {
     let t = tokens(cx);
-    let tint = ButtonCustomVariant::new(cx).foreground(t.on_tile).hover(t.tile_hover).active(t.tile_border);
+    let tint = ButtonCustomVariant::new(cx).foreground(t.on_tint).hover(t.tint_hover).active(t.tint_border);
     // The variant would thin its own colour out to a fifth.
-    neutral_button(id, label).custom(tint).bg(t.tile).border_1().border_color(t.tile_border)
+    neutral_button(id, label).custom(tint).bg(t.tint).border_1().border_color(t.tint_border)
 }
 
 /// No fill and no outline until the pointer is on it, muted, with a glyph.
@@ -42,7 +42,8 @@ pub fn quiet_button(id: impl Into<ElementId>, glyph: Option<IconName>, label: &'
             .text_body()
             .text_color(t.fg_muted)
             .font_weight(FontWeight::MEDIUM)
-            .children(glyph.map(|glyph| Icon::new(glyph).size(dp(16.0)).text_color(t.accent_text)))
+            // In the colour of the words.
+            .children(glyph.map(|glyph| Icon::new(glyph).size(dp(16.0))))
             .child(label),
     )
 }

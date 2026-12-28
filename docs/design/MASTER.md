@@ -70,24 +70,24 @@ Derived tones are mixed from these and from the accent, so that they follow both
 | --- | --- | --- | --- | --- |
 | `piece_old` | 45% `surface` in `bg` | `#202020` | `#f8f8f8` | The old piece of the folder |
 | `panel` | `surface` at 62% opacity | `#212121` on `bg` | `#fafafa` on `bg` | Rows on Home; lets the faint logo through |
-| `tile` | 12% `accent` in `surface`, 9% in light | `#3c3c3c` | `#eaeaea` | Icon tiles, the button that gets a version, the open section in Settings |
-| `tile_hover` | 20%, 15% in light | `#4d4d4d` | `#dddddd` | That button under the pointer |
-| `tile_border` | 24%, 22% in light | `#555555` | `#cdcdcd` | Outline of a tile, and of a row of Home under the pointer |
-| `on_tile` | `accent_text`, moved toward `fg` until it has 4.5:1 on `tile_hover` | `#f0f0f0` | `#1b1b1b` | Glyphs and words on a tile |
+| `tile` | 5% `fg` in `surface` | `#2e2e2e` | `#f4f4f4` | Icon tiles |
+| `tint` | 12% `accent` in `surface`, 9% in light | `#3c3c3c` | `#eaeaea` | The button that gets a version, the open section in Settings |
+| `tint_hover` | 20%, 15% in light | `#4d4d4d` | `#dddddd` | That button under the pointer |
+| `tint_border` | 24%, 22% in light | `#555555` | `#cdcdcd` | Its outline |
+| `on_tint` | `accent_text`, moved toward `fg` until it has 4.5:1 on `tint_hover` | `#f0f0f0` | `#1b1b1b` | Words and glyphs on a tint |
 | `piece` | 3.5% `accent` in `surface` | `#2b2b2b` | `#f7f7f7` | The folder: whole, or its new piece |
-| `piece_border` | 14% `accent` in `border` | `#4d4d4d` | `#c9c9c9` | Outline of the folder |
 | `piece_hover` | 4% `fg` in `piece` | `#333333` | `#eeeeee` | New piece, and a row of Home, under the pointer. The old piece takes `surface` in dark, 80% `surface` in `bg` in light |
 | `hole` | dark `surface_sunken`, light 10% `fg` in `bg` | `#171717` | `#dddddd` | A stitch that is not sewn |
 | `calm` | 28% `accent` in `surface`, 24% in light | `#5d5d5d` | `#c8c8c8` | A seam that is done |
 | `thread` | 50% `fg` in `surface` | `#8a8a8a` | `#8c8c8c` | The small chain of versions |
-| `ghost` | 10% `accent` in `bg`, 6% in light | `#313131` | `#e6e6e6` | The faint logo on the window |
-| `ghost_surface` | 7% `accent` in `surface`, 5% in light | `#323232` | `#f4f4f4` | The faint logo inside a folder |
+| `ghost` | 6% `accent` in `bg`, 4% in light | `#292929` | `#eaeaea` | The faint logo on the window |
+| `ghost_surface` | 5% `accent` in `surface`, 4% in light | `#2e2e2e` | `#f6f6f6` | The faint logo inside a folder |
 
 `fg_faint` and `thread` are a little stronger than in the drawings, where they missed 4.5:1 and 3:1.
 
 ### Accent
 
-The owner wants to see their colour, "in more places and also in the background logo in the back". It comes in two strengths. **Full:** the one main button, what is sewn, what is chosen (the 3 px bar, toggles, ticks), links, the installed version in the small chain and the outline of one that can be had, the logo in the title bar, the glyphs of quiet buttons. **As a breath:** the faint logo, tiles, the button in a row that gets a version, the folder and its outline, a seam that is done. What stays neutral: text, other buttons, people, and everything that warns, which with a red accent must still be told apart by its glyph and its words. Chosen in Settings; **Graphite** at the start.
+The owner asked for their colour "in more places and also in the background logo in the back", and of a version that also had it in every tile and glyph said "too much red but for the most part i like it". So it stands where it **says something**, and nowhere for decoration. **Full:** the one main button, what is sewn, what is chosen (the 3 px bar, toggles, ticks), links, the installed version in the small chain, the logo in the title bar. **As a tint:** the button in a row that gets a version, the open section in Settings, a seam that is done. **As a breath:** the faint logo and the new piece of the folder. Neutral stay text, tiles, glyphs, outlines, other buttons, people, and everything that warns, which with a red accent must still be told apart by its glyph and its words. Nothing that repeats in every row is in the accent, apart from the small mark of the installed version. Chosen in Settings; **Graphite** at the start.
 
 | Name | Dark: `accent`, `on_accent`, `accent_text` | Light: `accent`, `on_accent`, `accent_text` |
 | --- | --- | --- |
@@ -213,16 +213,16 @@ One of each in `ui/`. A screen does not draw its own.
 
 | Piece | Measures |
 | --- | --- |
-| **Tile** | 44 square, radius 10, `tile` with a 1 px `tile_border`, glyph 18 in `on_tile`; muted in quiet rows. 56 with corners of 14 and a glyph of 24 on the create and send pages (48 and 20 when tight). Glyphs come from the app's own icon set, never emoji |
+| **Tile** | 44 square, radius 10, `tile` with a 1 px `border`, glyph 18 in `fg`; muted in quiet rows. 56 with corners of 14 and a glyph of 24 on the create and send pages (48 and 20 when tight). Glyphs come from the app's own icon set, never emoji |
 | **Neutral button** | 36 high, 18 at the sides, radius 10, `button`, outline `border` with `border_strong` below. `hover` lies over it |
-| **Get button** | the same in `tile` with an outline in `tile_border` and words in `on_tile`: gets a version from a row, where the main button would shout |
+| **Get button** | the same in `tint` with an outline in `tint_border` and words in `on_tint`: gets a version from a row, where the main button would shout |
 | **Main button** | the same in `accent`, no outline. The one of a page or a piece is **big**: 44 high, 28 at the sides, in the foot at least 148 wide |
-| **Quiet button** | no fill and no outline until the pointer is on it, text `fg_muted`, glyph `accent_text`. Icon buttons are quiet, 36 square, with a 16 px glyph; the arrow in the tab has 22 in `fg`, as it fills only half of its box |
+| **Quiet button** | no fill and no outline until the pointer is on it, text and glyph `fg_muted`. Icon buttons are quiet, 36 square, with a 16 px glyph; the arrow in the tab has 22 in `fg`, as it fills only half of its box |
 | **Button that is off** | 40% opacity, and a sentence near it says what is missing |
 | **Input, dropdown** | 40 high, 14 at the sides, radius 10, `button`; when typing 2 px `accent` below. The error is a sentence below it in `danger` |
 | **Toggle** | 40 × 20, thumb 12, in an area of 36 to click; "On" or "Off" in muted text to its left |
 | **Segmented control** | track `surface_sunken`, 1 px `border`, padding 2, radius 10; segments 30 high, 16 at the sides, the chosen one `button` with an outline |
-| **Row on the window** | `row` to 96 high, radius 14, `panel` with an outline; under the pointer `piece_hover` and `tile_border` |
+| **Row on the window** | `row` to 96 high, radius 14, `panel` with an outline; under the pointer `piece_hover` and `border_strong` |
 | **Row on a surface** | at least `row` high, no fill, a 1 px line in `border` between rows from the text line to the right; under the pointer `hover`, radius 14 |
 | **Chosen row** | `hover` and a bar of 3 at the left in `accent`, 22 from top and bottom |
 | **Menu** | `surface_raised`, radius 14, padding 8, 250 to 460 wide, 6 from what opened it, always 12 inside the window. Rows 52 high, 56 with a second line, 14 at the sides, radius 10; glyph, name, at the right a muted word or the key. Lines with 8 around them. More than eight choices: a search field on top, and it scrolls at 320 |

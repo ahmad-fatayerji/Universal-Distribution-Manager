@@ -65,7 +65,7 @@ impl RenderOnce for VersionChain {
             let piece = match version {
                 Version::Kept | Version::Ahead => piece.bg(t.thread),
                 Version::Installed => piece.bg(t.accent),
-                Version::Away => piece.border(px(1.5)).border_color(t.accent),
+                Version::Away => piece.border(px(1.5)).border_color(t.fg_faint),
             };
             join.into_iter().chain([piece])
         });

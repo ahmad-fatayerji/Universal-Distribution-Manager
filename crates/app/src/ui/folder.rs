@@ -513,7 +513,7 @@ fn paint_plain(shape: Shape, opacity: f32, window: &mut Window, cx: &App) {
     let at = Canvas { origin: Point::default(), scale: window.rem_size() / px(16.0) };
     let outline = whole(shape.frame);
     at.fill(&outline, t.piece.opacity(opacity), window);
-    at.line(&outline, 1.0, t.piece_border.opacity(opacity), window);
+    at.line(&outline, 1.0, t.border.opacity(opacity), window);
 }
 
 impl Paint {
@@ -573,7 +573,7 @@ impl Paint {
                 at.fill(corners, fill, window);
                 // Where the pieces touch, the seam is their only line.
                 if gap > 0.5 {
-                    at.line(corners, 1.0, t.piece_border, window);
+                    at.line(corners, 1.0, t.border, window);
                 }
             }
         }
@@ -582,10 +582,10 @@ impl Paint {
             at.fill(&outline, t.piece.opacity(joined), window);
         }
         if gap <= 0.5 {
-            at.line(&outline, 1.0, t.piece_border, window);
+            at.line(&outline, 1.0, t.border, window);
             if joined < 1.0 {
                 let half = line.length / 2.0;
-                at.bar(line, -half, half, 1.0, 0.0, t.piece_border.opacity(1.0 - joined), window);
+                at.bar(line, -half, half, 1.0, 0.0, t.border.opacity(1.0 - joined), window);
             }
         }
         let style = Stitching::of(shape.flat, shape.frame.body_height());

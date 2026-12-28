@@ -45,7 +45,7 @@ impl RenderOnce for Tile {
             .rounded(px(corner))
             .bg(t.tile)
             .border_1()
-            .border_color(t.tile_border)
-            .child(icon(self.glyph, glyph, if self.quiet { t.fg_muted } else { t.on_tile }))
+            .border_color(t.border)
+            .child(icon(self.glyph, glyph, if self.quiet { t.fg_muted } else { t.fg }))
     }
 }

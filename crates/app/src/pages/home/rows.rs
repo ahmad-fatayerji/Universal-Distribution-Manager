@@ -55,7 +55,7 @@ pub fn height(room: &Room, count: usize) -> f32 {
 /// The box of a row, the same for a folder and for what one can do without one.
 fn frame(id: impl Into<ElementId>, room: &Room, height: f32, name: String, cx: &App) -> Stateful<Div> {
     let t = tokens(cx);
-    let (hover, ring, line, pressed) = (t.piece_hover, t.focus_ring_inside(), t.tile_border, t.pressed);
+    let (hover, ring, line, pressed) = (t.piece_hover, t.focus_ring_inside(), t.border_strong, t.pressed);
     div()
         .id(id)
         .role(Role::ListItem)

@@ -121,7 +121,7 @@ impl SettingsDialog {
         let t = tokens(cx);
         let entries = SettingsSection::ALL.map(|section| {
             let on = section == self.section;
-            let (fill, ring) = (if on { t.tile } else { t.hover_fill(1.0) }, t.focus_ring_inside());
+            let (fill, ring) = (if on { t.tint } else { t.hover_fill(1.0) }, t.focus_ring_inside());
             div()
                 .id(section.label())
                 .role(Role::Tab)
@@ -145,7 +145,7 @@ impl SettingsDialog {
                     false => entry.text_color(t.fg_muted),
                 })
                 // Above the content the names alone fit in one line.
-                .children((!narrow).then(|| icon(glyph(section), 18.0, if on { t.on_tile } else { t.fg_muted })))
+                .children((!narrow).then(|| icon(glyph(section), 18.0, if on { t.on_tint } else { t.fg_muted })))
                 .child(section.label())
         });
         let bar = (!narrow).then(|| self.bar(window, cx));

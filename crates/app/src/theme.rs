@@ -60,17 +60,17 @@ pub struct Tokens {
     pub piece_old: Hsla,
     /// Rows on Home; lets the faint logo through.
     pub panel: Hsla,
-    /// Icon tiles and the button that gets a version, in a breath of the accent.
+    /// Icon tiles.
     pub tile: Hsla,
-    pub tile_hover: Hsla,
-    /// The outline of a tile, and of a row of Home under the pointer.
-    pub tile_border: Hsla,
-    /// Glyphs and words on a tile: the accent, moved until it is readable there.
-    pub on_tile: Hsla,
+    /// What the accent marks without shouting: the button that gets a version, the
+    /// open section of the settings.
+    pub tint: Hsla,
+    pub tint_hover: Hsla,
+    pub tint_border: Hsla,
+    /// Words and glyphs on a tint: the accent, moved until it is readable there.
+    pub on_tint: Hsla,
     /// The new piece of the folder, and the whole one.
     pub piece: Hsla,
-    /// The outline of the folder.
-    pub piece_border: Hsla,
     /// The new piece of the folder under the pointer.
     pub piece_hover: Hsla,
     /// The old piece under the pointer.
@@ -194,9 +194,9 @@ pub fn palette(dark_theme: bool, choice: AccentChoice, ramp: Option<&AccentPalet
     // Derived tones are mixed from the neutrals and the accent, so that they follow
     // both. On white the accent needs less to be seen than on dark grey.
     let tone = |of: Color, into: Color, amount: f64| color(mix(into, of, amount));
-    let tint = |dark: f64, light: f64| if dark_theme { dark } else { light };
+    let amount = |dark: f64, light: f64| if dark_theme { dark } else { light };
     let piece = mix(n.surface, a.accent, 0.035);
-    let tile_hover = mix(n.surface, a.accent, tint(0.20, 0.15));
+    let tint_hover = mix(n.surface, a.accent, amount(0.20, 0.15));
     Tokens {
         dark: dark_theme,
         bg: color(n.bg),
@@ -225,19 +225,19 @@ pub fn palette(dark_theme: bool, choice: AccentChoice, ramp: Option<&AccentPalet
         scrim: alpha(if dark_theme { 0x00000099 } else { 0x00000066 }),
         piece_old: tone(n.surface, n.bg, 0.45),
         panel: color(n.surface).opacity(0.62),
-        tile: tone(a.accent, n.surface, tint(0.12, 0.09)),
-        tile_hover: color(tile_hover),
-        tile_border: tone(a.accent, n.surface, tint(0.24, 0.22)),
-        on_tile: color(readable(a.text, n.fg, tile_hover)),
+        tile: tone(n.fg, n.surface, 0.05),
+        tint: tone(a.accent, n.surface, amount(0.12, 0.09)),
+        tint_hover: color(tint_hover),
+        tint_border: tone(a.accent, n.surface, amount(0.24, 0.22)),
+        on_tint: color(readable(a.text, n.fg, tint_hover)),
         piece: color(piece),
-        piece_border: tone(a.accent, n.border, 0.14),
         piece_hover: tone(n.fg, piece, 0.04),
         piece_old_hover: if dark_theme { color(n.surface) } else { tone(n.surface, n.bg, 0.8) },
         hole: if dark_theme { color(n.sunken) } else { tone(n.fg, n.bg, 0.10) },
-        calm: tone(a.accent, n.surface, tint(0.28, 0.24)),
+        calm: tone(a.accent, n.surface, amount(0.28, 0.24)),
         thread: tone(n.fg, n.surface, 0.50),
-        ghost: tone(a.accent, n.bg, tint(0.10, 0.06)),
-        ghost_surface: tone(a.accent, n.surface, tint(0.07, 0.05)),
+        ghost: tone(a.accent, n.bg, amount(0.06, 0.04)),
+        ghost_surface: tone(a.accent, n.surface, amount(0.05, 0.04)),
     }
 }
 
@@ -618,13 +618,13 @@ mod tests {
                 assert!(ratio(ink, ground) >= 4.5, "text on a ground, {what}, dark {}", t.dark);
             }
         }
-        for ground in [t.tile, t.tile_hover] {
-            assert!(ratio(t.on_tile, ground) >= 4.5, "on a tile, {what}, dark {}", t.dark);
+        for ground in [t.tint, t.tint_hover] {
+            assert!(ratio(t.on_tint, ground) >= 4.5, "on a tint, {what}, dark {}", t.dark);
         }
         // Text on what the accent only breathes on: the faint logo, a row over it and
         // the pieces of the folder.
         for ground in [t.ghost, t.ghost.blend(t.panel), t.ghost_surface, t.piece, t.piece_hover, t.piece_old] {
-            assert!(ratio(t.fg_muted, ground) >= 4.5, "on a tint, {what}, dark {}", t.dark);
+            assert!(ratio(t.fg_muted, ground) >= 4.5, "behind text, {what}, dark {}", t.dark);
         }
         assert!(ratio(t.thread, t.surface) >= 3.0);
         assert!(ratio(t.on_accent, t.accent) >= 4.5, "{what}, dark {}", t.dark);
@@ -655,11 +655,11 @@ mod tests {
             let [r, g, b] = bytes(color);
             u32::from_be_bytes([0, r, g, b])
         };
-        assert_eq!([hex(dark.piece_old), hex(dark.tile), hex(dark.calm)], [0x202020, 0x3c3c3c, 0x5d5d5d]);
-        assert_eq!([hex(dark.thread), hex(dark.ghost), hex(dark.hole)], [0x8a8a8a, 0x313131, 0x171717]);
-        assert_eq!([hex(dark.piece), hex(dark.piece_border), hex(dark.piece_hover)], [0x2b2b2b, 0x4d4d4d, 0x333333]);
-        assert_eq!([hex(light.hole), hex(light.calm), hex(light.ghost)], [0xdddddd, 0xc8c8c8, 0xe6e6e6]);
-        assert_eq!([hex(light.tile), hex(light.tile_border), hex(light.piece)], [0xeaeaea, 0xcdcdcd, 0xf7f7f7]);
+        assert_eq!([hex(dark.piece_old), hex(dark.tile), hex(dark.calm)], [0x202020, 0x2e2e2e, 0x5d5d5d]);
+        assert_eq!([hex(dark.thread), hex(dark.ghost), hex(dark.hole)], [0x8a8a8a, 0x292929, 0x171717]);
+        assert_eq!([hex(dark.tint), hex(dark.piece), hex(dark.piece_hover)], [0x3c3c3c, 0x2b2b2b, 0x333333]);
+        assert_eq!([hex(light.hole), hex(light.calm), hex(light.ghost)], [0xdddddd, 0xc8c8c8, 0xeaeaea]);
+        assert_eq!([hex(light.tint), hex(light.tint_border), hex(light.piece)], [0xeaeaea, 0xcdcdcd, 0xf7f7f7]);
     }
 
     #[test]
