@@ -18,7 +18,7 @@ const WIDEST: f32 = 330.0;
 /// ... and a note no higher.
 const NOTE_LINES: usize = 3;
 /// Columns that the two pieces share out: the seam lies on a tenth of the width.
-const COLUMNS: u16 = 10;
+const COLUMNS: i16 = 10;
 
 pub struct Lines {
     label: AnyElement,
@@ -110,13 +110,14 @@ pub fn version_name(name: impl Into<SharedString>, room: &Room) -> Div {
 pub(super) fn beside(pieces: Vec<(usize, f32, Lines)>, room: &Room, t: &Tokens) -> Div {
     let (past, clear) = beside_seam(room);
     let cells = pieces.into_iter().flat_map(|(at, share, lines)| {
-        let old = (share * f32::from(COLUMNS)).round() as u16;
-        let (first, wide) = if at == 0 { (1, old) } else { (old as i16 + 1, COLUMNS - old) };
+        // Of the lines between the columns, the one the seam is on.
+        let seam = (share * f32::from(COLUMNS)).round() as i16 + 1;
+        let (first, last) = if at == 0 { (1, seam) } else { (seam, COLUMNS + 1) };
         let (left, right) = if at == 0 { (room.text, clear) } else { (past, room.pad) };
         lines.numbered(room, t).into_iter().map(move |(row, line)| {
-            div().col_start(first).col_span(wide).row_start(row).min_w_0().pl(dp(left)).pr(dp(right)).child(line)
+            div().col_start(first).col_end(last).row_start(row).min_w_0().pl(dp(left)).pr(dp(right)).child(line)
         })
     });
-    let grid = div().grid().grid_cols(COLUMNS).w_full().children(cells.collect::<Vec<_>>());
+    let grid = div().grid().grid_cols(COLUMNS as u16).w_full().children(cells.collect::<Vec<_>>());
     div().absolute().inset_0().flex().flex_col().justify_center().child(grid)
 }

@@ -356,6 +356,9 @@ async fn both_pieces_share_their_lines(cx: &mut TestAppContext) {
     let folder = at(cx, "folder");
     assert_eq!(old.left() - folder.left(), gpui_kit::px(92.0), "on the text line");
     assert_eq!(new.left() - folder.center().x, gpui_kit::px(112.0), "clear of the seam");
+    let written = at(cx, "note");
+    assert_eq!(written.left(), new.left(), "it stands with its own lines");
+    assert!(written.top() > at(cx, "date-new").bottom() && written.bottom() < named(cx, "Get it").top());
 }
 
 #[gpui_kit::test]
@@ -394,6 +397,7 @@ async fn a_long_list_stays_in_its_piece(cx: &mut TestAppContext) {
     assert_eq!(list.left() - folder.left(), gpui_kit::px(12.0));
     let seam = folder.left() + folder.size.width * 0.6;
     assert!((seam - list.right() - gpui_kit::px(116.0)).abs() < gpui_kit::px(1.0));
+    assert_eq!(at(cx, "faces").left(), seam + gpui_kit::px(112.0 - 2.0), "with the ring of the first one");
     // Three faces and how many more there are, each 6 over the one before it.
     assert_eq!(at(cx, "faces").size.width, gpui_kit::px(4.0 * 32.0 - 3.0 * 6.0));
     let seam = stage.act(cx, |window, _| window.find_by_label("3 of 5 have it").role());
