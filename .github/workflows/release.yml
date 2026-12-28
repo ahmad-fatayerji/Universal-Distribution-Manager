@@ -1,6 +1,6 @@
-# A tag v* makes a release; a push to release/** (or starting it by hand on a
-# branch) is a trial that does everything except sign with the real key and
-# publish. See docs/RELEASING.md.
+# A tag v* makes a release. A push to release/**, or starting this by hand on a
+# branch, is a trial: everything except signing with the real key and publishing.
+# See docs/RELEASING.md.
 name: Release
 
 on:
@@ -46,6 +46,10 @@ jobs:
     needs: check
     runs-on: windows-latest
     timeout-minutes: 90
+    outputs:
+      # The key that is inside this build. Later jobs compare with it and not with
+      # the variable, which may be another one when they are run again.
+      public_key: ${{ vars.UDM_RELEASE_PUBLIC_KEY }}
     env:
       # Not secret: it is compiled into the program.
       UDM_RELEASE_PUBLIC_KEY: ${{ vars.UDM_RELEASE_PUBLIC_KEY }}
@@ -64,18 +68,15 @@ jobs:
         shell: pwsh
         run: |
           ./installer/build.ps1 -OutDir dist
-          New-Item -ItemType Directory tools | Out-Null
-          Copy-Item target/release/udm-release-sign.exe tools
+          New-Item -ItemType Directory signer | Out-Null
+          Copy-Item target/release/udm-release-sign.exe signer
+      # Nothing in it is signed: anybody can download it.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: built
-          path: dist/*
-          if-no-files-found: error
-          retention-days: 5
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: tools
-          path: tools/*
+          path: |
+            dist
+            signer
           if-no-files-found: error
           retention-days: 5
 
@@ -91,74 +92,21 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: built
-          path: dist
       - shell: pwsh
         env:
           VERSION: ${{ needs.check.outputs.version }}
         run: ./installer/test-install.ps1 -Dir dist -Version $env:VERSION
 
-  sign:
-    name: Sign
-    needs: [check, build, install]
+  # A trial never signs with the real key: a signed description of a version
+  # that was never released would pass for that release.
+  trial:
+    name: Try the signing and the notes
+    needs: [check, build]
+    if: github.ref_type != 'tag'
     runs-on: windows-latest
     timeout-minutes: 15
     env:
-      UDM_RELEASE_PUBLIC_KEY: ${{ vars.UDM_RELEASE_PUBLIC_KEY }}
       VERSION: ${{ needs.check.outputs.version }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: built
-          path: dist
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: tools
-          path: tools
-      # A trial never signs with the real key: its files can be downloaded by
-      # anybody, and a signed description would pass for the release.
-      - name: Trial - the secret fits the variable
-        if: github.ref_type != 'tag'
-        shell: pwsh
-        env:
-          UDM_RELEASE_PRIVATE_KEY: ${{ secrets.UDM_RELEASE_PRIVATE_KEY }}
-        run: ./installer/sign-release.ps1 -Signer tools/udm-release-sign.exe -CheckOnly
-      - name: Trial - signing works, with a key made and dropped here
-        if: github.ref_type != 'tag'
-        shell: pwsh
-        run: |
-          $env:UDM_RELEASE_PRIVATE_KEY_FILE = Join-Path $env:RUNNER_TEMP 'thrown-away.key'
-          $env:UDM_RELEASE_PUBLIC_KEY = ./tools/udm-release-sign.exe keygen $env:UDM_RELEASE_PRIVATE_KEY_FILE
-          if ($LASTEXITCODE -ne 0) { throw 'no key could be made' }
-          ./installer/sign-release.ps1 -Signer tools/udm-release-sign.exe -Dir dist -Version $env:VERSION
-          Remove-Item $env:UDM_RELEASE_PRIVATE_KEY_FILE
-      - name: Sign
-        if: github.ref_type == 'tag'
-        shell: pwsh
-        env:
-          UDM_RELEASE_PRIVATE_KEY: ${{ secrets.UDM_RELEASE_PRIVATE_KEY }}
-        run: ./installer/sign-release.ps1 -Signer tools/udm-release-sign.exe -Dir dist -Version $env:VERSION
-      - if: github.ref_type == 'tag'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: release
-          path: dist/*
-          if-no-files-found: error
-          retention-days: 5
-
-  publish:
-    name: Release
-    needs: [check, sign]
-    if: github.ref_type == 'tag'
-    runs-on: windows-latest
-    timeout-minutes: 20
-    permissions:
-      contents: write
-      # For the provenance of the files.
-      id-token: write
-      attestations: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -166,8 +114,55 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: release
-          path: dist
+          name: built
+      - name: The secret fits the key in the build
+        shell: pwsh
+        env:
+          UDM_RELEASE_PUBLIC_KEY: ${{ needs.build.outputs.public_key }}
+          UDM_RELEASE_PRIVATE_KEY: ${{ secrets.UDM_RELEASE_PRIVATE_KEY }}
+        run: ./installer/sign-release.ps1 -Signer signer/udm-release-sign.exe -CheckOnly
+      - name: Signing works, with a key that is made and dropped here
+        shell: pwsh
+        run: |
+          $env:UDM_RELEASE_PRIVATE_KEY_FILE = Join-Path $env:RUNNER_TEMP 'thrown-away.key'
+          $env:UDM_RELEASE_PUBLIC_KEY = ./signer/udm-release-sign.exe keygen $env:UDM_RELEASE_PRIVATE_KEY_FILE
+          if ($LASTEXITCODE -ne 0) { throw 'no key could be made' }
+          ./installer/sign-release.ps1 -Signer signer/udm-release-sign.exe -Dir dist -Version $env:VERSION
+      - name: What the page of the release would say
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./installer/publish-release.ps1 -Version $env:VERSION -Dir dist -Commit $env:GITHUB_SHA -Trial
+
+  # In one job, so that the signed description is never in an artifact, which
+  # anybody can download, before its release is published.
+  release:
+    name: Sign and release
+    needs: [check, build, install]
+    if: github.ref_type == 'tag'
+    runs-on: windows-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      # For the provenance of the files.
+      id-token: write
+      attestations: write
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: built
+      - name: Sign
+        shell: pwsh
+        env:
+          UDM_RELEASE_PUBLIC_KEY: ${{ needs.build.outputs.public_key }}
+          UDM_RELEASE_PRIVATE_KEY: ${{ secrets.UDM_RELEASE_PRIVATE_KEY }}
+        run: ./installer/sign-release.ps1 -Signer signer/udm-release-sign.exe -Dir dist -Version $env:VERSION
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-path: dist/*
@@ -175,18 +170,17 @@ jobs:
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ needs.check.outputs.version }}
         run: ./installer/publish-release.ps1 -Version $env:VERSION -Dir dist -Commit $env:GITHUB_SHA
 
   early:
-    name: Offer the early version to who follows them
-    needs: [check, publish]
-    if: needs.check.outputs.early == 'true'
-    runs-on: windows-latest
-    timeout-minutes: 20
+    name: Offer it to who follows early versions
+    needs: [check, release]
+    if: github.ref_type == 'tag' && needs.check.outputs.early == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: write
-    # One at a time, so that two releases do not mix their files.
+    # One at a time, so that the newest one stays.
     concurrency:
       group: early-version
       cancel-in-progress: false
@@ -194,17 +188,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: release
-          path: dist
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: tools
-          path: tools
       - shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
-          UDM_RELEASE_PUBLIC_KEY: ${{ vars.UDM_RELEASE_PUBLIC_KEY }}
           VERSION: ${{ needs.check.outputs.version }}
-        run: ./installer/publish-early.ps1 -Version $env:VERSION -Dir dist -Signer tools/udm-release-sign.exe
+        run: ./installer/publish-early.ps1 -Version $env:VERSION

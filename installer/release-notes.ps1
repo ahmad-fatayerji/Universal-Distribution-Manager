@@ -17,6 +17,8 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+# What git writes. Windows expects something older of a program.
+[Console]::OutputEncoding = [Text.Encoding]::UTF8
 
 function Get-Changes {
     if (-not $Since) { return 'The first release.' }
@@ -26,7 +28,7 @@ function Get-Changes {
     $groups = [ordered]@{ 'New' = @(); 'Fixed' = @(); 'Faster' = @(); 'Other changes' = @() }
     $titles = @{ feat = 'New'; fix = 'Fixed'; perf = 'Faster' }
     # Nothing that somebody who uses UDM would notice.
-    $hidden = 'build', 'chore', 'ci', 'style', 'test'
+    $hidden = 'build', 'chore', 'ci', 'docs', 'refactor', 'style', 'test'
     foreach ($subject in $subjects) {
         $type = $null
         $text = $subject

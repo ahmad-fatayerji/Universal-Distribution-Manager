@@ -4,11 +4,11 @@ Says whether a commit may be built as a release, and which version it is.
 
 .DESCRIPTION
 The version is the one in Cargo.toml: x.y.z for a finished version, x.y.z-beta.N
-for an early one. One that is published already is refused. With -Tag, the checks
-of a real release come on top: the tag names that version, the commit is on main
-(an early version may also be on develop or a release branch), and CI has
-succeeded for exactly that commit. A CI run that is still going is waited for.
-Only reads, from git and from GitHub.
+for an early one. With -Tag, the checks of a real release come on top: the tag
+names that version, it has not been published already, the commit is on main (an
+early version may also be on develop or a release branch), and CI has succeeded
+for exactly that commit. A CI run that is still going is waited for. Only reads,
+from git and from GitHub.
 
 .NOTES
 Needs the whole history with the branches of origin, and a GH_TOKEN that may read
@@ -52,12 +52,15 @@ if ($Tag -and $Tag -cne "v$version") {
 $releases = Invoke-Read gh @('release', 'list', '--repo', $Repository, '--limit', '200', '--json', 'tagName') |
     Out-String | ConvertFrom-Json
 $published = @($releases | ForEach-Object { $_.tagName })
+$used = $null
 if ($published -contains "v$version") {
-    throw "Version $version has a release already. Set the next version in Cargo.toml (or delete an unwanted draft)."
+    $used = "Version $version has a release already. Set the next version in Cargo.toml."
 }
-if ($early -and $published -contains "v$finished") {
-    throw "Version $finished has a release already, which is newer than $version. Set a later version in Cargo.toml."
+elseif ($early -and $published -contains "v$finished") {
+    $used = "Version $finished has a release already, which is newer than $version. Set a later version in Cargo.toml."
 }
+if ($used -and $Tag) { throw $used }
+if ($used) { Write-Host "::warning title=This version could not be released::$used" }
 
 if ($Tag) {
     $sha = Invoke-Read git @('-C', $Root, 'rev-parse', '--verify', "$Commit^{commit}")
@@ -87,10 +90,10 @@ if ($Tag) {
         $minutes = ((Get-Date) - $start).TotalMinutes
         $going = @($runs | Where-Object { $_.status -ne 'completed' })
         if ($runs.Count -gt 0 -and $going.Count -eq 0) {
-            throw "CI did not succeed for commit $sha. Fix it or run CI again, then run this release again."
+            throw "CI did not succeed for commit $sha. If the commit is good, run CI again and then this release. Otherwise delete the tag, correct it and tag again."
         }
         if ($runs.Count -eq 0 -and $minutes -ge $AppearMinutes) {
-            throw "There is no CI run for commit $sha. Push it on its branch, then run this release again."
+            throw "There is no CI run for commit $sha. CI runs for the last commit of a push to main, develop or a release branch: tag that one."
         }
         if ($minutes -ge $WaitMinutes) {
             throw "CI for commit $sha has not finished after $WaitMinutes minutes. Run this release again when it has."
