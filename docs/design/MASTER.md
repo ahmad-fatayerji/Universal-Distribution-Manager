@@ -69,7 +69,7 @@ Nothing below 12. Sentence case everywhere. Text scale setting multiplies all of
 - Titles and dates come from `VersionLabel` and `DateLabel`; screens never format their own. *Newer* and *Previous* appear only when `VersionStatus` says so. An uncertain date carries its confidence ("estimate") in words.
 - **Direction is explicit** wherever two versions meet: current version on the left, arrow, chosen version on the right, each with name and date, and a sentence such as "Your folder will change from *V1.4.1* to *December Update*." Going back is called "Go back to", not "Update".
 - When somebody has something different, offer both directions with equal weight: *Share my version* and *Receive this version*. Do not preselect the newer one.
-- Conflicting names or dates show as a quiet notice with "Choose which is right"; they never block an update.
+- Conflicting version numbers or dates show as a quiet notice with "Choose which is right"; they never block an update.
 
 ## Profiles and add-ons
 

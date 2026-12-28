@@ -9,12 +9,17 @@ use std::path::{Path, PathBuf};
 use udm_core::{Error, ErrorKind, RelPath, Result};
 
 #[cfg(windows)]
+mod direct;
+#[cfg(windows)]
 #[path = "windows.rs"]
 mod sys;
 #[cfg(not(windows))]
 compile_error!("udm-platform is only implemented for Windows");
 
-pub use sys::{free_space, is_link, processes_using, replace_file, same_volume, set_read_only, volume_size};
+pub use sys::{
+    FileStamp, file_stamp, free_space, is_link, keeps_order, move_new, processes_using, replace_file, same_volume,
+    seek_penalty, set_read_only, volume_size, write_out,
+};
 
 /// A folder that files may be read from and written to, and nothing outside it.
 ///
@@ -28,12 +33,15 @@ pub struct SafeRoot {
     /// With every link in the root's own path resolved. The user picked the
     /// root, so links leading *to* it are fine.
     real: PathBuf,
+    /// `None` where the shortcuts do not apply, as on network shares.
+    direct: Option<direct::Direct>,
 }
 
 impl SafeRoot {
     pub fn open(path: &Path) -> Result<Self> {
         let real = sys::real_path_of_dir(path).map_err(Error::io("could not open folder", path))?;
-        Ok(Self { path: path.to_owned(), real })
+        let direct = sys::volume_serial(&real).ok().and_then(|volume| direct::Direct::new(&real, volume));
+        Ok(Self { path: path.to_owned(), real, direct })
     }
 
     pub fn path(&self) -> &Path {
@@ -58,6 +66,28 @@ impl SafeRoot {
             return Err(escapes(path));
         }
         Ok(file)
+    }
+
+    /// [`Self::open_file`] for reading a file from start to end, together with
+    /// its stamp at this moment.
+    pub fn open_to_scan(&self, path: &RelPath) -> Result<(File, FileStamp)> {
+        if let Some(opened) = self.direct.as_ref().and_then(|direct| direct.open(path)) {
+            return Ok(opened);
+        }
+        let file = self.open_file(path)?;
+        let stamp = file_stamp(&file).map_err(Error::io("could not inspect", self.native(path)))?;
+        Ok((file, stamp))
+    }
+
+    /// The current stamp of an existing regular file, usually without opening
+    /// it, which is about ten times as fast. As exact as [`file_stamp`]: unlike
+    /// a folder listing it includes what a program that still has the file open
+    /// has written. Refuses what [`Self::open_file`] refuses.
+    pub fn stamp(&self, path: &RelPath) -> Result<FileStamp> {
+        match self.direct.as_ref().and_then(|direct| direct.stamp(path)) {
+            Some(stamp) => Ok(stamp),
+            None => self.open_to_scan(path).map(|(_, stamp)| stamp),
+        }
     }
 
     /// Metadata of the entry itself, never of a link's target. `None` if there
@@ -113,11 +143,8 @@ impl SafeRoot {
 
 fn is_beneath(root: &Path, path: &Path) -> bool {
     let mut inner = path.components();
-    root.components().all(|expected| {
-        inner
-            .next()
-            .is_some_and(|found| found.as_os_str().to_ascii_lowercase() == expected.as_os_str().to_ascii_lowercase())
-    })
+    root.components()
+        .all(|expected| inner.next().is_some_and(|found| found.as_os_str().eq_ignore_ascii_case(expected.as_os_str())))
 }
 
 fn escapes(path: &RelPath) -> Error {
@@ -136,6 +163,7 @@ pub fn sync(file: &File, path: &Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use std::io::Read;
+    use std::os::windows::fs::OpenOptionsExt;
     use std::process::Command;
 
     use super::*;
@@ -175,6 +203,48 @@ mod tests {
     }
 
     #[test]
+    fn stamps_by_name_equal_stamps_of_open_files() {
+        use std::io::Write;
+        let outside = tempfile::tempdir().unwrap();
+        fs::write(outside.path().join("secret.txt"), "secret").unwrap();
+        let inside = tempfile::tempdir().unwrap();
+        let at = |name: &str| inside.path().join(name);
+        fs::create_dir(at("sub")).unwrap();
+        fs::write(at("sub/\u{e9}t\u{e9}.txt"), "summer").unwrap();
+        junction(&at("escape"), outside.path());
+        let deep = vec!["d".repeat(100); 4].join("/");
+        fs::create_dir_all(fs::canonicalize(inside.path()).unwrap().join(deep.replace('/', "\\"))).unwrap();
+        fs::write(fs::canonicalize(inside.path()).unwrap().join(format!("{deep}/f").replace('/', "\\")), "f").unwrap();
+
+        let root = SafeRoot::open(inside.path()).unwrap();
+        let ordinary = SafeRoot { direct: None, ..root.clone() };
+        assert!(root.direct.is_some(), "temporary folders are on a local drive");
+        let mut writer = File::options().append(true).open(at("sub/\u{e9}t\u{e9}.txt")).unwrap();
+        for name in ["sub/\u{e9}t\u{e9}.txt", "SUB/\u{c9}T\u{c9}.TXT", &format!("{deep}/f")] {
+            // A program that keeps the file open while it writes.
+            writer.write_all(b"more").unwrap();
+            let path = path(name);
+            let expected = file_stamp(&root.open_file(&path).unwrap()).unwrap();
+            assert_eq!(root.direct.as_ref().unwrap().stamp(&path), Some(expected), "{name}");
+            for root in [&root, &ordinary] {
+                assert_eq!(root.stamp(&path).unwrap(), expected);
+                let (mut file, stamp) = root.open_to_scan(&path).unwrap();
+                assert_eq!((stamp, file_stamp(&file).unwrap()), (expected, expected));
+                let mut content = Vec::new();
+                file.read_to_end(&mut content).unwrap();
+                assert_eq!(content.len() as u64, expected.size);
+            }
+        }
+        for name in ["escape/secret.txt", "escape", "sub", "missing", "missing/x", "sub/\u{e9}t\u{e9}.txt/x"] {
+            let expected = root.open_file(&path(name)).unwrap_err().kind();
+            for root in [&root, &ordinary] {
+                assert_eq!(root.stamp(&path(name)).unwrap_err().kind(), expected, "{name}");
+                assert_eq!(root.open_to_scan(&path(name)).unwrap_err().kind(), expected, "{name}");
+            }
+        }
+    }
+
+    #[test]
     fn a_root_reached_through_a_junction_works() {
         let real = tempfile::tempdir().unwrap();
         fs::write(real.path().join("a.txt"), "a").unwrap();
@@ -193,6 +263,62 @@ mod tests {
         replace_file(&from, &to).unwrap();
         assert_eq!(fs::read_to_string(&to).unwrap(), "new");
         assert!(!from.exists());
+    }
+
+    #[test]
+    fn moving_never_replaces_and_reports_why() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |name: &str| dir.path().join(name);
+        fs::write(at("a"), "a").unwrap();
+        fs::write(at("b"), "b").unwrap();
+        for durable in [false, true] {
+            assert_eq!(move_new(&at("a"), &at("b"), durable).unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+            assert_eq!(move_new(&at("none"), &at("c"), durable).unwrap_err().kind(), io::ErrorKind::NotFound);
+        }
+        fs::create_dir(at("dir")).unwrap();
+        assert_eq!(move_new(&at("a"), &at("dir"), false).unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(fs::read_to_string(at("b")).unwrap(), "b");
+        move_new(&at("a"), &at("dir/a"), false).unwrap();
+        // The spelling of a folder changes with everything in it.
+        move_new(&at("dir"), &at("Dir"), false).unwrap();
+        assert_eq!(fs::canonicalize(at("dir")).unwrap().file_name().unwrap(), "Dir");
+        assert_eq!(fs::read_to_string(at("Dir/a")).unwrap(), "a");
+
+        let held = File::options().read(true).share_mode(1).open(at("b")).unwrap();
+        let error = Error::io("could not move", at("b"))(move_new(&at("b"), &at("c"), false).unwrap_err());
+        assert_eq!(error.kind(), ErrorKind::FileInUse);
+        drop(held);
+    }
+
+    #[test]
+    fn long_paths_work() {
+        let dir = tempfile::tempdir().unwrap();
+        let deep = (0..6).fold(dir.path().to_owned(), |path, _| path.join("x".repeat(60)));
+        fs::create_dir_all(&deep).unwrap();
+        assert!(deep.as_os_str().len() > 300);
+        let at = |name: &str| deep.join(name);
+        fs::write(at("a"), "a").unwrap();
+        fs::write(at("b"), "b").unwrap();
+        replace_file(&at("a"), &at("b")).unwrap();
+        move_new(&at("b"), &at("c"), true).unwrap();
+        assert_eq!(fs::read_to_string(at("c")).unwrap(), "a");
+        assert!(free_space(&deep).unwrap() > 0);
+        assert!(same_volume(&deep, dir.path()).unwrap());
+        assert_eq!(keeps_order(&deep), keeps_order(dir.path()));
+        assert_eq!(seek_penalty(&deep), seek_penalty(dir.path()));
+    }
+
+    #[test]
+    fn written_out_files_keep_their_content() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("f");
+        let mut file = File::create(&path).unwrap();
+        io::Write::write_all(&mut file, b"content").unwrap();
+        write_out(&file).unwrap();
+        drop(file);
+        assert_eq!(fs::read_to_string(&path).unwrap(), "content");
+        assert_eq!(keeps_order(&path), keeps_order(dir.path()));
+        assert!(!keeps_order(Path::new(r"\\?\nonsense")));
     }
 
     #[test]

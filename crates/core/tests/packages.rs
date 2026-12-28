@@ -87,3 +87,89 @@ fn packages_from_outside_are_validated() {
     assert!(good.validate().is_err());
     assert!(Package::from_difference("Nothing".into(), &m(&v1()), &m(&v1())).is_err());
 }
+
+#[test]
+fn spelling_follows_the_base_version() {
+    // Made for `data/textures.pak`, packed by hand with other capitals.
+    let files = Tree::new().file("Data/Textures.PAK", "HD").file("Data/Mods/new.pak", "new").file("GAME.exe", "exe v1");
+    let overlay = Package::from_overlay("Folder".into(), &m(&v1()), &m(&files)).unwrap();
+    let expected = v1().file("data/textures.pak", "HD").file("data/Mods/new.pak", "new");
+    assert_eq!(overlay.changes.len(), 2, "game.exe has the same content");
+    assert_eq!(compose(&m(&v1()), &[&overlay]).unwrap().manifest.build_id(), m(&expected).build_id());
+
+    let copy = Tree::new().file("Game.exe", "exe v1").file("DATA/textures.pak", "HD").file("DATA/intro.bik", "intro");
+    let copy = Package::from_difference("Copy".into(), &m(&v1()), &m(&copy)).unwrap();
+    assert_eq!(copy.changes.len(), 1, "other capitals alone are not a change: {:?}", copy.changes);
+
+    // The next version spells its folder differently.
+    let v2 = Tree::new().file("game.exe", "exe v2").file("Data/textures.pak", "textures v1");
+    let expected =
+        Tree::new().file("game.exe", "exe v2").file("Data/textures.pak", "HD").file("Data/Mods/new.pak", "new");
+    assert_eq!(compatible(&m(&v2), &[&overlay]).0.len(), 1);
+    assert_eq!(compose(&m(&v2), &[&overlay]).unwrap().manifest.build_id(), m(&expected).build_id());
+}
+
+#[test]
+fn packages_that_spell_a_folder_differently_share_it() {
+    let a = package("A", &v1(), &v1().file("Mods/a", "a").file("Mods/both", "A"));
+    let b = package("B", &v1(), &v1().file("MODS/b", "b").file("MODS/BOTH", "B"));
+    let composed = compose(&m(&v1()), &[&a, &b]).unwrap();
+    let expected = v1().file("Mods/a", "a").file("Mods/b", "b").file("Mods/both", "B");
+    assert_eq!(composed.manifest.build_id(), m(&expected).build_id());
+    assert_eq!(composed.overlaps, [Overlap { path: "Mods/both".parse().unwrap(), loser: a.id, winner: b.id }]);
+}
+
+#[test]
+fn a_name_that_is_taken_is_an_issue_not_a_damaged_file() {
+    let kinds = |p: &Package, base: &Tree| p.issues(&m(base)).iter().map(|i| i.kind).collect::<Vec<_>>();
+    let plain = Tree::new().file("game.exe", "exe v1");
+    let file = package("File", &plain, &plain.clone().file("data", "a file"));
+    let below = package("Below", &plain, &plain.clone().file("game/x/y", "y"));
+    assert_eq!(kinds(&file, &v1()), [IssueKind::NameTaken], "the base has a folder there");
+    assert_eq!(
+        kinds(&below, &plain.clone().file("Game", "a file")),
+        [IssueKind::NameTaken],
+        "the base has a file there"
+    );
+    assert_eq!(kinds(&file, &plain.clone().dir("data")), [], "an empty folder is not in the way");
+    assert!(compose(&m(&plain.clone().dir("data")), &[&file]).is_ok());
+    for (package, base) in [(&file, v1()), (&below, plain.clone().file("Game", "a file"))] {
+        assert_eq!(compose(&m(&base), &[package]).unwrap_err().kind(), ErrorKind::IncompatibleBase);
+        assert_eq!(compatible(&m(&base), &[package]).1.len(), 1);
+    }
+
+    // Whoever removes what is in the way may use the name.
+    let swapped = plain.clone().file("data", "now a file");
+    let swap = package("Swap", &v1(), &swapped);
+    assert_eq!(compose(&m(&v1()), &[&swap]).unwrap().manifest.build_id(), m(&swapped).build_id());
+    let back = package("Back", &swapped, &v1());
+    assert_eq!(compose(&m(&swapped), &[&back]).unwrap().manifest.build_id(), m(&v1()).build_id());
+    // Not if the base meanwhile has more in that folder.
+    assert_eq!(kinds(&swap, &v1().file("data/more", "more")), [IssueKind::NameTaken]);
+
+    // Each fits alone, but not together.
+    let error = compose(&m(&plain), &[&file, &package("In", &plain, &plain.clone().file("data/x", "x"))]).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::IncompatibleBase);
+}
+
+#[test]
+fn a_package_can_be_cut_for_another_block_size() {
+    let big = testkit::random_bytes(1, 300_000);
+    let modded = v1().file("data/textures.pak", big.clone()).file("empty", "").without("data/intro.bik");
+    let original = package("HD", &v1(), &modded);
+    let other = ChunkingParams::with_average(16 * 1024);
+    let base = v1().manifest(other);
+    assert_eq!(compose(&base, &[&original]).unwrap_err().kind(), ErrorKind::Unsupported);
+
+    let out = MemoryBlobs::new();
+    let recut = original.rechunked(other, &modded.blobs(TEST_CHUNKING), &out, &OpContext::detached()).unwrap();
+    assert_eq!((recut.id, recut.chunking), (original.id, other));
+    let manifest = compose(&base, &[&recut]).unwrap().manifest;
+    assert_eq!(manifest, modded.manifest(other), "including the chunks");
+    for chunk in recut.changes.iter().filter_map(PackageChange::entry).flat_map(|e| &e.chunks) {
+        assert!(out.contains(&BlobRef { hash: chunk.hash, len: chunk.len }));
+    }
+
+    let missing = original.rechunked(other, &MemoryBlobs::new(), &out, &OpContext::detached());
+    assert_eq!(missing.unwrap_err().kind(), ErrorKind::MissingData);
+}

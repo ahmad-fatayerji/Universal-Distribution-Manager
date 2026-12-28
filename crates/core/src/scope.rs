@@ -39,6 +39,19 @@ impl TrackedScope {
         .to_vec()
     }
 
+    /// Must be called on rules that came from outside the process.
+    pub fn validate(&self) -> Result<()> {
+        const MAX_RULES: usize = 1024;
+        const MAX_RULE_BYTES: usize = 1024;
+        let only = self.only.as_ref().is_none_or(|only| (1..=MAX_RULES).contains(&only.len()));
+        let exclude = self.exclude.len() <= MAX_RULES
+            && self.exclude.iter().all(|rule| (1..=MAX_RULE_BYTES).contains(&rule.len()));
+        if !only || !exclude {
+            return Err(Error::malformed("the rules for tracked files are too many, too long or empty"));
+        }
+        self.compile().map(|_| ())
+    }
+
     pub fn compile(&self) -> Result<ScopeMatcher> {
         let mut set = GlobSetBuilder::new();
         for pattern in &self.exclude {
@@ -89,5 +102,21 @@ mod tests {
         assert!(tracked("sub/not-root.log"));
         assert!(tracked("Game/Saved/Config.ini"));
         assert!(TrackedScope { only: None, exclude: vec!["a[".into()] }.compile().is_err());
+    }
+
+    #[test]
+    fn rules_from_outside_are_bounded() {
+        let scope = |only: Option<usize>, exclude: Vec<String>| TrackedScope {
+            only: only.map(|n| (0..n).map(|i| RelPath::parse(&format!("f{i}")).unwrap()).collect()),
+            exclude,
+        };
+        assert!(TrackedScope::everything().validate().is_ok());
+        assert!(scope(Some(1), TrackedScope::suggested_exclusions()).validate().is_ok());
+        assert!(scope(Some(0), Vec::new()).validate().is_err(), "nothing would be tracked");
+        assert!(scope(Some(1025), Vec::new()).validate().is_err());
+        assert!(scope(None, vec!["*.a".into(); 1025]).validate().is_err());
+        assert!(scope(None, vec![String::new()]).validate().is_err());
+        assert!(scope(None, vec!["a".repeat(1025)]).validate().is_err());
+        assert!(scope(None, vec!["a[".into()]).validate().is_err());
     }
 }

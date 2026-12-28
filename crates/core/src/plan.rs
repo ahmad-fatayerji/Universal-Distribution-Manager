@@ -1,5 +1,6 @@
 //! Reconstruction instructions: how to turn one build into another.
 
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::{BlobRef, BuildId, ContentHash, Error, FileEntry, Manifest, RelPath, Result};
@@ -120,30 +121,51 @@ impl UpdatePlan {
     /// right length, and applying the plan touches exactly the difference
     /// between the two manifests.
     pub fn validate(&self, base: &Manifest, target: &Manifest) -> Result<()> {
-        if self.base != base.build_id() || self.target != target.build_id() {
-            return Err(Error::malformed("the plan is for a different version"));
-        }
         if !self.files.is_sorted_by(|a, b| a.path() < b.path()) || !self.removals.is_sorted_by(|a, b| a.path < b.path) {
             return Err(Error::malformed("plan entries are not in canonical order"));
         }
-        for plan in &self.files {
+        let ((base_id, target_id), (files, coverage)) = rayon::join(
+            || rayon::join(|| base.build_id(), || target.build_id()),
+            || rayon::join(|| self.validate_files(base, target), || self.validate_coverage(base, target)),
+        );
+        if self.base != base_id || self.target != target_id {
+            return Err(Error::malformed("the plan is for a different version"));
+        }
+        files.and(coverage)
+    }
+
+    fn validate_files(&self, base: &Manifest, target: &Manifest) -> Result<()> {
+        self.files.par_iter().with_min_len(256).try_for_each(|plan| {
             let path = plan.path();
             let entry =
                 target.file(path).ok_or_else(|| Error::malformed(format!("{path} is not in the new version")))?;
-            validate_file(plan, entry, base)?;
-        }
+            validate_file(plan, entry, base)
+        })
+    }
+
+    /// Every file is either planned or already right, and what the target does
+    /// not have is removed. All four lists are sorted by path.
+    fn validate_coverage(&self, base: &Manifest, target: &Manifest) -> Result<()> {
+        let mut planned = self.files.iter().map(FilePlan::path).peekable();
+        let mut removals = self.removals.iter();
+        let wrong_removals = || Error::malformed("the plan removes the wrong files");
+        let mut must_be_removed = |old: &FileEntry| match removals.next() {
+            Some(removal) if removal.path == old.path && removal.expected == old.hash => Ok(()),
+            _ => Err(wrong_removals()),
+        };
+        let mut old = base.files.iter().peekable();
         for entry in &target.files {
-            let planned = self.files.binary_search_by(|p| p.path().cmp(&entry.path)).is_ok();
-            let in_place = base.file(&entry.path).is_some_and(|b| b.hash == entry.hash);
-            if !planned && !in_place {
+            while let Some(gone) = old.next_if(|old| old.path < entry.path) {
+                must_be_removed(gone)?;
+            }
+            let in_place = old.next_if(|old| old.path == entry.path).is_some_and(|old| old.hash == entry.hash);
+            while planned.next_if(|path| **path < entry.path).is_some() {}
+            if planned.next_if(|path| **path == entry.path).is_none() && !in_place {
                 return Err(Error::malformed(format!("the plan does not produce {}", entry.path)));
             }
         }
-        let expected = base.files.iter().filter(|f| target.file(&f.path).is_none());
-        if !expected.map(|f| (&f.path, &f.hash)).eq(self.removals.iter().map(|r| (&r.path, &r.expected))) {
-            return Err(Error::malformed("the plan removes the wrong files"));
-        }
-        Ok(())
+        old.try_for_each(&mut must_be_removed)?;
+        if removals.next().is_some() { Err(wrong_removals()) } else { Ok(()) }
     }
 }
 
@@ -163,13 +185,19 @@ fn validate_file(plan: &FilePlan, entry: &FileEntry, base: &Manifest) -> Result<
         }
         FilePlan::Assemble { segments, .. } => {
             let mut total = 0u64;
+            // Neighbouring segments mostly come from the same file.
+            let mut last: Option<&FileEntry> = None;
             for segment in segments {
                 if segment.is_empty() {
                     return Err(bad("empty segment"));
                 }
                 if let Segment::Local { source: from, offset, len } = segment {
                     let end = offset.checked_add(*len).ok_or_else(|| bad("source range overflows"))?;
-                    if end > source(from)?.size {
+                    let file = match last {
+                        Some(file) if file.path == *from => file,
+                        _ => *last.insert(source(from)?),
+                    };
+                    if end > file.size {
                         return Err(bad("source range is out of bounds"));
                     }
                 }

@@ -7,11 +7,18 @@ use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
 
 use udm_core::{Error, ErrorKind, Result};
+use windows::Wdk::Storage::FileSystem::NtFlushBuffersFileEx;
 use windows::Win32::Foundation::{ERROR_MORE_DATA, HANDLE};
 use windows::Win32::Storage::FileSystem::{
-    FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_NAME_NORMALIZED,
-    GetDiskFreeSpaceExW, GetFinalPathNameByHandleW, GetVolumePathNameW, MOVEFILE_REPLACE_EXISTING,
-    MOVEFILE_WRITE_THROUGH, MoveFileExW,
+    BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_REPARSE_POINT, FILE_BASIC_INFO, FILE_FLAG_BACKUP_SEMANTICS,
+    FILE_FLAG_OPEN_REPARSE_POINT, FILE_NAME_NORMALIZED, FileBasicInfo, GetDiskFreeSpaceExW, GetFileInformationByHandle,
+    GetFileInformationByHandleEx, GetFinalPathNameByHandleW, GetVolumeInformationW, GetVolumePathNameW,
+    MOVE_FILE_FLAGS, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
+};
+use windows::Win32::System::IO::{DeviceIoControl, IO_STATUS_BLOCK};
+use windows::Win32::System::Ioctl::{
+    DEVICE_SEEK_PENALTY_DESCRIPTOR, IOCTL_STORAGE_QUERY_PROPERTY, PropertyStandardQuery, STORAGE_PROPERTY_QUERY,
+    StorageDeviceSeekPenaltyProperty,
 };
 use windows::Win32::System::RestartManager::{
     CCH_RM_SESSION_KEY, RM_PROCESS_INFO, RmEndSession, RmGetList, RmRegisterResources, RmStartSession,
@@ -20,6 +27,25 @@ use windows::core::{PCWSTR, PWSTR};
 
 fn wide(path: &Path) -> Vec<u16> {
     path.as_os_str().encode_wide().chain([0]).collect()
+}
+
+/// [`wide`] for calls that only accept paths beyond the classic limit of 260
+/// characters in their verbatim form.
+fn wide_long(path: &Path) -> Vec<u16> {
+    const LONG: usize = 240;
+    let verbatim = |absolute: PathBuf| -> Option<PathBuf> {
+        let text = absolute.to_str()?;
+        Some(match text.strip_prefix(r"\\") {
+            Some(rest) if rest.starts_with(['?', '.']) => return None,
+            Some(share) => format!(r"\\?\UNC\{share}").into(),
+            None => format!(r"\\?\{text}").into(),
+        })
+    };
+    let long = path.as_os_str().len() >= LONG;
+    match long.then(|| std::path::absolute(path).ok().and_then(verbatim)).flatten() {
+        Some(path) => wide(&path),
+        None => wide(path),
+    }
 }
 
 /// Any reparse point: symbolic links, junctions, and cloud placeholders whose
@@ -40,6 +66,12 @@ pub(crate) fn real_path_of_dir(path: &Path) -> io::Result<PathBuf> {
     real_path(&dir)
 }
 
+/// Identifies the drive in the same way as [`FileStamp::volume`].
+pub(crate) fn volume_serial(dir: &Path) -> io::Result<u32> {
+    let dir = OpenOptions::new().read(true).custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0).open(dir)?;
+    file_stamp(&dir).map(|stamp| stamp.volume)
+}
+
 /// Where an open handle really points, with all links resolved.
 pub(crate) fn real_path(file: &File) -> io::Result<PathBuf> {
     let handle = HANDLE(file.as_raw_handle());
@@ -55,19 +87,94 @@ pub(crate) fn real_path(file: &File) -> io::Result<PathBuf> {
     }
 }
 
+/// What identifies one state of one file, read from an open handle. Times are
+/// 100 ns ticks since 1601. Unlike the modification time, `changed` cannot be
+/// put back by ordinary programs, so it exposes edits that restore the former.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct FileStamp {
+    pub size: u64,
+    pub modified: u64,
+    pub changed: u64,
+    pub volume: u32,
+    pub file_id: u64,
+}
+
+pub fn file_stamp(file: &File) -> io::Result<FileStamp> {
+    let handle = HANDLE(file.as_raw_handle());
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    let mut basic = FILE_BASIC_INFO::default();
+    // SAFETY: the handle is open and the out-pointer is valid for the call.
+    unsafe { GetFileInformationByHandle(handle, &mut info) }?;
+    // SAFETY: the buffer is a FILE_BASIC_INFO and its exact size is passed.
+    unsafe {
+        GetFileInformationByHandleEx(
+            handle,
+            FileBasicInfo,
+            (&raw mut basic).cast(),
+            size_of::<FILE_BASIC_INFO>() as u32,
+        )
+    }?;
+    let join = |high: u32, low: u32| u64::from(high) << 32 | u64::from(low);
+    Ok(FileStamp {
+        size: join(info.nFileSizeHigh, info.nFileSizeLow),
+        modified: basic.LastWriteTime as u64,
+        changed: basic.ChangeTime as u64,
+        volume: info.dwVolumeSerialNumber,
+        file_id: join(info.nFileIndexHigh, info.nFileIndexLow),
+    })
+}
+
 /// Renames over an existing file and returns after the rename is on disk. Both
 /// paths must be on one volume; the swap is then a single metadata operation.
 pub fn replace_file(from: &Path, to: &Path) -> Result<()> {
-    let (source, target) = (wide(from), wide(to));
+    move_file(from, to, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH).map_err(Error::io("could not replace", to))
+}
+
+/// Renames a file or folder within one volume, and fails with
+/// [`io::ErrorKind::AlreadyExists`] rather than replace anything at `to`; the
+/// file system decides that, so nothing can appear there in between. Changing
+/// only the case of a name works. With `durable` it returns after the rename is
+/// on disk; otherwise see [`keeps_order`].
+pub fn move_new(from: &Path, to: &Path, durable: bool) -> io::Result<()> {
+    move_file(from, to, if durable { MOVEFILE_WRITE_THROUGH } else { MOVE_FILE_FLAGS(0) })
+}
+
+fn move_file(from: &Path, to: &Path, flags: MOVE_FILE_FLAGS) -> io::Result<()> {
+    let (source, target) = (wide_long(from), wide_long(to));
     // SAFETY: both buffers are NUL-terminated and outlive the call.
-    unsafe {
-        MoveFileExW(
-            PCWSTR(source.as_ptr()),
-            PCWSTR(target.as_ptr()),
-            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
-        )
-    }
-    .map_err(|e| Error::io("could not replace", to)(e.into()))
+    unsafe { MoveFileExW(PCWSTR(source.as_ptr()), PCWSTR(target.as_ptr()), flags) }.map_err(io::Error::from)
+}
+
+/// Whether the file system holding `path` logs its metadata in one sequence:
+/// renames, new files and folder changes then reach the disk in the order they
+/// were made, and flushing a file that was just written makes every earlier
+/// change durable. (Flushing an empty file does not: its log is then not
+/// written.) Only claimed where it is known, which is NTFS.
+pub fn keeps_order(path: &Path) -> bool {
+    let Ok(volume) = volume(path) else { return false };
+    let root = wide(&volume);
+    let mut name = [0u16; 16];
+    // SAFETY: the root is NUL-terminated and the buffer length is passed along.
+    let known = unsafe { GetVolumeInformationW(PCWSTR(root.as_ptr()), None, None, None, None, Some(&mut name)) };
+    known.is_ok() && String::from_utf16_lossy(&name).trim_end_matches('\0') == "NTFS"
+}
+
+/// Moves everything buffered for `file` to the drive, content and metadata, but
+/// does not wait for the drive to empty its own cache. A later [`super::sync`]
+/// of another file written on the drive does that for all of them at once, so
+/// many small files need one slow flush instead of one each. The exception is a
+/// file below about 1 KiB, whose content NTFS keeps in its own tables: writing
+/// that out flushes the log every time, unless the file was longer at first.
+pub fn write_out(file: &File) -> io::Result<()> {
+    /// `FLUSH_FLAGS_NO_SYNC` of the Windows Driver Kit.
+    const NO_SYNC: u32 = 2;
+    let mut status = IO_STATUS_BLOCK::default();
+    // SAFETY: the handle is open, and the call completes before it returns
+    // because the file was not opened for overlapped I/O.
+    let code = unsafe { NtFlushBuffersFileEx(HANDLE(file.as_raw_handle()), NO_SYNC, std::ptr::null(), 0, &mut status) };
+    // Some file systems do not offer this. The full flush covers them, and
+    // reports real failures in familiar terms.
+    if code.is_ok() { Ok(()) } else { file.sync_all() }
 }
 
 pub fn set_read_only(path: &Path, read_only: bool) -> Result<()> {
@@ -86,7 +193,7 @@ fn existing(path: &Path) -> &Path {
 }
 
 fn space(path: &Path) -> Result<(u64, u64)> {
-    let name = wide(existing(path));
+    let name = wide_long(existing(path));
     let (mut free, mut total) = (0u64, 0u64);
     // SAFETY: the name is NUL-terminated and the out-pointers are valid.
     unsafe { GetDiskFreeSpaceExW(PCWSTR(name.as_ptr()), Some(&mut free), Some(&mut total), None) }
@@ -105,19 +212,64 @@ pub fn volume_size(path: &Path) -> Result<u64> {
 
 fn volume(path: &Path) -> Result<PathBuf> {
     let absolute = std::path::absolute(existing(path)).map_err(Error::io("could not resolve", path))?;
-    let name = wide(&absolute);
+    let name = wide_long(&absolute);
     let mut buffer = vec![0u16; name.len().max(260)];
     // SAFETY: the name is NUL-terminated and the buffer length is passed along.
     unsafe { GetVolumePathNameW(PCWSTR(name.as_ptr()), &mut buffer) }
         .map_err(|e| Error::io("could not find the drive of", path)(e.into()))?;
     let end = buffer.iter().position(|c| *c == 0).unwrap_or(buffer.len());
-    Ok(OsString::from_wide(&buffer[..end]).to_ascii_lowercase().into())
+    let found = OsString::from_wide(&buffer[..end]).to_ascii_lowercase();
+    // The answer to a verbatim question is verbatim.
+    Ok(
+        match found
+            .to_str()
+            .and_then(|text| text.strip_prefix(r"\\?\"))
+            .filter(|rest| rest.as_bytes().get(1) == Some(&b':'))
+        {
+            Some(drive) => drive.into(),
+            None => found.into(),
+        },
+    )
 }
 
 /// Whether a rename between the two locations is possible. Mounted folders are
 /// recognised as separate volumes.
 pub fn same_volume(a: &Path, b: &Path) -> Result<bool> {
     Ok(volume(a)? == volume(b)?)
+}
+
+/// Whether the drive holding `path` is slow to move between files (a hard
+/// disk), so that callers can avoid reading many files at once. `None` when the
+/// drive cannot say, as for network shares.
+pub fn seek_penalty(path: &Path) -> Option<bool> {
+    let real = fs::canonicalize(existing(path)).ok()?;
+    let real = real.to_str()?.strip_prefix(r"\\?\").map(PathBuf::from)?;
+    let volume = volume(&real).ok()?;
+    let drive = volume.to_str()?.strip_suffix('\\').filter(|d| d.len() == 2 && d.ends_with(':'))?;
+    // Access 0 is enough for the query and needs no administrator rights.
+    let device = OpenOptions::new().access_mode(0).open(format!(r"\\.\{drive}")).ok()?;
+    let query = STORAGE_PROPERTY_QUERY {
+        PropertyId: StorageDeviceSeekPenaltyProperty,
+        QueryType: PropertyStandardQuery,
+        ..Default::default()
+    };
+    let mut answer = DEVICE_SEEK_PENALTY_DESCRIPTOR::default();
+    let mut returned = 0u32;
+    // SAFETY: the handle is open, and both buffers are passed with their sizes.
+    unsafe {
+        DeviceIoControl(
+            HANDLE(device.as_raw_handle()),
+            IOCTL_STORAGE_QUERY_PROPERTY,
+            Some((&raw const query).cast()),
+            size_of::<STORAGE_PROPERTY_QUERY>() as u32,
+            Some((&raw mut answer).cast()),
+            size_of::<DEVICE_SEEK_PENALTY_DESCRIPTOR>() as u32,
+            Some(&mut returned),
+            None,
+        )
+    }
+    .ok()?;
+    (returned as usize >= size_of::<DEVICE_SEEK_PENALTY_DESCRIPTOR>()).then_some(answer.IncursSeekPenalty != 0)
 }
 
 /// Names of programs that hold any of the files open. Uses the Restart Manager,

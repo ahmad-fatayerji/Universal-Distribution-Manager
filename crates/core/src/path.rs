@@ -9,7 +9,7 @@ use std::borrow::Borrow;
 use std::fmt;
 use std::path::{Component, Path, PathBuf};
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, Serializer};
 use unicode_normalization::UnicodeNormalization;
 
 use crate::limits::{MAX_COMPONENT_UTF16, MAX_PATH_BYTES, MAX_PATH_DEPTH};
@@ -49,8 +49,8 @@ pub struct PathError {
 
 /// `/`-separated, relative, and safe to create on Windows. Ordering is by
 /// UTF-8 bytes, which is the canonical manifest order.
-#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(try_from = "String", into = "String")]
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize)]
+#[serde(try_from = "String")]
 pub struct RelPath(Box<str>);
 
 impl RelPath {
@@ -114,8 +114,13 @@ impl RelPath {
     /// Two paths with equal keys cannot safely coexist on a case-insensitive or
     /// Unicode-normalising filesystem.
     pub fn collision_key(&self) -> String {
-        self.0.nfc().flat_map(char::to_lowercase).collect()
+        collision_key(&self.0)
     }
+}
+
+/// [`RelPath::collision_key`] for a path or a leading part of one.
+pub(crate) fn collision_key(path: &str) -> String {
+    if path.is_ascii() { path.to_ascii_lowercase() } else { path.nfc().flat_map(char::to_lowercase).collect() }
 }
 
 fn check(path: &str) -> Result<(), PathProblem> {
@@ -145,13 +150,15 @@ fn check_component(part: &str) -> Result<(), PathProblem> {
         return Err(PathProblem::Traversal);
     }
     // ':' also blocks NTFS alternate data streams.
-    if part.chars().any(|c| c.is_control() || matches!(c, '<' | '>' | ':' | '"' | '\\' | '|' | '?' | '*')) {
+    let forbidden = |b: u8| b.is_ascii_control() || matches!(b, b'<' | b'>' | b':' | b'"' | b'\\' | b'|' | b'?' | b'*');
+    if part.bytes().any(forbidden) || (!part.is_ascii() && part.chars().any(char::is_control)) {
         return Err(PathProblem::ForbiddenCharacter);
     }
     if part.ends_with(['.', ' ']) {
         return Err(PathProblem::TrailingDotOrSpace);
     }
-    if part.encode_utf16().count() > MAX_COMPONENT_UTF16 {
+    // A name never has more UTF-16 units than bytes.
+    if part.len() > MAX_COMPONENT_UTF16 && part.encode_utf16().count() > MAX_COMPONENT_UTF16 {
         return Err(PathProblem::TooLong);
     }
     if is_reserved(part) { Err(PathProblem::ReservedName) } else { Ok(()) }
@@ -160,6 +167,10 @@ fn check_component(part: &str) -> Result<(), PathProblem> {
 /// CON, NUL, COM1, "aux.txt", "nul .tar" and similar resolve to devices.
 fn is_reserved(part: &str) -> bool {
     let stem = part.split('.').next().unwrap_or(part).trim_end_matches(' ');
+    // Counted in bytes: the superscript digits take two.
+    if !(3..=7).contains(&stem.len()) {
+        return false;
+    }
     let upper = stem.to_ascii_uppercase();
     if matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$") {
         return true;
@@ -170,10 +181,18 @@ fn is_reserved(part: &str) -> bool {
     })
 }
 
+impl Serialize for RelPath {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.0)
+    }
+}
 impl TryFrom<String> for RelPath {
     type Error = PathError;
     fn try_from(value: String) -> Result<Self, Self::Error> {
-        Self::parse(&value)
+        match check(&value) {
+            Ok(()) => Ok(Self(value.into())),
+            Err(_) => Self::parse(&value),
+        }
     }
 }
 impl From<RelPath> for String {
