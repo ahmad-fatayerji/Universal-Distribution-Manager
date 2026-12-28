@@ -23,11 +23,12 @@ use std::time::Instant;
 
 use rayon::prelude::*;
 use udm_core::{
-    BlobSource, ChunkingParams, ContentHash, FileAttributes, FileEntry, FilePlan, Hasher, Manifest, OpContext, RelPath,
-    Result, Segment, chunk_reader,
+    BlobSource, ChunkingParams, ContentHash, Error, FileAttributes, FileEntry, FilePlan, Hasher, Manifest, OpContext,
+    RelPath, Result, Segment, chunk_reader,
 };
 use udm_delta::{Effort, FileSignature, OldData, SignatureSet, compress};
 use udm_patch::{PatchFile, PatchInputs, create};
+use udm_platform::SafeRoot;
 
 use crate::data::SCENARIOS;
 
@@ -169,7 +170,9 @@ fn run(
     target: &Manifest,
     path: &Path,
 ) -> Result<Run> {
+    remove_previous(path)?;
     let set;
+    let (old_files, new_files) = (SafeRoot::open(old_dir)?, SafeRoot::open(new_dir)?);
     let started = Instant::now();
     let old = match method {
         Method::Chunks(_) => OldData::None,
@@ -178,12 +181,12 @@ fn run(
             set = signatures(old_dir, base)?;
             OldData::Signatures(&set)
         }
-        Method::Prefix => OldData::Folder(old_dir),
+        Method::Prefix => OldData::Files(&old_files),
     };
     let inputs = PatchInputs {
         base,
         target,
-        target_root: new_dir,
+        target_files: &new_files,
         old,
         effort,
         claims: Vec::new(),
@@ -196,6 +199,14 @@ fn run(
     rebuild(&PatchFile::open(path)?, old_dir, base)?;
     let rebuilt = started.elapsed().as_secs_f64();
     Ok(Run { bytes: report.bytes, delta_files: report.delta_files, created, rebuilt })
+}
+
+/// Makes way for the next run: `create` never replaces a file.
+fn remove_previous(patch: &Path) -> Result<()> {
+    match fs::remove_file(patch) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(Error::io("could not remove", patch)(e)),
+        _ => Ok(()),
+    }
 }
 
 fn chunking(method: Method) -> ChunkingParams {
