@@ -34,7 +34,7 @@ const MAX_BACKOFF: Duration = Duration::from_secs(5);
 /// Pause before asking a peer again what it has.
 const FIRST_PAUSE: Duration = Duration::from_millis(500);
 const MAX_PAUSE: Duration = Duration::from_secs(10);
-/// The pause is also this many times as long as the last round of questions
+/// The pause is also this many times as long as the answers of the last round
 /// took, which keeps them a small part of the traffic.
 const PAUSE_FACTOR: u32 = 10;
 /// How often a peer with too little to do looks for batches of others that are
@@ -93,7 +93,7 @@ pub(crate) async fn drive(job: Arc<Job>, peer: usize, device: DeviceId) -> Resul
 }
 
 enum Done {
-    Survey,
+    Survey { elapsed: Duration },
     Batch { connection: usize, elapsed: Duration, result: std::result::Result<u64, Fault> },
     Widened,
 }
@@ -117,7 +117,9 @@ async fn work(
     let mut widened = false;
     let mut losses = 0;
     let mut pause = FIRST_PAUSE;
-    let mut round = Instant::now();
+    // Spent on questions in this round. Fetching does not count: it can take
+    // long, and just then others gain blobs that are worth knowing about.
+    let mut asking = Duration::ZERO;
     let mut next_round: Option<Instant> = None;
     loop {
         let more_work = job.work.notified();
@@ -163,10 +165,10 @@ async fn work(
             // The peer may gain blobs while we wait, for example because it is
             // downloading the same version.
             let now = Instant::now();
-            let at = *next_round.get_or_insert(now + pause.max((now - round) * PAUSE_FACTOR));
+            let at = *next_round.get_or_insert(now + pause.max(asking * PAUSE_FACTOR));
             if now >= at {
                 job.schedule.lock().ask_again(peer);
-                (round, next_round) = (now, None);
+                (asking, next_round) = (Duration::ZERO, None);
                 pause = (pause * 2).min(MAX_PAUSE);
                 continue;
             }
@@ -178,7 +180,10 @@ async fn work(
             () = tokio::time::sleep(nap) => continue,
         };
         match done {
-            Done::Survey => surveys -= 1,
+            Done::Survey { elapsed } => {
+                surveys -= 1;
+                asking += elapsed;
+            }
             Done::Widened => {}
             Done::Batch { connection, elapsed, result } => {
                 batches -= 1;
@@ -226,6 +231,7 @@ async fn survey(
         asked.iter().map(|&index| schedule.blob(index)).collect()
     };
     let request = Request::Availability { collection: job.collection, blobs };
+    let started = Instant::now();
     let bitmap = match client::ask(&job.core, &connection, &request).await?.0 {
         Response::Availability(bitmap) if bitmap.len() == asked.len().div_ceil(8) => bitmap,
         Response::Availability(_) => return Err(wire::invalid("a wrong availability answer").into()),
@@ -235,7 +241,7 @@ async fn survey(
     };
     job.schedule.lock().offer(peer, &asked, covered, &bitmap);
     job.news.notify_one();
-    Ok(Done::Survey)
+    Ok(Done::Survey { elapsed: started.elapsed() })
 }
 
 /// Blobs taken from the schedule. Whatever is not stored when this is dropped

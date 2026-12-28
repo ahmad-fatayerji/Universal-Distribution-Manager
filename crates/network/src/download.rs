@@ -24,7 +24,7 @@ use udm_core::{
 };
 
 use crate::node::Background;
-use crate::peers::{Core, blocking};
+use crate::peers::{Core, blocking, device_id};
 use crate::schedule::{MAX_PEERS, Schedule, Survey};
 use crate::{drive, wire};
 
@@ -179,7 +179,7 @@ impl BlobSource for RemoteBlobs {
             collection: self.collection,
             store: self.store.clone(),
             pause: self.pause.clone(),
-            schedule: Mutex::new(Schedule::new(wanted, self.peers.len())),
+            schedule: Mutex::new(Schedule::new(wanted, device_id(self.core.endpoint.id()), self.peers.clone())),
             work: Notify::new(),
             news: Notify::new(),
             active: (0..self.peers.len()).map(|_| AtomicUsize::new(0)).collect(),
