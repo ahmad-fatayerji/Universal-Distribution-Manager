@@ -159,9 +159,12 @@ it there without replacing anything.
   `preview_cleanup` of the same scope and removes at most what that listed. A
   stricter policy and unpinning only change what the next update and the next
   preview remove.
-* A version is shown as available offline when every block is in the store or in
-  files that belong to the installed version. The user's own files do not count:
-  they can go at any time without anyone being asked.
+* A version is shown as available offline when every block is in files that
+  belong to the installed version or is held in the store by a kept version, an
+  add-on or the originals behind one. The user's own files do not count, and
+  neither do blocks that nobody or only an unfinished download holds: they can go
+  at any time without anyone being asked. Until that has been looked at nothing
+  is promised; kept versions are looked at before the list is answered.
 * A kept version owns the blocks that the folder does not have. Whatever makes
   blocks disappear from a folder asks `keeping` first (`history_sink`,
   `before_recording`).

@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use parking_lot::Mutex;
 use udm_api::Event;
 use udm_core::{BlobRef, BuildId, ChunkingParams, CollectionId, ContentHash, Manifest, Result};
-use udm_storage::{ChunkStore, chunk_set};
+use udm_storage::{ChunkStore, Lasting, chunk_set};
 use udm_transactions::managed_base;
 
 use crate::items::{self, ItemRecord, OnDisk, observe};
@@ -33,7 +33,9 @@ static NOTHING: LazyLock<Arc<Manifest>> = LazyLock::new(|| {
 pub(crate) struct Measured {
     /// Neither in the folder nor in the store.
     pub download_bytes: u64,
-    /// Everything is in the folder or in the store.
+    /// Everything is in the folder, or in the store and held there for good.
+    /// What is stored for nobody, or for an unfinished download, can be
+    /// collected at any moment and is not counted.
     pub complete: bool,
 }
 
@@ -131,26 +133,48 @@ pub(super) fn known(engine: &Inner, id: CollectionId, from: Option<BuildId>, tar
 }
 
 /// Works out as many of the `targets` as a list can wait for, in their order,
-/// and leaves the others to the background.
-pub(super) fn measure_briefly(engine: &Inner, id: CollectionId, item: Option<&ItemRecord>, targets: &[BuildId]) {
+/// and leaves the others to the background. The first `certain` of them are
+/// worked out however long it takes: they are the kept versions, of which the
+/// list must know whether they can be restored. They are few, and only what the
+/// folder does not have is looked up.
+///
+/// Returns what was looked at. What is remembered can be forgotten at any
+/// moment, so the list goes by this first.
+pub(super) fn measure_briefly(
+    engine: &Inner,
+    id: CollectionId,
+    item: Option<&ItemRecord>,
+    targets: &[BuildId],
+    certain: usize,
+) -> HashMap<BuildId, Option<Measured>> {
+    let mut results = HashMap::new();
     let Some(from) = folder_content(engine, item) else {
         engine.jobs.background.submit(Task::Measure(id));
-        return;
+        return results;
     };
     if targets.iter().all(|target| engine.versions.get(id, from, *target).is_some()) {
-        return;
+        results.extend(targets.iter().filter_map(|target| Some((*target, engine.versions.get(id, from, *target)?))));
+        return results;
     }
     let until = Instant::now() + MOMENT;
-    let done = is_quick(engine, item, from)
-        && start_list(engine, item, from).is_ok_and(|start| {
-            start.is_some_and(|start| {
-                let done = work(engine, id, item, &start, targets, || Instant::now() < until);
-                done.is_ok_and(|done| done.all)
-            })
-        });
+    let quick = is_quick(engine, item, from);
+    let done = start_list(engine, item, from).is_ok_and(|start| {
+        start.is_some_and(|start| {
+            let (first, rest) = targets.split_at(certain.min(targets.len()));
+            let first = work(engine, id, item, &start, first, || true);
+            let rest = work(engine, id, item, &start, rest, || quick && Instant::now() < until);
+            let mut all = true;
+            for done in [first, rest] {
+                all &= done.as_ref().is_ok_and(|done| done.all);
+                results.extend(done.into_iter().flat_map(|done| done.measured));
+            }
+            all
+        })
+    });
     if !done {
         engine.jobs.background.submit(Task::Measure(id));
     }
+    results
 }
 
 fn is_quick(engine: &Inner, item: Option<&ItemRecord>, from: BuildId) -> bool {
@@ -211,9 +235,10 @@ struct Done {
     all: bool,
     /// Something was found out that was not known before.
     news: bool,
-    /// Targets of which every block is here. Told directly, because what is
-    /// remembered can be forgotten again at any moment.
-    complete: Vec<BuildId>,
+    /// What is known about each target looked at, in their order. Told
+    /// directly, because what is remembered can be forgotten again at any
+    /// moment.
+    measured: Vec<(BuildId, Option<Measured>)>,
 }
 
 /// Works out the targets that are not known yet for as long as `go_on` says.
@@ -231,10 +256,10 @@ fn work(
     // them either, unless one is in the place of a file of the new version.
     let has_others = installed.as_ref().is_some_and(|i| start.files.iter().any(|file| i.file(&file.path).is_none()));
     let mut done = Done { all: true, ..Done::default() };
-    let mut prepared = None;
+    let (mut present, mut store) = (None, None);
     for target in targets {
         if let Some(known) = engine.versions.get(id, from, *target) {
-            done.complete.extend(known.filter(|known| known.complete).map(|_| *target));
+            done.measured.push((*target, known));
             continue;
         }
         if !go_on() {
@@ -243,51 +268,63 @@ fn work(
         }
         // Asked first: whatever changes from here on makes the result outdated.
         let generation = engine.versions.0.lock().generation;
-        let (present, store) = prepared.get_or_insert_with(|| (chunk_set(start), open_store(engine)));
+        let present = present.get_or_insert_with(|| chunk_set(start));
+        if store.as_ref().is_none_or(|(asked, _)| *asked != generation) {
+            store = Some((generation, open_store(engine)));
+        }
+        let store = store.as_ref().and_then(|(_, store)| store.as_ref());
         let chunking = item.map(|item| item.installation.chunking);
         let result = match engine.db.manifest(*target, chunking)? {
             Some(target) if has_others => {
                 let managed = managed_base(start, installed.as_deref(), &target)?;
-                Some(compare(&managed, &target, &chunk_set(&managed), store.as_deref())?)
+                Some(compare(&managed, &target, &chunk_set(&managed), store)?)
             }
-            Some(target) => Some(compare(start, &target, present, store.as_deref())?),
+            Some(target) => Some(compare(start, &target, present, store)?),
             None => None,
         };
         engine.versions.put(id, from, *target, result, generation);
-        done.complete.extend(result.filter(|found| found.complete).map(|_| *target));
+        done.measured.push((*target, result));
         done.news = true;
     }
     Ok(done)
 }
 
-fn open_store(engine: &Inner) -> Option<Arc<ChunkStore>> {
+/// The store, with what it holds for good.
+fn open_store(engine: &Inner) -> Option<(Arc<ChunkStore>, Lasting)> {
     // Without the store only the folder's own content counts.
-    engine.store().map_err(|error| tracing::warn!(%error, "kept versions cannot be read")).ok()
+    let store = engine.store().and_then(|store| Ok((store.clone(), store.lasting()?)));
+    store.map_err(|error| tracing::warn!(%error, "kept versions cannot be read")).ok()
 }
 
 fn compare(
     start: &Manifest,
     target: &Manifest,
     present: &HashSet<ContentHash>,
-    store: Option<&ChunkStore>,
+    store: Option<&(Arc<ChunkStore>, Lasting)>,
 ) -> Result<Measured> {
-    let mut missing: Vec<BlobRef> = match store {
-        Some(store) => store.missing_blobs(target, present)?,
-        None => {
-            let mut seen = HashSet::new();
-            let chunks = target.files.iter().flat_map(|file| &file.chunks);
-            let new = chunks.filter(|chunk| !present.contains(&chunk.hash) && seen.insert(chunk.hash));
-            new.map(|chunk| BlobRef { hash: chunk.hash, len: chunk.len }).collect()
-        }
-    };
+    let mut seen = HashSet::new();
+    let chunks = target.files.iter().flat_map(|file| &file.chunks);
+    let new = chunks.filter(|chunk| !present.contains(&chunk.hash) && seen.insert(chunk.hash));
+    let mut lacking: Vec<BlobRef> = new.map(|chunk| BlobRef { hash: chunk.hash, len: chunk.len }).collect();
     // Cut into other blocks, a file that is there as a whole has none of its
     // blocks here. The plan knows.
-    if start.chunking != target.chunking && !missing.is_empty() {
+    if start.chunking != target.chunking && !lacking.is_empty() {
         let needed: HashSet<BlobRef> = udm_delta::plan(start, target)?.needed_blobs().into_iter().collect();
-        missing.retain(|blob| needed.contains(blob));
+        lacking.retain(|blob| needed.contains(blob));
     }
+    let (missing, complete) = match store {
+        Some((store, lasting)) => {
+            let missing = store.missing(lacking.clone())?;
+            let complete = missing.is_empty() && store.passing(lasting, lacking)?.is_empty();
+            (missing, complete)
+        }
+        None => {
+            let complete = lacking.is_empty();
+            (lacking, complete)
+        }
+    };
     let download_bytes = missing.iter().map(|blob| u64::from(blob.len)).sum();
-    Ok(Measured { download_bytes, complete: missing.is_empty() })
+    Ok(Measured { download_bytes, complete })
 }
 
 /// The installed version and the kept ones of which every block is on this
@@ -298,7 +335,9 @@ pub(crate) fn complete_here(engine: &Inner, item: &ItemRecord) -> Result<Vec<Bui
     let kept = engine.db.kept_versions(item.id())?;
     let mut builds: Vec<BuildId> = item.installation.base_build.into_iter().collect();
     builds.extend(kept.iter().map(|kept| kept.build).filter(|build| Some(*build) != item.installation.base_build));
-    Ok(work(engine, item.id(), Some(item), &start, &builds, || true)?.complete)
+    let measured = work(engine, item.id(), Some(item), &start, &builds, || true)?.measured;
+    let complete = measured.into_iter().filter(|(_, result)| result.is_some_and(|result| result.complete));
+    Ok(complete.map(|(build, _)| build).collect())
 }
 
 #[cfg(test)]
