@@ -252,6 +252,22 @@ Used only by `udm-engine`. Their public interface is documented in each crate's 
 - **integrations**: Steam discovery, version detection (launcher, executable resource, version files), folder watching with a settle period.
 - **updater**: signed application releases, verified before a separate small executable swaps the files. The app calls `confirm_started` at every start, once its data is open, and ends or pauses all jobs before it hands over.
 
+### udm-app: the window, the tray and ending
+
+One process per data folder, which may go on without a window. `desktop/behaviour.rs` alone decides which way closing, minimising, quitting and starting take.
+
+| Event | What happens |
+| --- | --- |
+| Close button | To the tray, or quit (setting). Without a tray: quit |
+| Minimise | To the taskbar, or to the tray (setting) |
+| *Quit UDM* | If work would be lost the window comes up and asks. Then the engine brings every task to a safe point, and the process ends |
+| Second start, a file opened from Windows | The running app shows its window and the file. With `--background` and no file it is left alone |
+| `--background` | No window, only the icon; with a file or without a tray the window is shown |
+| Windows shuts down | The engine is closed at once, window or not |
+| Update of the app | Installed when the app quits. One that was quit from the tray is started again there (`UDM_BACKGROUND`) |
+
+Anything that needs UDM to be closed, such as the setup, needs it to have *quit*: a closed window is not enough. The tray and the *Start with Windows* entry (`HKCU\...\Run`, value `UDM`, touched only if it starts this program) are behind traits in `desktop/` with stand-ins for tests and sample data.
+
 ## Formats
 
 All framed records are `magic | version | postcard | BLAKE3` through `udm_core::codec`. Readers reject unknown versions, trailing bytes and anything outside `udm_core::limits` before allocating. `.udmpatch` is described in `docs/PATCH_FORMAT.md`.

@@ -36,6 +36,13 @@ pub struct Settings {
 
     pub notify_versions: bool,
 
+    /// What the close button of the window does.
+    pub when_closed: WhenClosed,
+    /// Where a minimised window goes.
+    pub when_minimized: WhenMinimized,
+    /// It was said once that UDM goes on in the tray.
+    pub tray_told: bool,
+
     pub preset: Preset,
     /// Average block size in KiB. Advanced.
     pub block_kib: u32,
@@ -60,10 +67,29 @@ impl Default for Settings {
             app_updates: AppUpdatePolicy::Notify,
             app_channel: Channel::Stable,
             notify_versions: true,
+            when_closed: WhenClosed::Tray,
+            when_minimized: WhenMinimized::Taskbar,
+            tray_told: false,
             preset: Preset::Balanced,
             block_kib: 64,
         }
     }
+}
+
+/// Closing the window leaves UDM running in the tray, or ends it. Without a
+/// tray it always ends it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum WhenClosed {
+    #[default]
+    Tray,
+    Quit,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum WhenMinimized {
+    #[default]
+    Taskbar,
+    Tray,
 }
 
 /// The colour of what is chosen, sewn and pressed.
@@ -127,4 +153,25 @@ pub enum AppUpdateState {
         version: String,
         notes: String,
     },
+}
+
+#[cfg(test)]
+mod tests {
+    use serde::de::IntoDeserializer as _;
+    use serde::de::value::{Error, MapDeserializer};
+
+    use super::*;
+
+    /// As stored before there was a tray: what is not in it takes its start.
+    #[test]
+    fn older_settings_stay_readable() {
+        let stored = [("sharing_enabled", true)];
+        let map: MapDeserializer<_, Error> = MapDeserializer::new(stored.into_iter());
+        let settings = Settings::deserialize(map.into_deserializer()).expect("readable");
+        let wanted = Settings { sharing_enabled: true, ..Settings::default() };
+        assert_eq!(settings, wanted);
+        assert_eq!(settings.when_closed, WhenClosed::Tray);
+        assert_eq!(settings.when_minimized, WhenMinimized::Taskbar);
+        assert!(!settings.tray_told);
+    }
 }

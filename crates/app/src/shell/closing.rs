@@ -11,6 +11,7 @@ use gpui_kit::*;
 use udm_api::{JobInfo, JobKind, JobState, Phase};
 
 use super::Shell;
+use crate::desktop::behaviour::{self, Way};
 use crate::theme::{TextRole as _, tokens};
 use crate::ui::{ConfirmSpec, confirm};
 
@@ -77,21 +78,36 @@ impl Shell {
         if self.closing.is_some() {
             return false;
         }
+        let when = crate::app::store(cx).read(cx).settings().ready().map(|settings| settings.when_closed);
+        let has_tray = crate::desktop::get(cx).tray.is_there();
+        match behaviour::on_close(when.unwrap_or_default(), has_tray, false) {
+            Way::Hide => {
+                self.hide(window, cx);
+                false
+            }
+            Way::Ask | Way::Quit => self.may_quit(window, cx),
+        }
+    }
+
+    /// *Quit UDM*: asks first where work would be lost, and brings the window up
+    /// for that. `true` if nothing is left to do but to close the window.
+    pub(super) fn may_quit(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.closing.is_some() {
+            return false;
+        }
         let store = crate::app::store(cx);
         let asked = store.read(cx).jobs().ready().and_then(|jobs| question(jobs.iter()));
         match asked {
             Some(message) => {
                 let shell = cx.weak_entity();
                 let spec = ConfirmSpec {
-                    title: "Close while UDM is working?".into(),
+                    title: "Quit while UDM is working?".into(),
                     message: message.into(),
-                    action: "Close UDM".into(),
+                    action: "Quit UDM".into(),
                     destructive: true,
                 };
-                // It may have been closed from the taskbar.
-                if !window.is_window_active() {
-                    window.activate_window();
-                }
+                // It may be in the tray, or have been closed from the taskbar.
+                self.show(window, cx);
                 confirm(spec, window, cx, move |window, cx| {
                     let _ = shell.update(cx, |shell, cx| shell.close(window, cx));
                 });

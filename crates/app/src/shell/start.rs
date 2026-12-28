@@ -32,6 +32,8 @@ pub struct Start {
     pub session: Option<PathBuf>,
     /// What was kept the last time.
     pub restored: Session,
+    /// The window was opened in the tray, not on screen.
+    pub hidden: bool,
 }
 
 impl Start {
@@ -49,6 +51,7 @@ impl Start {
             lifecycle: None,
             session: None,
             restored: Session::default(),
+            hidden: false,
         }
     }
 

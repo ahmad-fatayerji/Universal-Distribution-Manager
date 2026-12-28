@@ -131,7 +131,7 @@ impl AppUpdate {
             ),
             AppUpdateState::ReadyToInstall { version, notes } => (
                 format!("Version {version} is ready"),
-                format!("It is installed when you close the app. Until then you have version {current}."),
+                format!("It is installed when you quit UDM. Until then you have version {current}."),
                 Some(notes),
             ),
         };
@@ -215,8 +215,7 @@ impl AppUpdate {
         let policy = choices("When there is an update", &policies, settings.app_updates, |value, _, cx| {
             change(cx, |settings| settings.app_updates = value)
         });
-        let help =
-            (settings.app_updates == AppUpdatePolicy::Download).then(|| "Installed when you close the app.".into());
+        let help = (settings.app_updates == AppUpdatePolicy::Download).then(|| "Installed when you quit UDM.".into());
         let channel = choices("Channel", &CHANNELS, settings.app_channel, |value, _, cx| {
             change(cx, |settings| settings.app_channel = value)
         });

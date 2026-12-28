@@ -119,7 +119,7 @@ const fn accent(accent: u32, on: u32, text: u32) -> Accent {
     Accent { accent: bytes_of(accent), on: bytes_of(on), text: bytes_of(text) }
 }
 
-/// The named accents, dark theme first. "Windows colour" is worked out from the
+/// The named accents, dark theme first. "Like Windows" is worked out from the
 /// ramp; without one it is Graphite.
 fn named(choice: AccentChoice, dark_theme: bool) -> Accent {
     let [dark, light] = match choice {
@@ -134,21 +134,35 @@ fn named(choice: AccentChoice, dark_theme: bool) -> Accent {
     if dark_theme { dark } else { light }
 }
 
-/// The accent of Windows: it takes Dark1 in light mode and Light2 in dark mode,
-/// and each is moved until the text on it, and it as text, have 4.5:1.
+const BLACK: Color = [0x00; 3];
+const WHITE: Color = [0xFF; 3];
+
+/// The accent of Windows, in the very shade that Windows fills its own buttons
+/// with: Light2 in dark mode, Dark1 in light mode. The text on it is Windows' own,
+/// black or white, unless that cannot be read there; one of the two always can, so
+/// the shade itself stays. Only text written *in* the accent is moved until it has
+/// 4.5:1 on the window.
 fn windows(ramp: &AccentPalette, dark_theme: bool) -> Accent {
     // The lightest dark surface and the darkest light one that text sits on.
-    let (from, toward, ground, ink): (Color, Color, Color, Color) = if dark_theme {
-        (ramp[1], [0xFF; 3], [0x2C; 3], [0x11; 3])
-    } else {
-        (ramp[4], [0x00; 3], [0xF3; 3], [0xFF; 3])
-    };
-    let bg: Color = if dark_theme { [0x1C; 3] } else { [0xF3; 3] };
-    let accent = (0..=25)
-        .map(|step| mix(from, toward, f64::from(step) * 0.04))
-        .find(|&c| contrast(c, ground) >= 4.5 && contrast(ink, c) >= 4.5 && contrast(ink, mix(c, bg, 0.08)) >= 4.5)
+    let (shade, own, other, toward, ground) =
+        if dark_theme { (ramp[1], BLACK, WHITE, WHITE, [0x2C; 3]) } else { (ramp[4], WHITE, BLACK, BLACK, [0xF3; 3]) };
+    let on = if contrast(own, shade) >= 4.5 { own } else { other };
+    let text = (0..=25)
+        .map(|step| mix(shade, toward, f64::from(step) * 0.04))
+        .find(|&c| contrast(c, ground) >= 4.5)
         .unwrap_or(toward);
-    Accent { accent, on: ink, text: accent }
+    Accent { accent: shade, on, text }
+}
+
+/// The accent under the pointer: a step into the window behind it, or away from
+/// the text on it where that step would take too much from the text.
+fn hovered(a: Accent, bg: Color) -> Color {
+    let into = mix(a.accent, bg, 0.08);
+    if contrast(a.on, into) >= 4.5 {
+        return into;
+    }
+    let away = if contrast(a.on, BLACK) > contrast(a.on, WHITE) { BLACK } else { WHITE };
+    mix(a.accent, away, 0.08)
 }
 
 struct Neutral {
@@ -199,7 +213,7 @@ pub fn palette(dark_theme: bool, choice: AccentChoice, ramp: Option<&AccentPalet
         hover: alpha(if dark_theme { 0xFFFFFF0F } else { 0x0000000A }),
         pressed: alpha(if dark_theme { 0xFFFFFF17 } else { 0x00000012 }),
         accent: color(a.accent),
-        accent_hover: color(mix(a.accent, n.bg, 0.08)),
+        accent_hover: color(hovered(a, n.bg)),
         on_accent: color(a.on),
         accent_text: color(a.text),
         danger: hex(if dark_theme { 0xFF99A4 } else { 0xC42B1C }),
@@ -426,18 +440,18 @@ pub fn init(cx: &mut App) {
 }
 
 /// The accents that can be chosen now, each with its name and its colour.
-/// "Windows colour" only where Windows says its colour.
+/// "Like Windows" only where Windows says its colour.
 pub fn accents(cx: &App) -> Vec<(AccentChoice, &'static str, Hsla)> {
     use AccentChoice::{Amber, Graphite, Moss, SlateBlue, Teal, Windows};
     let ramp = cx.global::<System>().accent;
     let dark = tokens(cx).dark;
     [
+        (Windows, "Like Windows"),
         (Graphite, "Graphite"),
         (Teal, "Teal"),
         (SlateBlue, "Slate blue"),
         (Moss, "Moss"),
         (Amber, "Amber"),
-        (Windows, "Windows colour"),
     ]
     .into_iter()
     .filter(|(choice, _)| *choice != Windows || ramp.is_some())
@@ -626,22 +640,41 @@ mod tests {
         assert_eq!([hex(light.hole), hex(light.calm), hex(light.ghost)], [0xdddddd, 0xe1e1e1, 0xeaeaea]);
     }
 
+    /// Ramps as Windows keeps them, Light3 to Dark3. The first is the one of
+    /// its default blue; the others are of its kind for a red, a very light, a very
+    /// dark and a grey colour.
+    const RAMPS: [(&str, [u32; 7]); 5] = [
+        ("blue", [0x99EBFF, 0x4CC2FF, 0x0091F8, 0x0078D4, 0x0067C0, 0x003E92, 0x001A68]),
+        ("red", [0xFB9D8B, 0xF46762, 0xEF2733, 0xE81123, 0xD20E1E, 0x9E0912, 0x6F0306]),
+        ("very light", [0xFFF8D6, 0xFFEF9E, 0xFFE14D, 0xFFD400, 0xE6BC00, 0xA88600, 0x6E5600]),
+        ("very dark", [0x8C8CC8, 0x5C5C9E, 0x33336E, 0x1C1C4A, 0x151538, 0x0E0E28, 0x07071A]),
+        ("grey", [0xCCCCCC, 0xA6A6A6, 0x8C8C8C, 0x767676, 0x636363, 0x474747, 0x2B2B2B]),
+    ];
+
     #[test]
-    fn the_windows_ramp_gives_dark1_in_light_and_light2_in_dark() {
-        let ramp: AccentPalette = [
-            [0xfb, 0x9d, 0x8b],
-            [0xf4, 0x67, 0x62],
-            [0xef, 0x27, 0x33],
-            [0xe8, 0x11, 0x23],
-            [0xd2, 0x0e, 0x1e],
-            [0x9e, 0x09, 0x12],
-            [0x6f, 0x03, 0x06],
-        ];
-        // Already readable, so the light accent is Dark1 as it is.
-        assert_eq!(bytes(palette(false, AccentChoice::Windows, Some(&ramp)).accent), [0xd2, 0x0e, 0x1e]);
-        let dark = bytes(palette(true, AccentChoice::Windows, Some(&ramp)).accent);
-        assert!(dark[0] >= 0xf4 && dark[1] >= 0x67, "Light2, lifted where needed: {dark:?}");
+    fn the_windows_accent_is_the_very_shade_windows_uses() {
+        for (name, ramp) in RAMPS {
+            let ramp: AccentPalette = ramp.map(bytes_of);
+            for (dark_theme, shade) in [(true, ramp[1]), (false, ramp[4])] {
+                let t = palette(dark_theme, AccentChoice::Windows, Some(&ramp));
+                assert_eq!(bytes(t.accent), shade, "{name}, dark {dark_theme}");
+                check(t, name);
+            }
+        }
         // Without the choice, Windows' colour is left alone.
-        assert_eq!(bytes(palette(false, AccentChoice::Graphite, Some(&ramp)).accent), [0x1b; 3]);
+        let red: AccentPalette = RAMPS[1].1.map(bytes_of);
+        assert_eq!(bytes(palette(false, AccentChoice::Graphite, Some(&red)).accent), [0x1b; 3]);
+    }
+
+    #[test]
+    fn the_text_on_the_windows_accent_is_that_of_windows_where_it_can_be_read() {
+        let on = |index: usize, dark_theme| {
+            let ramp: AccentPalette = RAMPS[index].1.map(bytes_of);
+            bytes(palette(dark_theme, AccentChoice::Windows, Some(&ramp)).on_accent)
+        };
+        // Black on the accent in dark mode, white in light mode.
+        assert_eq!([on(0, true), on(0, false)], [BLACK, WHITE]);
+        // White cannot be read on the very light one, nor black on the very dark one.
+        assert_eq!([on(2, false), on(3, true)], [BLACK, WHITE]);
     }
 }

@@ -13,7 +13,7 @@ param([Parameter(Mandatory)][string]$Exe, [Parameter(Mandatory)][string]$Out, [s
   [int]$WaitMs = 1500, [switch]$Keep, [switch]$Foreground)
 
 # Other people may be using this computer: the app opens without taking focus.
-if (-not $Foreground) { $ArgLine = "--background $ArgLine".Trim() }
+if (-not $Foreground) { $ArgLine = "--no-focus $ArgLine".Trim() }
 
 if ($Do) {
   $start = New-Object System.Diagnostics.ProcessStartInfo $Exe, $ArgLine

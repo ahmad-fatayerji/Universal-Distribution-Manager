@@ -7,6 +7,7 @@ mod app;
 mod backend;
 mod cli;
 mod demo;
+mod desktop;
 mod dialogs;
 mod flows;
 mod instance;
