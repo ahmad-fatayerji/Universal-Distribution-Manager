@@ -317,7 +317,7 @@ mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
 
     use windows::Win32::Security::Authorization::ConvertSecurityDescriptorToStringSecurityDescriptorW;
-    use windows::Win32::Security::DACL_SECURITY_INFORMATION;
+    use windows::Win32::Security::{DACL_SECURITY_INFORMATION, OBJECT_SECURITY_INFORMATION};
 
     use super::*;
 
@@ -381,26 +381,43 @@ mod tests {
         assert_eq!(receiving.join().expect("received"), Some(b"short".to_vec()));
     }
 
+    const PARTS: OBJECT_SECURITY_INFORMATION =
+        OBJECT_SECURITY_INFORMATION(OWNER_SECURITY_INFORMATION.0 | DACL_SECURITY_INFORMATION.0);
+
+    /// As Windows writes them, which has short names for some users, such as `LA`
+    /// for the administrator that comes with it. So only compare two of these.
+    fn rules_text(descriptor: PSECURITY_DESCRIPTOR) -> String {
+        let mut text = PWSTR::null();
+        // SAFETY: the descriptor is valid; the text is freed by the end of the process.
+        unsafe {
+            ConvertSecurityDescriptorToStringSecurityDescriptorW(descriptor, SDDL_REVISION_1, PARTS, &mut text, None)
+                .expect("written out");
+            text.to_string().expect("text")
+        }
+    }
+
     #[test]
     fn only_this_user_is_let_in() {
         let user = current_user().expect("a user");
         let folder = folder("rules");
         let _mutex = PipeInstances.claim(&folder).expect("claimed").expect("nobody else");
         let pipe = connect(&pipe_name(&folder)).expect("it is there");
-        let mut descriptor = PSECURITY_DESCRIPTOR::default();
-        let mut text = PWSTR::null();
-        let wanted = OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION;
-        // SAFETY: both are freed by the end of the process.
-        let rules = unsafe {
-            GetSecurityInfo(raw(&pipe), SE_KERNEL_OBJECT, wanted, None, None, None, None, Some(&mut descriptor))
+        let (mut found, mut wanted) = (PSECURITY_DESCRIPTOR::default(), PSECURITY_DESCRIPTOR::default());
+        let only_user = wide(&format!("O:{user}D:P(A;;FA;;;{user})"));
+        // SAFETY: the text ends with a zero; both are freed by the end of the process.
+        unsafe {
+            GetSecurityInfo(raw(&pipe), SE_KERNEL_OBJECT, PARTS, None, None, None, None, Some(&mut found))
                 .ok()
                 .expect("read");
-            ConvertSecurityDescriptorToStringSecurityDescriptorW(descriptor, SDDL_REVISION_1, wanted, &mut text, None)
-                .expect("written out");
-            text.to_string().expect("text")
-        };
-        assert!(rules.starts_with(&format!("O:{user}D:P(A;")), "{rules}");
-        assert!(rules.ends_with(&format!(";;;{user})")) && rules.matches('(').count() == 1, "{rules}");
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                PCWSTR(only_user.as_ptr()),
+                SDDL_REVISION_1,
+                &mut wanted,
+                None,
+            )
+            .expect("understood");
+        }
+        assert_eq!(rules_text(found), rules_text(wanted));
     }
 
     #[test]
