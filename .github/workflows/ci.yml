@@ -9,10 +9,10 @@ on:
 permissions:
   contents: read
 
-# A newer push to a pull request replaces the older run. On branches every commit
+# A newer push to a pull request replaces the older run. On branches every push
 # keeps its own result: any of them may be tagged.
 concurrency:
-  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}-${{ github.event_name }}
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
