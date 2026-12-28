@@ -24,3 +24,4 @@ pub use cache::{CacheEntry, Remembered, ScanCache, ScanRecord, SqliteScanCache};
 pub use check::{CheckResult, check, looks_unchanged};
 pub use diff::{TreeDiff, diff, similarity};
 pub use scan::{ScanOptions, ScanResult, ScanStats, scan};
+pub use walk::{Survey, survey};

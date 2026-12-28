@@ -1,0 +1,251 @@
+//! Add-ons and profiles: importing, switching, and surviving updates of the
+//! version they lie on.
+
+mod updates_support;
+
+use std::fs;
+
+use udm_api::{Backend, ImportPackage, ItemStatus, PackageFit, PackageSource, ProfileInfo, UpdateSource};
+use udm_core::testkit::{Tree, random_bytes};
+use udm_core::{CollectionId, ErrorKind, ProfileId};
+use udm_engine::testing::{TestEngine, assert_folder};
+use updates_support::*;
+
+/// What an add-on that replaces the program and adds a file gives.
+fn overlay() -> Tree {
+    Tree::new().file("app.exe", random_bytes(900, 12_000)).file("mods/extra.dat", random_bytes(901, 9_000))
+}
+
+fn modded(mut tree: Tree) -> Tree {
+    tree.0.extend(overlay().0);
+    tree
+}
+
+fn profile(t: &TestEngine, id: CollectionId, wanted: ProfileId) -> ProfileInfo {
+    t.engine.profiles(id).unwrap().into_iter().find(|p| p.id == wanted).unwrap()
+}
+
+#[test]
+fn importing_enables_nothing_and_switching_returns_the_originals_offline() {
+    let t = TestEngine::new();
+    let one = version(1);
+    let id = item(&t, &one);
+    let folder = t.folder("overlay", &overlay());
+    let package = import(&t, id, "Extra", PackageSource::Folder(folder.clone()));
+    fs::remove_dir_all(folder).unwrap();
+    assert_folder(&t.path("App"), &one);
+    let info = t.engine.packages(id).unwrap().remove(0);
+    assert_eq!((info.added, info.replaced, info.removed, info.fit), (1, 1, 0, PackageFit::Fits));
+    assert!(info.stored_bytes > 0 && info.used_by.is_empty());
+
+    let with = t.engine.create_profile(id, "Modded", &[package]).unwrap();
+    assert!(!profile(&t, id, with).is_active);
+    let shown = preview(&t, UpdateSource::Profile { item: id, profile: Some(with) });
+    assert_eq!((shown.added.count, shown.modified.count, shown.download_bytes), (1, 1, 0));
+    assert_eq!(shown.from.build, shown.to.build, "the version stays the same");
+    install(&t, &shown);
+    assert_folder(&t.path("App"), &modded(one.clone()));
+    let now = profile(&t, id, with);
+    assert!(now.is_active && !now.needs_apply);
+    assert_eq!(t.item(id).version.unwrap().build, build(&one));
+    t.wait_status(id, &ItemStatus::Ready);
+    assert_eq!(t.engine.delete_package(package).unwrap_err().kind(), ErrorKind::Busy);
+    assert_eq!(t.engine.delete_profile(with).unwrap_err().kind(), ErrorKind::Busy);
+
+    switch(&t, id, None);
+    assert_folder(&t.path("App"), &one);
+    switch(&t, id, Some(with));
+    assert_folder(&t.path("App"), &modded(one.clone()));
+    switch(&t, id, None);
+    let copy = t.engine.duplicate_profile(with, "Copy").unwrap();
+    t.engine.rename_profile(copy, "Other").unwrap();
+    assert_eq!(profile(&t, id, copy).name, "Other");
+    t.engine.delete_profile(with).unwrap();
+    t.engine.delete_profile(copy).unwrap();
+    t.engine.delete_package(package).unwrap();
+    assert!(t.engine.packages(id).unwrap().is_empty());
+}
+
+#[test]
+fn the_current_changes_become_an_add_on_that_is_applied_without_writing_anything() {
+    let t = TestEngine::new();
+    let one = version(1);
+    let id = item(&t, &one);
+    let folder = t.path("App");
+    overlay().write_to(&folder);
+    let package = import(&t, id, "Mine", PackageSource::CurrentChanges);
+    let with = t.engine.create_profile(id, "Mine", &[package]).unwrap();
+    let shown = preview(&t, UpdateSource::Profile { item: id, profile: Some(with) });
+    assert_eq!((shown.download_bytes, shown.added.count, shown.modified.count, shown.removed.count), (0, 0, 0, 0));
+    assert!(shown.conflicts.is_empty() && shown.can_install());
+    install(&t, &shown);
+    assert_folder(&folder, &modded(one.clone()));
+    t.wait_status(id, &ItemStatus::Ready);
+    assert_eq!(t.item(id).version.unwrap().build, build(&one));
+}
+
+#[test]
+fn an_add_on_from_a_modified_copy_travels_as_a_file() {
+    let t = TestEngine::new();
+    let one = version(1);
+    let id = item(&t, &one);
+    let copy = t.folder("copy", &modded(one.clone()).without("common.dat"));
+    let package = import(&t, id, "Copy", PackageSource::ModifiedCopy(copy));
+    let info = t.engine.packages(id).unwrap().remove(0);
+    assert_eq!((info.added, info.replaced, info.removed), (1, 1, 1));
+    let file = t.path("copy.udmaddon");
+    t.done(t.engine.export_package(package, &file).unwrap());
+    t.engine.delete_package(package).unwrap();
+    let again = import(&t, id, "Back", PackageSource::File(file.clone()));
+    let twice = import(&t, id, "Twice", PackageSource::File(file));
+    assert_ne!(again, twice);
+    let with = t.engine.create_profile(id, "P", &[again]).unwrap();
+    switch(&t, id, Some(with));
+    assert_folder(&t.path("App"), &modded(one.clone()).without("common.dat"));
+    switch(&t, id, None);
+    assert_folder(&t.path("App"), &one);
+}
+
+#[test]
+fn an_update_switches_off_what_no_longer_fits_and_keeps_the_originals() {
+    let t = TestEngine::new();
+    let (one, two) = (version(1), version(2));
+    let id = item(&t, &one);
+    // One replaces the program, which version 2 changes; one only adds.
+    let program =
+        import(&t, id, "Program", PackageSource::Folder(t.folder("o1", &Tree::new().file("app.exe", "patched"))));
+    let extra = import(&t, id, "Extra", PackageSource::Folder(t.folder("o2", &Tree::new().file("extra.dat", "more"))));
+    let with = t.engine.create_profile(id, "Both", &[program, extra]).unwrap();
+    switch(&t, id, Some(with));
+
+    let file = patch(&t, "up", &one, &two);
+    let shown = preview(&t, UpdateSource::Patch { file, folder: t.path("App") });
+    assert_eq!(shown.dropped_packages, ["Program"]);
+    install(&t, &shown);
+    assert_folder(&t.path("App"), &two.clone().file("extra.dat", "more"));
+    let now = profile(&t, id, with);
+    let states: Vec<_> = now.packages.iter().map(|p| (p.enabled, p.switched_off_by_update)).collect();
+    assert_eq!(states, [(false, true), (true, false)]);
+    let of = |wanted| t.engine.packages(id).unwrap().into_iter().find(|p| p.id == wanted).unwrap().fit;
+    assert!(matches!(of(program), PackageFit::DoesNotFit { count: 1, .. }));
+    assert_eq!(of(extra), PackageFit::Fits);
+
+    switch(&t, id, None);
+    assert_folder(&t.path("App"), &two);
+}
+
+#[test]
+fn the_later_add_on_wins_and_the_overlap_is_shown() {
+    let t = TestEngine::new();
+    let id = item(&t, &version(1));
+    let add = |name: &str, content: &str| {
+        let folder = t.folder(name, &Tree::new().file("app.exe", content));
+        import(&t, id, name, PackageSource::Folder(folder))
+    };
+    let (a, b) = (add("A", "a"), add("B", "b"));
+    let with = t.engine.create_profile(id, "P", &[a, b]).unwrap();
+    let overlaps = profile(&t, id, with).overlaps;
+    assert_eq!((overlaps.len(), overlaps[0].first, overlaps[0].used, overlaps[0].files), (1, a, b, 1));
+    switch(&t, id, Some(with));
+    assert_folder(&t.path("App"), &version(1).file("app.exe", "b"));
+    t.engine.set_profile_packages(with, vec![(b, true), (a, true)]).unwrap();
+    assert!(profile(&t, id, with).needs_apply);
+    switch(&t, id, Some(with));
+    assert_folder(&t.path("App"), &version(1).file("app.exe", "a"));
+}
+
+#[test]
+fn protected_files_and_folders_inside_the_item_are_refused() {
+    let t = TestEngine::new();
+    let id = item(&t, &version(1));
+    let protected = t.folder("p", &Tree::new().file("steam_api64.dll", "x"));
+    let package = import(&t, id, "Protected", PackageSource::Folder(protected));
+    assert!(matches!(t.engine.packages(id).unwrap()[0].fit, PackageFit::Protected { .. }));
+    let refused = t.engine.create_profile(id, "P", &[package]).unwrap_err();
+    assert_eq!(refused.kind(), ErrorKind::ProtectedComponent);
+
+    let inside = t.path("App").join("levels");
+    let request = ImportPackage { item: id, name: "Inside".into(), from: PackageSource::Folder(inside) };
+    let job = t.engine.import_package(request).unwrap();
+    assert_eq!(failure(t.finish(job)), ErrorKind::NotPossible);
+    let same = t.folder("same", &version(1));
+    let request = ImportPackage { item: id, name: "Same".into(), from: PackageSource::ModifiedCopy(same) };
+    let job = t.engine.import_package(request).unwrap();
+    assert_eq!(failure(t.finish(job)), ErrorKind::NotPossible, "nothing differs");
+}
+
+/// Importing the changes made on top of add-ons that are on takes only those,
+/// and never the files the user keeps beside the version.
+#[test]
+fn current_changes_leave_out_what_add_ons_and_the_user_put_there() {
+    let t = TestEngine::new();
+    let one = version(1);
+    let folder = t.folder("App", &one);
+    let id = t.add(&folder);
+    let extra = import(&t, id, "Extra", PackageSource::Folder(t.folder("o", &Tree::new().file("extra.dat", "more"))));
+    let first = t.engine.create_profile(id, "First", &[extra]).unwrap();
+    fs::write(folder.join("save.dat"), "my save").unwrap();
+    switch(&t, id, Some(first));
+    fs::write(folder.join("app.exe"), "changed").unwrap();
+    let mine = import(&t, id, "Mine", PackageSource::CurrentChanges);
+    let info = t.engine.packages(id).unwrap().into_iter().find(|p| p.id == mine).unwrap();
+    assert_eq!((info.added, info.replaced, info.removed), (0, 1, 0), "only the program");
+    let both = t.engine.create_profile(id, "Both", &[extra, mine]).unwrap();
+    let shown = preview(&t, UpdateSource::Profile { item: id, profile: Some(both) });
+    assert_eq!((shown.download_bytes, shown.modified.count, shown.added.count), (0, 0, 0));
+    assert!(shown.conflicts.is_empty());
+    install(&t, &shown);
+    let expected = one.clone().file("app.exe", "changed").file("extra.dat", "more").file("save.dat", "my save");
+    assert_folder(&folder, &expected);
+    t.wait_status(id, &ItemStatus::Ready);
+}
+
+/// An add-on made where files are cut into other blocks is cut again.
+#[test]
+fn an_add_on_with_other_blocks_can_be_used_and_is_listed_without_its_content() {
+    let small = TestEngine::new();
+    let one = version(1);
+    let id = item(&small, &one);
+    let big = Tree::new().file("app.exe", random_bytes(900, 200_000));
+    let package = import(&small, id, "Extra", PackageSource::Folder(small.folder("overlay", &big)));
+    let file = small.path("extra.udmaddon");
+    small.done(small.engine.export_package(package, &file).unwrap());
+
+    let large = TestEngine::new();
+    let settings = udm_api::Settings { block_kib: 64, ..large.engine.settings().unwrap() };
+    large.engine.save_settings(settings).unwrap();
+    let id = item(&large, &one);
+    let package = import(&large, id, "Extra", PackageSource::File(file));
+    let with = large.engine.create_profile(id, "Modded", &[package]).unwrap();
+    assert!(!profile(&large, id, with).needs_apply);
+    switch(&large, id, Some(with));
+    let modded = one.clone().file("app.exe", big.0["app.exe"].clone());
+    assert_folder(&large.path("App"), &modded);
+    assert!(!profile(&large, id, with).needs_apply, "blocks make no difference to what a profile gives");
+    large.wait_status(id, &ItemStatus::Ready);
+    switch(&large, id, None);
+    assert_folder(&large.path("App"), &one);
+}
+
+#[test]
+fn a_profile_in_use_by_an_update_cannot_be_deleted() {
+    let t = TestEngine::new();
+    let id = item(&t, &version(1));
+    let package = import(&t, id, "Extra", PackageSource::Folder(t.folder("overlay", &overlay())));
+    let with = t.engine.create_profile(id, "Modded", &[package]).unwrap();
+    let shown = preview(&t, UpdateSource::Profile { item: id, profile: Some(with) });
+    let job = t.engine.install(request(&shown, true, udm_api::ConflictChoice::Stop)).unwrap();
+    // At any moment: either it is refused, or the update no longer has it.
+    let deleted = (t.engine.delete_profile(with), t.engine.delete_package(package));
+    match t.finish(job) {
+        udm_api::JobState::Completed(_) => {
+            assert!(deleted.0.is_err());
+            assert_folder(&t.path("App"), &modded(version(1)));
+            assert!(profile(&t, id, with).is_active);
+        }
+        other => {
+            assert_eq!(failure(other), ErrorKind::SourceChanged);
+            assert_folder(&t.path("App"), &version(1));
+        }
+    }
+}

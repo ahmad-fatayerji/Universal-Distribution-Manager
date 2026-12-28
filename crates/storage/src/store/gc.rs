@@ -23,7 +23,7 @@ use udm_core::{BlobRef, BlobSink, ContentHash, Error, OpContext, Phase, Progress
 
 use super::index::{self, Moved, Record, chunk_id};
 use super::owners::Listed;
-use super::{ChunkStore, codec, pack};
+use super::{ChunkStore, Owner, codec, pack};
 use crate::db::sql;
 use crate::repo::{execute, rows};
 
@@ -85,6 +85,17 @@ impl Pack {
     }
 }
 
+/// The packs that a collection deletes.
+struct Survey {
+    /// The pack that new chunks are added to.
+    newest: u32,
+    /// Nothing in them is needed.
+    empty: Vec<Pack>,
+    /// What is needed has to be copied first.
+    partly: Vec<Pack>,
+    report: GcReport,
+}
+
 struct Chunk {
     hash: ContentHash,
     at: Record,
@@ -121,43 +132,23 @@ impl ChunkStore {
     pub fn collect_garbage(&self, dry_run: bool, ctx: &OpContext) -> Result<GcReport> {
         self.check_no_batch()?;
         let _alone = self.upkeep.lock();
-        let position = self.position();
-        self.flush()?;
-        let mut report = GcReport::default();
-        let live = self.forget_dead(dry_run, &mut report, ctx)?;
-
-        let (mut empty, mut partly) = (Vec::new(), Vec::new());
-        for (number, length) in pack::list(&self.folder())? {
-            let length = if number == position.0 { position.1 } else { length };
-            if number > position.0 || (number == position.0 && length <= pack::HEADER) {
-                continue;
-            }
-            let pack = Pack { number, length, live: live.get(&number).copied().unwrap_or_default() };
-            if pack.live.chunks == 0 {
-                empty.push(pack);
-            } else if pack.frees().is_some() {
-                partly.push(pack);
-            }
-        }
+        let Survey { newest, mut empty, mut partly, mut report } = self.survey(dry_run.then_some(&[]), ctx)?;
         if dry_run {
-            report.freed_bytes = empty.iter().chain(&partly).filter_map(Pack::frees).sum();
-            report.removed_packs = empty.len() as u64;
-            report.rewritten_packs = partly.len() as u64;
             return Ok(report);
         }
 
         // The newest pack may have got more chunks since. It is closed, so that
         // it does not get even more, and treated like one that is in use.
-        if let Some(at) = empty.iter().position(|p| p.number == position.0) {
+        if let Some(at) = empty.iter().position(|p| p.number == newest) {
             partly.push(empty.swap_remove(at));
         }
-        if partly.iter().any(|p| p.number == position.0) {
+        if partly.iter().any(|p| p.number == newest) {
             // Flushed twice, so that little is left to do during the pause.
             self.flush()?;
             let _pause = self.maintenance.write();
             self.flush_shared()?;
             self.appender.settle(&self.folder())?;
-            self.appender.retire(position.0);
+            self.appender.retire(newest);
         }
 
         let mut progress = Progress::new(Phase::CleaningUp);
@@ -186,12 +177,58 @@ impl ChunkStore {
         Ok(report)
     }
 
-    /// Removes chunks nobody needs from the index (unless this is a dry run) and
-    /// adds up what is left of each pack.
-    fn forget_dead(&self, dry_run: bool, report: &mut GcReport, ctx: &OpContext) -> Result<HashMap<u32, Live>> {
+    /// What [`Self::collect_garbage`] would free right after these owners are
+    /// released. `None` while a collection or a move is running: those can take
+    /// minutes, and somebody is waiting for this answer.
+    pub fn collectable_bytes(&self, released: &[Owner], ctx: &OpContext) -> Result<Option<u64>> {
+        self.check_no_batch()?;
+        let Some(_alone) = self.upkeep.try_lock() else { return Ok(None) };
+        Ok(Some(self.survey(Some(released), ctx)?.report.freed_bytes))
+    }
+
+    /// Forgets chunks nobody needs and finds the packs that are worth deleting.
+    /// A rehearsal forgets nothing, counts as if the given owners were gone and
+    /// reports what a collection would do.
+    fn survey(&self, rehearsal: Option<&[Owner]>, ctx: &OpContext) -> Result<Survey> {
+        let position = self.position();
+        self.flush()?;
+        let mut report = GcReport::default();
+        let live = self.forget_dead(rehearsal, &mut report, ctx)?;
+        let (mut empty, mut partly) = (Vec::new(), Vec::new());
+        for (number, length) in pack::list(&self.folder())? {
+            let length = if number == position.0 { position.1 } else { length };
+            if number > position.0 || (number == position.0 && length <= pack::HEADER) {
+                continue;
+            }
+            let pack = Pack { number, length, live: live.get(&number).copied().unwrap_or_default() };
+            if pack.live.chunks == 0 {
+                empty.push(pack);
+            } else if pack.frees().is_some() {
+                partly.push(pack);
+            }
+        }
+        if rehearsal.is_some() {
+            report.freed_bytes = empty.iter().chain(&partly).filter_map(Pack::frees).sum();
+            report.removed_packs = empty.len() as u64;
+            report.rewritten_packs = partly.len() as u64;
+        }
+        Ok(Survey { newest: position.0, empty, partly, report })
+    }
+
+    /// Removes chunks nobody needs from the index (unless this is a rehearsal)
+    /// and adds up what is left of each pack.
+    fn forget_dead(
+        &self,
+        rehearsal: Option<&[Owner]>,
+        report: &mut GcReport,
+        ctx: &OpContext,
+    ) -> Result<HashMap<u32, Live>> {
         // That somebody lets go of a chunk meanwhile is left to the next time.
         let mut referenced = Listed::default();
-        self.db.read(|c| referenced.update(c, None))?;
+        self.db.read(|c| match rehearsal {
+            Some(released) if !released.is_empty() => referenced.update_without(c, released),
+            _ => referenced.update(c, None),
+        })?;
         let mut live: HashMap<u32, Live> = HashMap::new();
         let mut last = Vec::new();
         loop {
@@ -226,7 +263,7 @@ impl ChunkStore {
             let is_dead = |chunk: &Indexed, referenced: &Listed| {
                 !referenced.ids.contains(chunk.id) && !self.state.lock().is_protected(&chunk.hash)
             };
-            let (dead, saved): (Vec<Indexed>, Vec<Indexed>) = if dry_run {
+            let (dead, saved): (Vec<Indexed>, Vec<Indexed>) = if rehearsal.is_some() {
                 unneeded.into_iter().partition(|c| is_dead(c, &referenced))
             } else {
                 // Nobody is between looking a chunk up and relying on it.

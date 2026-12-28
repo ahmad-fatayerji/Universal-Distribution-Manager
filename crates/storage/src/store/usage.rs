@@ -210,29 +210,32 @@ impl ChunkStore {
     /// offline. A chunk whose pack file is gone or cut short counts as missing;
     /// damage inside a file is only found by reading it.
     pub fn missing_blobs(&self, target: &Manifest, available: &HashSet<ContentHash>) -> Result<Vec<BlobRef>> {
+        let chunks = target.files.iter().flat_map(|f| &f.chunks).filter(|chunk| !available.contains(&chunk.hash));
+        let chunks = chunks.map(|chunk| BlobRef { hash: chunk.hash, len: chunk.len });
+        let mut missing: HashSet<BlobRef> = self.missing(chunks.clone().collect())?.into_iter().collect();
+        Ok(if missing.is_empty() { Vec::new() } else { chunks.filter(|blob| missing.remove(blob)).collect() })
+    }
+
+    /// Those of `wanted` that are not in the store, each once and by hash. See
+    /// [`ChunkStore::missing_blobs`]. Much faster than asking for one at a time.
+    pub fn missing(&self, mut wanted: Vec<BlobRef>) -> Result<Vec<BlobRef>> {
         let _shared = self.enter()?;
         self.flush_shared()?;
         // What is really there now, not what was there at the start.
         let lengths = Lengths::of(&pack::list(&self.folder())?);
-        let chunks = target.files.iter().flat_map(|f| &f.chunks).enumerate();
-        let mut wanted: Vec<(BlobRef, usize)> = chunks
-            .filter(|(_, chunk)| !available.contains(&chunk.hash))
-            .map(|(place, chunk)| (BlobRef { hash: chunk.hash, len: chunk.len }, place))
-            .collect();
         // Looked up in the order of the index, each chunk once.
         wanted.sort_unstable();
-        wanted.dedup_by_key(|(blob, _)| *blob);
+        wanted.dedup();
         self.db.read(|c| {
             let mut missing = Vec::new();
-            for (blob, place) in wanted {
+            for blob in wanted {
                 let stored = find(c, &blob.hash)?
                     .is_some_and(|f| !f.bad && f.record.len == blob.len && lengths.holds(&f.record));
                 if !stored {
-                    missing.push((place, blob));
+                    missing.push(blob);
                 }
             }
-            missing.sort_unstable();
-            Ok(missing.into_iter().map(|(_, blob)| blob).collect())
+            Ok(missing)
         })
     }
 }

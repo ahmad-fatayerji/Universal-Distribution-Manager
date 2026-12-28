@@ -191,12 +191,24 @@ impl<'a> Install<'a> {
         each: impl FnMut(u64) -> Result<()>,
     ) -> Result<bool> {
         let (file, stamp) = open(self.root, path)?;
-        let (hash, size) = expected;
-        Ok(stamp.size == size && hash_of(&file, size, self.drive, block, read_failed(self.root, path), each)? == hash)
+        self.is_content(&file, stamp, path, expected, block, each)
     }
 
-    /// Goes from `state` to the verified target state.
-    pub fn forward(&self, state: State, ctx: &OpContext) -> Result<()> {
+    fn is_content(
+        &self,
+        file: &fs::File,
+        stamp: FileStamp,
+        path: &RelPath,
+        (hash, size): (ContentHash, u64),
+        block: &mut Vec<u8>,
+        each: impl FnMut(u64) -> Result<()>,
+    ) -> Result<bool> {
+        Ok(stamp.size == size && hash_of(file, size, self.drive, block, read_failed(self.root, path), each)? == hash)
+    }
+
+    /// Goes from `state` to the verified target state. Returns what
+    /// [`Self::verify`] does.
+    pub fn forward(&self, state: State, ctx: &OpContext) -> Result<Vec<(RelPath, FileStamp)>> {
         let files = self.record.originals.len() + self.record.jobs.len();
         let tally = Tally::new(ctx, Phase::Installing, None, files);
         if state != State::Placing {
@@ -207,8 +219,9 @@ impl<'a> Install<'a> {
             self.transaction.set_state(State::Placing, self.env, self.drive)?;
         }
         self.place(ctx, &tally)?;
-        self.verify(ctx)?;
-        self.transaction.set_state(State::Committed, self.env, self.drive)
+        let verified = self.verify(ctx)?;
+        self.transaction.set_state(State::Committed, self.env, self.drive)?;
+        Ok(verified)
     }
 
     fn original_paths(&self) -> Vec<&RelPath> {
@@ -353,8 +366,10 @@ impl<'a> Install<'a> {
         }
     }
 
-    /// Every written file has its content and every removed one is gone.
-    fn verify(&self, ctx: &OpContext) -> Result<()> {
+    /// Every written file has its content and every removed one is gone. Returns
+    /// the written files with the state in which they were read, see
+    /// [`crate::ApplyReport::verified`].
+    fn verify(&self, ctx: &OpContext) -> Result<Vec<(RelPath, FileStamp)>> {
         let jobs = &self.record.jobs;
         let moved = self.still_moved()?;
         let mut order: Vec<usize> = (0..jobs.len()).collect();
@@ -364,6 +379,7 @@ impl<'a> Install<'a> {
         let total = jobs.iter().map(|j| j.size).sum();
         let tally = Tally::new(ctx, Phase::Verifying, Some(total), jobs.len());
         tally.begin();
+        let read = Mutex::new(Vec::new());
         pool::for_each(self.drive.threads, jobs.len(), |at, block: &mut Vec<u8>| {
             ctx.check()?;
             let index = order[at];
@@ -371,8 +387,14 @@ impl<'a> Install<'a> {
             let path = job.plan.path();
             if moved.contains(&index) {
                 tally.add(job.size, path)?;
-            } else if !self.has_content(path, (job.hash, job.size), block, |bytes| tally.add(bytes, path))? {
-                return Err(Error::new(ErrorKind::Corrupted, format!("{path} is not correct after installing")));
+            } else {
+                let (file, stamp) = open(self.root, path)?;
+                stamp.let_clock_pass();
+                let each = |bytes| tally.add(bytes, path);
+                if !self.is_content(&file, stamp, path, (job.hash, job.size), block, each)? {
+                    return Err(Error::new(ErrorKind::Corrupted, format!("{path} is not correct after installing")));
+                }
+                read.lock().unwrap_or_else(|e| e.into_inner()).push((path.clone(), stamp));
             }
             tally.file_done(path);
             Ok(())
@@ -385,7 +407,9 @@ impl<'a> Install<'a> {
         let back = look_at(self.root, self.drive.threads, &gone)?;
         match gone.iter().zip(back).find(|(_, found)| found.is_some()) {
             Some((path, _)) => Err(appeared(path)),
-            None => Ok(()),
+            // Known of NTFS only, whose times the waiting above is made for.
+            None if self.drive.ordered => Ok(read.into_inner().unwrap_or_else(|e| e.into_inner())),
+            None => Ok(Vec::new()),
         }
     }
 

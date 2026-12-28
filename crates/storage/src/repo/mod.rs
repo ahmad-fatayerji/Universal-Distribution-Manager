@@ -8,6 +8,7 @@ pub(crate) mod groups;
 pub(crate) mod jobs;
 pub(crate) mod peers;
 pub(crate) mod releases;
+pub(crate) mod relink;
 pub(crate) mod settings;
 pub(crate) mod sharing;
 pub(crate) mod versions;

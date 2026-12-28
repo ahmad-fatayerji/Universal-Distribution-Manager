@@ -73,6 +73,8 @@ pub struct SqliteScanCache; // open(path), one database for all folders
 pub fn check(root: &Path, manifest: &Manifest, scope: &ScopeMatcher, ctx: &OpContext) -> Result<CheckResult>;
 /// Metadata only: is a rescan worthwhile?
 pub fn looks_unchanged(root: &Path, manifest: &Manifest, cache: &dyn ScanCache) -> Result<bool>;
+/// Metadata only: what a scan would track and what the rules leave out.
+pub fn survey(root: &Path, scope: &ScopeMatcher, ctx: &OpContext) -> Result<Survey>;
 
 pub struct TreeDiff { pub added: Vec<RelPath>, pub modified: Vec<RelPath>, pub removed: Vec<RelPath>, pub moved: Vec<(RelPath, RelPath)>, pub unchanged: u64 }
 pub fn diff(old: &Manifest, new: &Manifest) -> TreeDiff;
@@ -86,6 +88,8 @@ pub mod file_list { pub fn write(..); pub fn read(path) -> Result<FileList>; pub
 /// Similarity of two trees for suggesting matches, 0.0..=1.0. Never a permission.
 pub fn similarity(a: &Manifest, b: &Manifest) -> f32;
 ```
+
+The cache does not trust a file that changed within two seconds before it was read, because file times could hide a second change. `transactions` waits for the clock instead (`FileStamp::let_clock_pass`), so what an update has written and read back goes into the cache at once.
 
 ### udm-delta
 
@@ -123,6 +127,9 @@ impl PatchFile {
     /// The embedded plan if `local` is the expected base; otherwise a new plan if the patch and local data suffice;
     /// otherwise `ErrorKind::IncompatibleBase`.
     pub fn plan_for(&self, local: &Manifest) -> Result<UpdatePlan>;
+    /// The same, but what is missing stays in the plan, for a caller who may have it from elsewhere.
+    pub fn plan_with_others(&self, local: &Manifest) -> Result<UpdatePlan>;
+    pub fn base_plan(&self) -> &UpdatePlan;            // as made for the base, to tell what the patch replaces and removes
     pub fn verify(&self, ctx: &OpContext) -> Result<()>;
 }
 ```
@@ -146,7 +153,10 @@ pub enum ConflictPolicy { Stop, KeepCopies, Overwrite }
 
 pub struct Apply<'a> { pub id: TransactionId, pub root: &'a Path, pub installed: Option<&'a Manifest>, pub base: &'a Manifest, pub target: &'a Manifest,
                        pub plan: &'a UpdatePlan, pub blobs: &'a dyn BlobSource, pub history: Option<&'a dyn BlobSink>, pub conflicts: ConflictPolicy }
+/// The report also names every file written with the stamp at which its content was found correct.
 pub fn apply(request: Apply, ctx: &OpContext) -> Result<ApplyReport>;
+/// What `apply` insists on being free. A preview has to count the same way.
+pub fn space_needed(bytes: u64, jobs: usize) -> u64;
 
 pub fn interrupted(root: &Path) -> Result<Option<Interrupted>>;
 pub fn resume(root: &Path, blobs: &dyn BlobSource, history: Option<&dyn BlobSink>, ctx: &OpContext) -> Result<ApplyReport>;
@@ -165,6 +175,10 @@ pub struct ChunkStore;   // open(folder, &Database): BlobSource + BlobSink, pack
 pub mod retention;       // pure: which versions a policy keeps
 pub mod packages;        // stored packages and profiles; content is owned by the package in the ChunkStore
 ```
+
+Blocks are asked for in bulk: `missing(blobs)` tells which are not stored, `add_stored_blobs(owner, blobs)` claims the others, and `collectable_bytes(owners)` tells what releasing these owners would free. Asking for one at a time makes previews slow. `ChunkStore::remembered_folder(&Database)` is where the store really is if a crash left another folder in the settings. An owner is a kept version, a package, the originals behind a profile, or a transaction; a block without one goes with the next `collect_garbage`.
+
+`Database::change_collection_id` moves a local item to the id of a shared one, in one step. `Database::withdraw_statements_by` removes what a device said before it sent a newer, complete account; what its signed releases establish stays.
 
 Repositories on `Database` cover collections, installations, builds and manifests, version claims and relations, kept versions, profiles, release records, peers and which builds they have, jobs, and settings.
 
@@ -185,23 +199,39 @@ Repositories on `Database` cover collections, installations, builds and manifest
 | `keeping` | Retention, ownership of stored chunks, clean-up, storage overview |
 | `sharing` | Identity, friends, groups, invitations, sharing, the `Host` for peers, exchange of offers and metadata |
 | `settings`, `app_update`, `diagnostics` | As named |
+| `files` | Replacing and reading the few small files that are not in the database |
+
+Conventions, lock order and the steps of each use case are in `crates/engine/README.md`.
+
+**Where things are.** The database holds everything that is recorded about items, versions, people and jobs. Beside it, in `data_dir`: `folders/` (what has to be known about a folder that no longer holds what was installed), `outside/` (running updates of folders that are not in the library), `sharing.dat` (addresses, invitations, trust, and who still has to be told something) and `app-update.json`. They belong together and are moved or backed up together. In `cache_dir` only the kept versions are not replaceable.
+
+**Tracked files.** The rules of an item say what a scan leaves out. The files of the installed version and of its add-ons are tracked even if a rule matches them (`ScopeMatcher::including`): a version from before the rule, or from somebody without it, would otherwise look damaged as soon as it is installed.
 
 **State of a folder.** Three facts are recorded separately: the *base build* (the version, without add-ons), the *active profile*, and the *applied build* (what the files should be: base plus enabled add-ons). They change together, in one database batch, after a transaction has finished.
 
-**Installing.** Previews are held in memory with the manifests and the plan. `install` checks that the folder still is what was previewed, then:
+**Installing.** Previews are held in memory with the manifests and the plan. An update that finished on disk but was not written down is settled first. A version counts as installed when it is the recorded one: if a folder happens to have the files of another version already, installing that version only records it. `install` checks that the folder still is what was previewed, then:
 
 1. `base = managed_base(scan, applied, target)`; `plan = delta::plan(base, target)` (or the plan of the patch file).
 2. Collect what must be stored in addition to the plan's blobs: with a profile, every chunk of the new base version that neither the target folder nor the store has, so that the original files can be restored offline.
-3. Write an *intent* (checkpoint: transaction id, new base, profile, applied build, version to keep) before the transaction starts.
+3. Write an *intent* (checkpoint: transaction id, new base, profile, applied build, version to keep) as *Fetching* before the download. It becomes *Applying* right before the transaction starts, when the folder may change.
 4. Data comes from, in this order: the patch file, the chunk store, peers. Peers deliver into the chunk store under the owner `Transaction(id)`, which makes downloads resumable.
 5. `transactions::apply` with a history sink that keeps a disappearing chunk if it belongs to a version that is to be kept, to **any other** version that is already kept, or to the originals of the profile. Leaving out the second case would silently make older kept versions unrestorable.
-6. In one batch: record the new state and dates, move ownership of the chunks from the transaction to the versions and originals, apply retention, remove the intent.
+6. In one batch: record the new state, the dates and the add-ons that were switched off.
+7. Hand the chunks of the transaction to the versions and originals that need them, new owners before old ones, and apply retention. Only then remove the intent. This is not part of the batch, because the store has to write its files outside of a database transaction. Steps 6 and 7 can be repeated without harm.
 
-On start, an intent without an interrupted transaction is settled by comparing the folder with the target: either the state is recorded after all or the intent is dropped. An interrupted transaction waits for the user's decision (`NeedsRecovery`).
+A failed or cancelled update leaves the folder as it was. Its intent goes back to *Fetching* and keeps what was downloaded for the next attempt, for 30 days; one that had nothing to download is dropped, at the latest at the next start.
+
+On start, and before any job that relies on what is recorded, an *Applying* intent without an interrupted transaction is settled by comparing the folder with the target: either the state is recorded after all or the update never took place. An interrupted transaction waits for the user's decision (`NeedsRecovery`): continue, or put the originals back.
+
+**Available offline** means that every block is in the chunk store or in files of the installed version. The user's own files in the folder do not count, since they can go without anyone being asked.
+
+**Freeing space** needs a preview of the same scope and removes no version and no download that it did not list. A stricter setting alone removes nothing until the next update of that item.
 
 **Recording a folder that changed outside the app.** Without a profile the scan is the new base version. With one, a file that still has the add-on's content is not a change of the base: there the original of the previous base is kept, everywhere else the scan counts.
 
-**What others get.** Offers contain only versions of collections that were shared with that person, only complete ones, and always base versions. The blob source given to `network` answers only for chunks of offered versions: an add-on, another collection or a local change is reported as missing. The release record carries the collection's scope; whoever links a folder uses it, because with other exclusions equal folders would have different build ids. Release history overrules statements by people, so the version graph is loaded again with `VersionGraph::from_relations` whenever a signed release arrives.
+**What others get.** Offers contain only versions of collections that were shared with that person, only complete ones, and always base versions. They are worked out again when the content of the folder or of the chunk store has changed. The blob source given to `network` answers only for chunks of offered versions: an add-on, another collection or a local change is reported as missing. The release record carries the collection's scope; whoever links a folder uses it, because with other exclusions equal folders would have different build ids. Release history overrules statements by people, so the version graph is loaded again with `VersionGraph::from_relations` whenever a signed release arrives. What releases establish is always derived from all stored ones, never from the one that just came, so that a crash or another order of arrival leads to the same result.
+
+**Exchange between devices.** A device asks another for what is new in their common groups and for a card of every item shared with it: name, rules, releases and version information, a page at a time. It asks when the two connect and when the other announces a change; an item is announced only if what is told about it differs from the last time. An item that was offered and never linked has no folder and exists only as long as somebody offers it. Linking keeps the user's name, retention and following, and takes over rules and block size unless versions are already kept.
 
 **Add-ons and block size.** `package::compose` needs equal chunking. Before composing, packages that were cut differently go through `Package::rechunked`.
 
@@ -210,7 +240,7 @@ On start, an intent without an interrupted transaction is settled by comparing t
 Used only by `udm-engine`. Their public interface is documented in each crate's `lib.rs`.
 
 - **sharing**: device identity in the OS credential store; signed release records; groups as hash-linked signed logs with roles and revocation; invitations; `may_download(device, collection)` and similar decisions.
-- **network**: iroh endpoints, one versioned protocol, a `Host` trait that authorises every request, multi-source download with resume.
+- **network**: iroh endpoints, one versioned protocol, a `Host` trait that authorises every request, multi-source download with resume into any `LandingStore`. `Settings::port` asks for the port of the last run, so that friends find the device again without a relay; if it is taken, any other is used. `Node::has_relay` tells whether a relay is connected.
 - **integrations**: Steam discovery, version detection (launcher, executable resource, version files), folder watching with a settle period.
 - **updater**: signed application releases, verified before a separate small executable swaps the files. The app calls `confirm_started` at every start, once its data is open, and ends or pauses all jobs before it hands over.
 

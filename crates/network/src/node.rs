@@ -1,12 +1,13 @@
 //! The node: runtime, endpoint and the blocking interface.
 
 use std::future::Future;
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::Arc;
 use std::sync::mpsc;
 use std::time::Duration;
 
-use iroh::endpoint::{PortmapperConfig, QuicTransportConfig, VarInt, presets};
-use iroh::{Endpoint, RelayMode, RelayUrl, SecretKey};
+use iroh::endpoint::{BindOpts, PortmapperConfig, QuicTransportConfig, VarInt, presets};
+use iroh::{Endpoint, RelayMode, RelayUrl, SecretKey, Watcher};
 use tokio::runtime::Runtime;
 use udm_core::{BuildId, CollectionId, DeviceId, Error, ErrorKind, Manifest, OpContext, Result};
 
@@ -69,7 +70,15 @@ impl Node {
             .build()
             .map_err(failed)?;
         let runtime = Background(Some(runtime));
-        let endpoint = runtime.block_on(bind(secret, &settings))?;
+        let endpoint = runtime.block_on(async {
+            match bind(secret, &settings, settings.port).await {
+                Err(error) if settings.port != 0 => {
+                    tracing::info!(%error, "the usual port is taken; using another one");
+                    bind(secret, &settings, 0).await
+                }
+                result => result,
+            }
+        })?;
         let (events, received) = mpsc::channel::<Event>();
         let listener = host.clone();
         std::thread::Builder::new()
@@ -102,6 +111,20 @@ impl Node {
         let current = self.core.endpoint.addr();
         let bound = self.core.endpoint.bound_sockets().into_iter().filter(|s| !s.ip().is_unspecified());
         address::encode(current.ip_addrs().copied().chain(bound), current.relay_urls().map(|url| url.to_string()))
+    }
+
+    /// The port this device listens on, to be given as [`Settings::port`] next
+    /// time.
+    pub fn port(&self) -> u16 {
+        // Where there is one for each kind of address, the same is asked for.
+        let sockets = self.core.endpoint.bound_sockets();
+        sockets.iter().find(|socket| socket.is_ipv4()).or(sockets.first()).map_or(0, SocketAddr::port)
+    }
+
+    /// Whether a relay server is connected, without which devices outside the
+    /// local network can hardly reach this one. Never with [`Relays::Disabled`].
+    pub fn has_relay(&self) -> bool {
+        self.core.endpoint.home_relay_status().get().iter().any(|relay| relay.is_connected())
     }
 
     /// Remembers where a device was said to be. The hints are only a place to
@@ -235,7 +258,7 @@ fn check_size(message: &[u8], limit: usize) -> Result<()> {
     Ok(())
 }
 
-async fn bind(secret: [u8; 32], settings: &Settings) -> Result<Endpoint> {
+async fn bind(secret: [u8; 32], settings: &Settings, port: u16) -> Result<Endpoint> {
     // The defaults are tuned for 100 Mbit/s; these let one peer fill a gigabit
     // line across a continent.
     let transport = QuicTransportConfig::builder()
@@ -261,8 +284,21 @@ async fn bind(secret: [u8; 32], settings: &Settings) -> Result<Endpoint> {
     if settings.relays == Relays::Disabled && !settings.public_discovery {
         builder = builder.portmapper_config(PortmapperConfig::Disabled);
     }
-    if let Some(address) = settings.bind {
-        builder = builder.clear_ip_transports().bind_addr(address).map_err(network)?;
+    match settings.bind {
+        Some(mut address) => {
+            if address.port() == 0 {
+                address.set_port(port);
+            }
+            builder = builder.clear_ip_transports().bind_addr(address).map_err(network)?;
+        }
+        None if port != 0 => {
+            // As by default: IPv6 only where there is any.
+            let (four, six) = ((Ipv4Addr::UNSPECIFIED, port), (Ipv6Addr::UNSPECIFIED, port));
+            let optional = BindOpts::default().set_is_required(false);
+            builder = builder.clear_ip_transports().bind_addr(four).map_err(network)?;
+            builder = builder.bind_addr_with_opts(six, optional).map_err(network)?;
+        }
+        None => {}
     }
     builder
         .secret_key(SecretKey::from_bytes(&secret))

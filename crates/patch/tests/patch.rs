@@ -110,6 +110,16 @@ fn a_finished_patch_is_an_ordinary_file() {
 }
 
 #[test]
+fn the_instructions_name_what_the_patch_builds_and_removes() {
+    let made = make(&Tree::new().file("gone", "g").file("same", "s"), &Tree::new().file("new", "n").file("same", "s"));
+    let patch = PatchFile::open(&made.path).unwrap();
+    let plan = patch.base_plan();
+    let paths = |paths: Vec<&udm_core::RelPath>| paths.iter().map(|path| path.to_string()).collect::<Vec<_>>();
+    assert_eq!(paths(plan.files.iter().map(udm_core::FilePlan::path).collect()), ["new"]);
+    assert_eq!(paths(plan.removals.iter().map(|removal| &removal.path).collect()), ["gone"]);
+}
+
+#[test]
 fn identical_content_packs_nothing() {
     let tree = version(2);
     let made = check(&tree, &tree);
@@ -157,6 +167,13 @@ fn a_different_base_is_accepted_only_when_the_data_suffices() {
     let unrelated = Tree::new().file("f", random_bytes(7, 300_000));
     let error = patch.plan_for(&manifest(&unrelated)).unwrap_err();
     assert_eq!(error.kind(), ErrorKind::IncompatibleBase);
+    // Somebody with another source learns exactly what to look for there.
+    let plan = patch.plan_with_others(&manifest(&unrelated)).unwrap();
+    let (here, elsewhere): (Vec<_>, Vec<_>) = plan.needed_blobs().into_iter().partition(|blob| patch.contains(blob));
+    let bytes = |blobs: Vec<udm_core::BlobRef>| blobs.iter().map(|blob| u64::from(blob.len)).sum::<u64>();
+    let (here, elsewhere) = (bytes(here), bytes(elsewhere));
+    assert_eq!(here + elsewhere, 400_000);
+    assert!(here >= 90_000 && elsewhere >= 200_000, "{here} {elsewhere}");
 }
 
 fn scattered(data: &[u8], every: usize) -> Vec<u8> {

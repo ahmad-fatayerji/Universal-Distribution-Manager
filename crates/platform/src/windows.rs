@@ -5,6 +5,7 @@ use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use udm_core::{Error, ErrorKind, Result};
 use windows::Wdk::Storage::FileSystem::NtFlushBuffersFileEx;
@@ -97,6 +98,25 @@ pub struct FileStamp {
     pub changed: u64,
     pub volume: u32,
     pub file_id: u64,
+}
+
+impl FileStamp {
+    /// Waits, for at most 20 ms, until every later write is certain to give the
+    /// file another stamp. The clock of file times moves in steps, on NTFS of up
+    /// to 16 ms, and a write in the same step as the last change leaves the
+    /// times as they are. Content that is read after this belongs to this stamp
+    /// for as long as the file has it. Not enough for file systems with coarser
+    /// times, such as FAT.
+    pub fn let_clock_pass(&self) {
+        const STEP: Duration = Duration::from_millis(20);
+        const TICKS_BEFORE_1970: u64 = 116_444_736_000_000_000;
+        let since_1970 = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+        let now = TICKS_BEFORE_1970 + (since_1970.as_nanos() / 100) as u64;
+        // A time in the future comes from another clock and says nothing.
+        if let Some(age) = now.checked_sub(self.changed) {
+            std::thread::sleep(STEP.saturating_sub(Duration::from_micros(age / 10)));
+        }
+    }
 }
 
 pub fn file_stamp(file: &File) -> io::Result<FileStamp> {

@@ -36,5 +36,5 @@ mod wire;
 pub use download::{DownloadStatus, LandingStore, PauseToken, RemoteBlobs};
 pub use host::{BuildOffer, CollectionOffer, Event, Host};
 pub use node::{ConnectionState, Node, Traffic};
-pub use settings::{Relays, Settings};
+pub use settings::{Relays, Settings, is_relay_address};
 pub use wire::MAX_SYNC_BYTES;
