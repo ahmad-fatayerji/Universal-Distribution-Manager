@@ -10,8 +10,8 @@ use udm_api::{
 use udm_core::release::ReleaseRecord;
 use udm_core::version::{MetadataSource, VersionDescription, describe};
 use udm_core::{
-    BuildId, CalendarDate, CollectionId, Confidence, Error, ErrorKind, OpContext, Phase, RelPath, Relationship,
-    ReleaseId, Result, VersionClaim,
+    BuildId, CalendarDate, CollectionId, Confidence, Error, ErrorKind, GroupId, OpContext, Phase, RelPath,
+    Relationship, ReleaseId, Result, VersionClaim,
 };
 use udm_integrations::{DetectRequest, detect};
 use udm_sharing::Action;
@@ -128,7 +128,7 @@ pub(super) fn preview(engine: &Inner, id: CollectionId) -> Result<SharePreview> 
     let last = book(engine).read(|records| records.last_shared.get(&id).copied())?;
     let compared = match last {
         Some(last) => match items::manifest(engine, &item, last)? {
-            Some(old) => Some(estimate::between(&old, &base, &OpContext::detached())?),
+            Some(old) => Some(estimate::compare(&old, &base)?),
             None => None,
         },
         None => None,
@@ -149,8 +149,8 @@ pub(super) fn preview(engine: &Inner, id: CollectionId) -> Result<SharePreview> 
         suggested_date: suggested_date(engine, &item, build)?,
         suggested_predecessor,
         scope: items::scan::file_scope(engine, id)?,
-        changed_files: compared.map(|found| found.changed_files + found.added_files + found.removed_files),
-        changed_bytes: compared.map(|found| found.estimated_bytes),
+        changed_files: compared.as_ref().map(|found| found.changed_files + found.added_files + found.removed_files),
+        changed_bytes: compared.map(|found| found.new_bytes),
         sensitive: private.take(MAX_SENSITIVE).cloned().collect(),
         audiences: candidates(engine)?,
     })
@@ -263,19 +263,24 @@ fn publish(engine: &Arc<Inner>, request: ShareRequest, job: &JobContext) -> Resu
     Ok(())
 }
 
+/// Puts an item into a group's list, without which its members would not take it
+/// from this device.
+pub(super) fn list(engine: &Inner, group: GroupId, id: CollectionId) -> Result<()> {
+    if friends::mine(engine, group)?.shares(id) {
+        return Ok(());
+    }
+    let name = engine.db.collection(id)?.map(|collection| collection.name).unwrap_or_default();
+    groups::append(engine, &*identity(engine)?, group, Action::ShareCollection { collection: id, name })
+}
+
 /// Records who may receive the item, and adds it to the groups among them.
 fn admit(engine: &Inner, request: &ShareRequest) -> Result<()> {
     let id = request.item;
-    let identity = identity(engine)?;
-    let name = engine.db.collection(id)?.map(|collection| collection.name).unwrap_or_default();
     for audience in &request.audience {
         match audience {
             Audience::Friend { id: friend, .. } => engine.db.share_with(id, SharedWith::Friend(*friend))?,
             Audience::Group { id: group, .. } => {
-                if !friends::mine(engine, *group)?.shares(id) {
-                    let action = Action::ShareCollection { collection: id, name: name.clone() };
-                    groups::append(engine, &identity, *group, action)?;
-                }
+                list(engine, *group, id)?;
                 engine.db.share_with(id, SharedWith::Group(*group))?;
                 friends::tell_members(engine, *group)?;
             }
@@ -367,6 +372,26 @@ fn release(
     if same { Ok(()) } else { releases::publish(engine, &*identity(engine)?, &record) }
 }
 
+/// Takes an item out of a group's list for everybody, if it was added from
+/// here. What this device gave out has ended before.
+pub(super) fn unlist(engine: &Inner, group: GroupId, id: CollectionId) -> Result<()> {
+    let current = facts(engine)?;
+    let listed = current.my_group(group).and_then(|state| state.collections().get(&id));
+    if listed.is_none_or(|listed| listed.shared_by != current.me) {
+        return Ok(());
+    }
+    // Somebody who is no publisher any more can only stop giving it out
+    // themselves, which has happened.
+    let action = Action::WithdrawCollection { collection: id };
+    match groups::append(engine, &*identity(engine)?, group, action) {
+        Ok(()) => refresh(engine),
+        Err(error) => {
+            tracing::warn!(%error, "the item stays listed in the group");
+            Ok(())
+        }
+    }
+}
+
 pub(super) fn stop(engine: &Inner, id: CollectionId, audience: Audience) -> Result<()> {
     let current = facts(engine)?;
     let told: Vec<_> = current.contacts().into_iter().filter(|d| current.may_download(*d, id)).collect();
@@ -383,18 +408,7 @@ pub(super) fn stop(engine: &Inner, id: CollectionId, audience: Audience) -> Resu
     offers::retain(engine, |collection, to| collection != id || to != ended)?;
     refresh(engine)?;
     if let SharedWith::Group(group) = with {
-        let state = current.groups.iter().find(|state| state.id() == group);
-        // Only who added it takes it out of the group for everybody.
-        let added = state.and_then(|state| state.collections().get(&id)).is_some_and(|s| s.shared_by == current.me);
-        if added && state.is_some_and(|state| state.role(current.me).is_some()) {
-            // Somebody who is no publisher any more can only stop giving it out
-            // themselves, which has happened.
-            let action = Action::WithdrawCollection { collection: id };
-            match groups::append(engine, &*identity(engine)?, group, action) {
-                Ok(()) => refresh(engine)?,
-                Err(error) => tracing::warn!(%error, "the item stays listed in the group"),
-            }
-        }
+        unlist(engine, group, id)?;
     }
     for device in told {
         engine.sharing.queue.push(Task::News(device));

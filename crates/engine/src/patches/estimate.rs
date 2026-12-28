@@ -1,38 +1,45 @@
 //! How large a patch would be, from the two file lists alone.
 
-use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
 
 use udm_api::{PatchBase, PatchEstimate, PatchTarget};
-use udm_core::{ContentHash, Manifest, OpContext, RelPath, Result};
+use udm_core::{BuildId, CollectionId, Manifest, Result};
 
 use crate::{Inner, items, versions};
 
-/// What `new` has that `old` does not. A file that moved counts as removed and
-/// added, though none of its content is new.
-pub(crate) fn between(old: &Manifest, new: &Manifest, ctx: &OpContext) -> Result<PatchEstimate> {
-    let mut before: HashMap<&RelPath, ContentHash> = old.files.iter().map(|file| (&file.path, file.hash)).collect();
-    let mut known: HashSet<ContentHash> = old.files.iter().flat_map(|file| &file.chunks).map(|c| c.hash).collect();
-    let mut found = PatchEstimate {
-        estimated_bytes: 0,
-        changed_files: 0,
-        added_files: 0,
-        removed_files: 0,
-        full_size: new.total_size(),
-    };
-    for file in &new.files {
-        ctx.check()?;
-        match before.remove(&file.path) {
-            Some(hash) if hash == file.hash => continue,
-            Some(_) => found.changed_files += 1,
-            None => found.added_files += 1,
-        }
-        let added = file.chunks.iter().filter(|chunk| known.insert(chunk.hash));
-        found.estimated_bytes += added.map(|chunk| u64::from(chunk.len)).sum::<u64>();
-    }
-    found.removed_files = before.len() as u64;
-    Ok(found)
+/// What a file and a block take in a list: their hash and a few numbers. The
+/// paths hardly count once they are compressed, hashes cannot be.
+const LISTED_FILE: u64 = 42;
+const LISTED_BLOCK: u64 = 36;
+
+/// How a version differs from another one.
+pub(crate) struct Difference {
+    /// Files that moved count as removed and as added, as a list shows them.
+    pub changed_files: u64,
+    pub added_files: u64,
+    pub removed_files: u64,
+    /// The content that has to come from elsewhere.
+    pub new_bytes: u64,
+}
+
+/// Uses the plan by which patches are made and updates are done, so that all of
+/// them agree on what is new. It reads no file.
+pub(crate) fn compare(old: &Manifest, new: &Manifest) -> Result<Difference> {
+    let stats = udm_delta::plan(old, new)?.stats;
+    Ok(Difference {
+        changed_files: stats.modified_files,
+        added_files: stats.added_files + stats.moved_files,
+        removed_files: stats.removed_files + stats.moved_files,
+        new_bytes: stats.needed_bytes,
+    })
+}
+
+/// What the list of a version takes in a patch, which holds all of it however
+/// little changed. The hash of a file with one block is that of the block.
+fn listed(list: &Manifest) -> u64 {
+    let blocks = list.files.iter().map(|file| file.chunks.len() as u64).filter(|blocks| *blocks > 1).sum::<u64>();
+    list.files.len() as u64 * LISTED_FILE + blocks * LISTED_BLOCK
 }
 
 /// The list of what a folder holds, if it is the folder of an item that has not
@@ -47,7 +54,7 @@ fn of_folder(engine: &Inner, path: &Path) -> Result<Option<Arc<Manifest>>> {
     items::base(engine, &item)
 }
 
-fn of_version(engine: &Inner, item: udm_core::CollectionId, build: udm_core::BuildId) -> Result<Option<Arc<Manifest>>> {
+fn of_version(engine: &Inner, item: CollectionId, build: BuildId) -> Result<Option<Arc<Manifest>>> {
     items::manifest(engine, &items::find(engine, item)?, build)
 }
 
@@ -69,14 +76,29 @@ fn of_target(engine: &Inner, new: PatchTarget) -> Result<Option<Arc<Manifest>>> 
 /// `None` if a list is not at hand.
 pub(crate) fn estimate(engine: &Inner, base: PatchBase, new: PatchTarget) -> Result<Option<PatchEstimate>> {
     let (Some(old), Some(new)) = (of_base(engine, base)?, of_target(engine, new)?) else { return Ok(None) };
-    between(&old, &new, &OpContext::detached()).map(Some)
+    let found = compare(&old, &new)?;
+    Ok(Some(PatchEstimate {
+        estimated_bytes: found.new_bytes + listed(&new),
+        changed_files: found.changed_files,
+        added_files: found.added_files,
+        removed_files: found.removed_files,
+        full_size: new.total_size(),
+    }))
+}
+
+/// What somebody who has one version of an item would download to get another.
+pub(crate) fn download(engine: &Inner, item: CollectionId, from: BuildId, to: BuildId) -> Result<Option<u64>> {
+    let (Some(old), Some(new)) = (of_version(engine, item, from)?, of_version(engine, item, to)?) else {
+        return Ok(None);
+    };
+    Ok(Some(compare(&old, &new)?.new_bytes))
 }
 
 #[cfg(test)]
 mod tests {
     use std::time::Instant;
 
-    use udm_core::{ChunkRef, ChunkingParams, FileEntry};
+    use udm_core::{ChunkRef, ChunkingParams, ContentHash, FileEntry, RelPath};
 
     use super::*;
 
@@ -101,11 +123,11 @@ mod tests {
     fn a_large_folder_is_estimated_while_the_list_is_followed() {
         let (old, new) = (list(false), list(true));
         let started = Instant::now();
-        let found = between(&old, &new, &OpContext::detached()).unwrap();
+        let found = compare(&old, &new).unwrap();
         let took = started.elapsed();
         println!("20,000 files estimated in {took:?}");
         assert_eq!((found.changed_files, found.added_files, found.removed_files), (2_000, 0, 0));
-        assert_eq!(found.estimated_bytes, 2_000 * 65_536);
+        assert_eq!(found.new_bytes, 2_000 * 65_536);
         // Generous, for a build without optimisation on a busy machine.
         assert!(took.as_millis() < 1_000, "{took:?}");
     }
