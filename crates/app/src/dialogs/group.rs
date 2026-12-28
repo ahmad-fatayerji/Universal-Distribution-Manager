@@ -1,0 +1,378 @@
+//! A group: making one, and then who is in it, what they may do, and leaving.
+//! Questions are asked inside the dialog, because dialogs do not stack.
+
+use std::rc::Rc;
+use std::sync::Arc;
+
+use gpui_kit::assets::IconName as Icons;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::component::menu::DropdownMenu as _;
+use gpui_kit::component::scroll::Scrollbar;
+use gpui_kit::component::{VirtualListScrollHandle, v_virtual_list};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+use udm_api::{DeviceId, Failure, GroupId, GroupInfo, GroupMember, Role};
+
+use super::{DialogView, close_button};
+use crate::nav::{self, Dialog};
+use crate::pages::friends::words;
+use crate::store::{Loadable, Loaded, StoreEvent, perform, run_in};
+use crate::theme::{TextRole as _, dp, tokens};
+use crate::ui::{
+    ErrorNotice, FormField, IconTile, SkeletonRows, answer_footer, card, dialog_footer, hint, menu_item, text_input,
+};
+
+const MEMBER_HEIGHT: f32 = 60.0;
+/// Room for this many members; more of them scroll. Not a whole number, so that
+/// a cut row shows that there is more.
+const MEMBERS_SHOWN: f32 = 5.6;
+
+/// A question that replaces the list until it is answered.
+#[derive(Clone, PartialEq)]
+enum Asking {
+    Leave,
+    Remove(DeviceId, String),
+}
+
+pub struct GroupDialog {
+    /// `None` until the group is made.
+    id: Option<GroupId>,
+    name: Entity<InputState>,
+    name_missing: bool,
+    creating: Option<Task<()>>,
+    /// The group was just made and is not in the list yet.
+    arriving: bool,
+    /// Why the group could not be made.
+    failure: Option<Failure>,
+    groups: Entity<Loaded<Arc<Vec<GroupInfo>>>>,
+    asking: Option<Asking>,
+    members: VirtualListScrollHandle,
+    primary: FocusHandle,
+    keep: FocusHandle,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl GroupDialog {
+    pub fn new(id: Option<GroupId>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let name = cx.new(|cx| InputState::new(window, cx).placeholder("For example: Friday Crew"));
+        let groups = Loaded::new(cx, |b| b.groups().map(Arc::new), |event| matches!(event, StoreEvent::Sharing));
+        let _subscriptions = vec![
+            cx.observe(&groups, |dialog, _, cx| {
+                dialog.arriving &= dialog.group(cx).is_none();
+                cx.notify();
+            }),
+            cx.subscribe(&name, |dialog: &mut Self, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) && dialog.name_missing {
+                    dialog.name_missing = false;
+                    cx.notify();
+                }
+            }),
+        ];
+        Self {
+            id,
+            name,
+            name_missing: false,
+            creating: None,
+            arriving: false,
+            failure: None,
+            groups,
+            asking: None,
+            members: VirtualListScrollHandle::new(),
+            primary: cx.focus_handle(),
+            keep: cx.focus_handle(),
+            _subscriptions,
+        }
+    }
+
+    fn create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.id.is_some() || self.creating.is_some() {
+            return;
+        }
+        cx.notify();
+        let name = self.name.read(cx).value().trim().to_string();
+        if name.is_empty() {
+            self.name_missing = true;
+            self.name.focus_handle(cx).focus(window, cx);
+            return;
+        }
+        self.failure = None;
+        let work = move |b: &dyn udm_api::Backend| b.create_group(&name);
+        self.creating = Some(run_in(window, cx, work, |dialog, result, window, cx| {
+            dialog.creating = None;
+            match result {
+                Ok(id) => {
+                    dialog.id = Some(id);
+                    dialog.arriving = true;
+                    dialog.primary.focus(window, cx);
+                }
+                Err(failure) => dialog.failure = Some(failure),
+            }
+            cx.notify();
+        }));
+    }
+
+    fn group<'a>(&self, cx: &'a App) -> Option<&'a GroupInfo> {
+        let id = self.id?;
+        self.groups.read(cx).ready()?.iter().find(|group| group.id == id)
+    }
+
+    fn ask(&mut self, asking: Option<Asking>, window: &mut Window, cx: &mut Context<Self>) {
+        self.asking = asking;
+        // The harmless button, so that Enter does no harm.
+        if self.asking.is_some() { &self.keep } else { &self.primary }.focus(window, cx);
+        cx.notify();
+    }
+
+    fn answer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(group), Some(asking)) = (self.id, self.asking.clone()) else { return };
+        match asking {
+            Asking::Leave => {
+                perform(window, cx, Some("You left the group"), move |b| b.leave_group(group));
+                gpui_kit::component::WindowExt::close_dialog(window, cx);
+            }
+            Asking::Remove(device, _) => {
+                perform(window, cx, Some("Removed from the group"), move |b| b.remove_member(group, device));
+                self.ask(None, window, cx);
+            }
+        }
+    }
+
+    fn create_button(&self, cx: &mut Context<Self>) -> Button {
+        Button::new("create-group")
+            .primary()
+            .label("Create group")
+            .loading(self.creating.is_some())
+            .on_click(cx.listener(|dialog, _, window, cx| dialog.create(window, cx)))
+    }
+
+    fn back_button(&self, cx: &mut Context<Self>) -> Button {
+        Button::new("back")
+            .label("Back")
+            .track_focus(&self.keep)
+            .on_click(cx.listener(|dialog, _, window, cx| dialog.ask(None, window, cx)))
+    }
+
+    fn answer_button(label: &'static str, cx: &mut Context<Self>) -> Button {
+        Button::new("answer")
+            .danger()
+            .label(label)
+            .on_click(cx.listener(|dialog, _, window, cx| dialog.answer(window, cx)))
+    }
+
+    fn leave_button(cx: &mut Context<Self>) -> Button {
+        Button::new("leave")
+            .label("Leave group…")
+            .ghost()
+            .on_click(cx.listener(|dialog, _, window, cx| dialog.ask(Some(Asking::Leave), window, cx)))
+    }
+
+    fn member_row(&self, group: &GroupInfo, member: &GroupMember, cx: &mut Context<Self>) -> Div {
+        let managed = words::can_manage(group.my_role) && !member.is_me && member.role != Role::Owner;
+        let row = div().flex().items_center().gap(dp(12.0)).px(dp(12.0)).child(who(member, cx));
+        if managed {
+            row.child(role_button(group.id, member)).child(self.remove_button(member, cx))
+        } else {
+            row.child(hint(words::role_name(member.role), cx).flex_none())
+        }
+    }
+
+    fn remove_button(&self, member: &GroupMember, cx: &mut Context<Self>) -> Button {
+        let (device, name) = (member.device, member.name.clone());
+        Button::new(SharedString::from(format!("remove-{device}")))
+            .ghost()
+            .icon(Icons::UserMinus)
+            .tooltip("Remove from the group")
+            .accessibility_label(format!("Remove from the group: {name}"))
+            .on_click(cx.listener(move |dialog, _, window, cx| {
+                dialog.ask(Some(Asking::Remove(device, name.clone())), window, cx)
+            }))
+    }
+
+    fn member_list(&self, group: &GroupInfo, window: &Window, cx: &mut Context<Self>) -> Div {
+        let line = dp(MEMBER_HEIGHT).to_pixels(window.rem_size());
+        let count = group.members.len();
+        let shown = (count as f32).min(MEMBERS_SHOWN);
+        let list = v_virtual_list(cx.entity(), "members", Rc::new(vec![size(px(0.0), line); count]), {
+            |dialog, range, _, cx| {
+                let Some(group) = dialog.group(cx).cloned() else { return Vec::new() };
+                let border = tokens(cx).border;
+                let members = group.members.iter().enumerate().skip(range.start).take(range.len());
+                let rows = members.map(|(at, member)| {
+                    let row = dialog.member_row(&group, member, cx).w_full().h(dp(MEMBER_HEIGHT));
+                    row.when(at > 0, |row| row.border_t_1().border_color(border))
+                });
+                rows.collect()
+            }
+        });
+        card(cx)
+            .relative()
+            .h(dp(MEMBER_HEIGHT * shown + 2.0))
+            .child(list.track_scroll(&self.members))
+            .child(Scrollbar::vertical(&self.members))
+    }
+
+    fn overview(&self, group: &GroupInfo, window: &Window, cx: &mut Context<Self>) -> Div {
+        let shared = if group.shared_items.is_empty() {
+            "Nothing is shared with this group yet.".to_string()
+        } else {
+            format!("Shared here: {}", words::name_list(group.shared_items.iter().map(String::as_str)))
+        };
+        let roles = "Members receive what is shared. Publishers can also share new versions, and administrators can \
+                     also invite and remove people.";
+        div()
+            .flex()
+            .flex_col()
+            .gap(dp(12.0))
+            .child(div().child(hint(words::my_role(group.my_role), cx)).child(hint(shared, cx)))
+            .child(self.member_list(group, window, cx))
+            .child(hint(roles, cx))
+    }
+
+    fn question(&self, group: &GroupInfo) -> Div {
+        let text = match &self.asking {
+            Some(Asking::Remove(_, name)) => format!(
+                "{name} will no longer receive what is shared with {}. What they already have stays with them.",
+                group.name
+            ),
+            _ if group.my_role == Role::Owner => format!(
+                "You are the owner of {}. After you leave, you cannot manage it any more. Folders on this PC stay as \
+                 they are.",
+                group.name
+            ),
+            _ => format!(
+                "You will no longer receive what is shared with {}. Folders on this PC stay as they are. To come \
+                 back you need a new invitation.",
+                group.name
+            ),
+        };
+        div().child(text)
+    }
+}
+
+/// Tile, name and presence of a member.
+fn who(member: &GroupMember, cx: &App) -> Div {
+    let state = if member.is_me { "This PC".to_string() } else { words::presence(member.presence, None) };
+    let name = SharedString::from(words::member_name(member).to_string());
+    let text = div().flex_1().min_w_0().child(div().text_item_name().truncate().child(name.clone()));
+    div()
+        .flex()
+        .flex_1()
+        .min_w_0()
+        .items_center()
+        .gap(dp(12.0))
+        .child(IconTile::new(name))
+        .child(text.child(hint(state, cx).truncate()))
+}
+
+fn invite_button(group: GroupId, primary: bool) -> Button {
+    Button::new("invite-member")
+        .label("Invite someone…")
+        .when(primary, |button| button.primary())
+        .on_click(move |_, window, cx| nav::open_dialog(Dialog::Invite { group: Some(group) }, window, cx))
+}
+
+/// Shows the role and changes it. Ownership is not handed out here.
+fn role_button(group: GroupId, member: &GroupMember) -> impl IntoElement + use<> {
+    let (device, role) = (member.device, member.role);
+    Button::new(SharedString::from(format!("role-{device}")))
+        .label(words::role_name(role))
+        // As wide for every role, so that the buttons stand in a column.
+        .w(dp(136.0))
+        .accessibility_label(format!("Role of {}: {}", member.name, words::role_name(role)))
+        .dropdown_caret(true)
+        .dropdown_menu(move |menu, _, _| {
+            [Role::Member, Role::Publisher, Role::Admin].into_iter().fold(menu, |menu, option| {
+                let label = format!("{}: {}", words::role_name(option), words::role_ability(option));
+                menu.item(menu_item(label).checked(option == role).on_click(move |_, window, cx| {
+                    if option != role {
+                        perform(window, cx, Some("Role changed"), move |b| b.set_role(group, device, option));
+                    }
+                }))
+            })
+        })
+}
+
+impl DialogView for GroupDialog {
+    fn title(&self, cx: &App) -> SharedString {
+        match (&self.asking, self.group(cx)) {
+            (Some(Asking::Leave), Some(group)) => format!("Leave {}?", group.name).into(),
+            (Some(Asking::Remove(_, name)), _) => format!("Remove {name}?").into(),
+            (None, Some(group)) => group.name.clone().into(),
+            _ if self.id.is_none() => "New group".into(),
+            _ => "Group".into(),
+        }
+    }
+
+    fn footer(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        match (self.id, self.group(cx), &self.asking) {
+            (None, ..) => answer_footer(
+                self.failure.clone().map(|failure| ErrorNotice::new("action-failed", failure)),
+                None,
+                [close_button("Cancel"), self.create_button(cx)],
+                cx,
+            ),
+            (_, None, _) => dialog_footer(None, [close_button("Close").track_focus(&self.primary)]),
+            (_, _, Some(asking)) => {
+                let label = if *asking == Asking::Leave { "Leave group" } else { "Remove from group" };
+                dialog_footer(None, [self.back_button(cx), Self::answer_button(label, cx)])
+            }
+            (_, Some(group), None) => {
+                // A group with nobody else in it is waiting for its first invitation.
+                let alone = group.members.len() <= 1;
+                let mut right = vec![close_button("Done").track_focus(&self.primary)];
+                if words::can_manage(group.my_role) {
+                    right.insert(usize::from(alone), invite_button(group.id, alone));
+                }
+                dialog_footer(Some(Self::leave_button(cx)), right)
+            }
+        }
+    }
+
+    fn confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.id.is_none() {
+            self.create(window, cx);
+        }
+    }
+
+    fn initial_focus(&self, cx: &App) -> Option<FocusHandle> {
+        Some(match self.id {
+            None => self.name.focus_handle(cx),
+            Some(_) => self.primary.clone(),
+        })
+    }
+
+    fn width(&self) -> f32 {
+        520.0
+    }
+}
+
+impl Render for GroupDialog {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let body = if self.id.is_none() {
+            let error = self.name_missing.then_some("Enter a name for the group.");
+            FormField::new("Group name")
+                .help("Members see this name. You can invite people once the group exists.")
+                .error(error)
+                .child(text_input(&self.name, "Group name", cx))
+                .into_any_element()
+        } else {
+            match (self.groups.read(cx).value().clone(), self.group(cx).cloned()) {
+                (_, Some(group)) if self.asking.is_some() => self.question(&group).into_any_element(),
+                (_, Some(group)) => self.overview(&group, window, cx).into_any_element(),
+                (Loadable::Failed(failure), None) => {
+                    let groups = self.groups.clone();
+                    ErrorNotice::new("group-error", failure)
+                        .on_retry(move |_, cx| groups.update(cx, |groups, cx| groups.reload(cx)))
+                        .into_any_element()
+                }
+                (Loadable::Loading, None) => SkeletonRows::new(2).into_any_element(),
+                (Loadable::Ready(_), None) if self.arriving => SkeletonRows::new(2).into_any_element(),
+                (Loadable::Ready(_), None) => {
+                    div().child("This group is not there any more, or you are no longer in it.").into_any_element()
+                }
+            }
+        };
+        div().pb(dp(8.0)).child(body)
+    }
+}

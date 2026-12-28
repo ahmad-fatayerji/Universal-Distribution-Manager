@@ -1,0 +1,334 @@
+//! Say how two versions relate: newer, earlier, an alternative, or a separate
+//! line. Order is never guessed, so this is how it becomes known.
+
+use gpui_kit::component::Disableable as _;
+use gpui_kit::component::WindowExt as _;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::menu::DropdownMenu as _;
+use gpui_kit::component::radio::{Radio, RadioGroup};
+use gpui_kit::*;
+use udm_api::{BuildId, CollectionId, ErrorKind, Failure, RelationChoice, Relationship, VersionInfo};
+use udm_core::version::RelationBasis;
+
+use super::{DialogView, close_button};
+use crate::store;
+use crate::theme::{TextRole as _, tokens};
+use crate::ui::{
+    ErrorNotice, FormField, Notice, SkeletonRows, VersionTitle, dialog_body, dialog_footer, dialog_part, menu_item,
+    toast,
+};
+
+const CHOICES: [(RelationChoice, &str, &str); 5] = [
+    (RelationChoice::Newer, "Newer", "It was made after the other one."),
+    (RelationChoice::Older, "Older", "It was made before the other one."),
+    (RelationChoice::Alternative, "An alternative", "The same release, built differently."),
+    (RelationChoice::Divergent, "On a separate line", "It branched off and continues on its own."),
+    (RelationChoice::Clear, "Not known", "Takes back what you said before."),
+];
+
+pub struct RelateDialog {
+    item: CollectionId,
+    subject: BuildId,
+    versions: Vec<VersionInfo>,
+    /// The version the statement compares with.
+    other: Option<BuildId>,
+    choice: Option<RelationChoice>,
+    failure: Option<Failure>,
+    loading: Option<Task<()>>,
+    saving: Option<Task<()>>,
+    /// Holds the focus until there is something to choose, so that Enter never
+    /// presses *Cancel*.
+    body: FocusHandle,
+}
+
+/// How `subject` compares with `other`, as far as that is known here: what is
+/// known about a version is always about the installed one.
+fn known(subject: &VersionInfo, other: &VersionInfo) -> Option<Relationship> {
+    if other.is_current {
+        Some(subject.relationship)
+    } else if subject.is_current {
+        Some(match other.relationship {
+            Relationship::Newer(basis) => Relationship::Older(basis),
+            Relationship::Older(basis) => Relationship::Newer(basis),
+            same => same,
+        })
+    } else {
+        None
+    }
+}
+
+/// "The release history says V1.4.2 is newer than V1.4.1."
+fn known_sentence(subject: &VersionInfo, other: &VersionInfo) -> Option<String> {
+    let (a, b) = (subject.title(), other.title());
+    let who = |basis| match basis {
+        RelationBasis::ReleaseHistory => "The release history says",
+        RelationBasis::Person => "You or a friend said",
+    };
+    Some(match known(subject, other)? {
+        Relationship::Newer(basis) => format!("{} {a} is newer than {b}.", who(basis)),
+        Relationship::Older(basis) => format!("{} {a} is earlier than {b}.", who(basis)),
+        Relationship::Alternative => format!("{a} is an alternative to {b}."),
+        Relationship::Divergent => format!("{a} is on a separate line from {b}."),
+        Relationship::Unknown => "How they relate is not known yet.".into(),
+        Relationship::Same => return None,
+    })
+}
+
+/// The release history is signed: a person cannot turn its order around.
+fn contradicts(subject: &VersionInfo, other: &VersionInfo, choice: RelationChoice) -> bool {
+    matches!(
+        (known(subject, other), choice),
+        (Some(Relationship::Newer(RelationBasis::ReleaseHistory)), RelationChoice::Older)
+            | (Some(Relationship::Older(RelationBasis::ReleaseHistory)), RelationChoice::Newer)
+    )
+}
+
+impl RelateDialog {
+    pub fn new(item: CollectionId, build: BuildId, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self {
+            item,
+            subject: build,
+            versions: Vec::new(),
+            other: None,
+            choice: None,
+            failure: None,
+            loading: Some(Self::load(item, window, cx)),
+            saving: None,
+            body: cx.focus_handle(),
+        }
+    }
+
+    fn load(item: CollectionId, window: &mut Window, cx: &mut Context<Self>) -> Task<()> {
+        store::run_in(
+            window,
+            cx,
+            move |b| b.versions(item),
+            |dialog: &mut Self, result, _, cx| {
+                match result {
+                    Ok(versions) => {
+                        // The installed version is what most questions are about.
+                        let others = || versions.iter().filter(|v| v.build != dialog.subject);
+                        dialog.other = others().find(|v| v.is_current).or_else(|| others().next()).map(|v| v.build);
+                        dialog.versions = versions;
+                    }
+                    Err(failure) => dialog.failure = Some(failure),
+                }
+                dialog.loading = None;
+                cx.notify();
+            },
+        )
+    }
+
+    fn version(&self, build: BuildId) -> Option<&VersionInfo> {
+        self.versions.iter().find(|v| v.build == build)
+    }
+
+    fn pair(&self) -> Option<(&VersionInfo, &VersionInfo)> {
+        Some((self.version(self.subject)?, self.version(self.other?)?))
+    }
+
+    fn ready(&self) -> Option<RelationChoice> {
+        let (subject, other) = self.pair()?;
+        self.choice.filter(|choice| self.saving.is_none() && !contradicts(subject, other, *choice))
+    }
+
+    fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(choice), Some(object)) = (self.ready(), self.other) else { return };
+        let (item, subject) = (self.item, self.subject);
+        self.failure = None;
+        self.saving = Some(store::run_in(
+            window,
+            cx,
+            move |b| b.relate_versions(item, subject, choice, object),
+            |dialog, result, window, cx| match result {
+                Ok(()) => {
+                    window.close_dialog(cx);
+                    toast(window, cx, "Saved");
+                }
+                Err(failure) => {
+                    dialog.saving = None;
+                    dialog.failure = Some(failure);
+                    cx.notify();
+                }
+            },
+        ));
+        cx.notify();
+    }
+
+    /// The version to compare with; a plain title when there is only one.
+    fn compared_with(&self, other: &VersionInfo, cx: &mut Context<Self>) -> FormField {
+        let field = FormField::new("Compared with");
+        let words = |v: &VersionInfo| {
+            let installed = if v.is_current { " (installed)" } else { "" };
+            format!("{}{installed} · {}", v.title(), v.dates.headline())
+        };
+        let others: Vec<(BuildId, String)> =
+            self.versions.iter().filter(|v| v.build != self.subject).map(|v| (v.build, words(v))).collect();
+        if others.len() < 2 {
+            return field.child(div().text_body().child(words(other)));
+        }
+        let (dialog, chosen) = (cx.weak_entity(), other.build);
+        field.child(
+            div().flex().child(
+                Button::new("compared-with")
+                    .max_w_full()
+                    .label(words(other))
+                    .accessibility_label(format!("Compared with: {}", other.title()))
+                    .dropdown_caret(true)
+                    .dropdown_menu(move |mut menu, _, _| {
+                        for (build, name) in &others {
+                            let (dialog, build) = (dialog.clone(), *build);
+                            let item = menu_item(name.clone()).checked(build == chosen);
+                            menu = menu.item(item.on_click(move |_, _, cx| {
+                                let _ = dialog.update(cx, |dialog, cx| {
+                                    dialog.other = Some(build);
+                                    dialog.failure = None;
+                                    cx.notify();
+                                });
+                            }));
+                        }
+                        menu
+                    }),
+            ),
+        )
+    }
+
+    /// Why the choice is not possible, or why it was not saved.
+    fn problem(&self, subject: &VersionInfo, other: &VersionInfo) -> Option<AnyElement> {
+        let title = "This contradicts what is known";
+        if self.choice.is_some_and(|choice| contradicts(subject, other, choice)) {
+            let known = known_sentence(subject, other).unwrap_or_default();
+            let text = format!("{known} It comes with the versions and cannot be changed here.");
+            return Some(Notice::warning("relation-warning", title).text(text).into_any_element());
+        }
+        let failure = self.failure.clone()?;
+        // The engine's own words for a conflict are about files.
+        if failure.kind == ErrorKind::Conflict {
+            let text = "Together with what was said about other versions, one would be both newer and earlier. \
+                        Nothing was saved.";
+            return Some(Notice::warning("relation-warning", title).text(text).into_any_element());
+        }
+        Some(ErrorNotice::new("relate-error", failure).into_any_element())
+    }
+}
+
+impl DialogView for RelateDialog {
+    fn title(&self, _cx: &App) -> SharedString {
+        "How versions relate".into()
+    }
+
+    fn footer(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let save = Button::new("save-relation")
+            .primary()
+            .label("Save")
+            .loading(self.saving.is_some())
+            .disabled(self.ready().is_none())
+            .on_click(cx.listener(|dialog, _, window, cx| dialog.save(window, cx)));
+        dialog_footer(None, [close_button("Cancel"), save])
+    }
+
+    fn confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.save(window, cx);
+    }
+
+    fn initial_focus(&self, _cx: &App) -> Option<FocusHandle> {
+        Some(self.body.clone())
+    }
+}
+
+impl Render for RelateDialog {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = tokens(cx);
+        let body = dialog_body().track_focus(&self.body);
+        if self.loading.is_some() {
+            return body.child(SkeletonRows::new(3));
+        }
+        let Some((subject, other)) = self.pair() else {
+            return match self.failure.clone() {
+                Some(failure) => {
+                    let dialog = cx.weak_entity();
+                    body.child(ErrorNotice::new("relate-error", failure).on_retry(move |window, cx| {
+                        let _ = dialog.update(cx, |dialog, cx| {
+                            dialog.failure = None;
+                            dialog.loading = Some(Self::load(dialog.item, window, cx));
+                            cx.notify();
+                        });
+                    }))
+                }
+                None => body.child(div().text_body().child("There is no other version to compare with yet.")),
+            };
+        };
+        let group = RadioGroup::new("relation")
+            .selected_index(self.choice.and_then(|choice| CHOICES.iter().position(|(c, ..)| *c == choice)))
+            .on_change(cx.listener(|dialog, at: &usize, _, cx| {
+                dialog.choice = CHOICES.get(*at).map(|(choice, ..)| *choice);
+                dialog.failure = None;
+                cx.notify();
+            }))
+            .children(CHOICES.iter().enumerate().map(|(at, (_, label, meaning))| {
+                Radio::new(("relation", at))
+                    .label(*label)
+                    .child(div().text_support().text_color(t.secondary).child(*meaning))
+            }));
+        body.child(VersionTitle::new(subject.label()).wrap())
+            .child(self.compared_with(other, cx).help(known_sentence(subject, other).unwrap_or_default()))
+            .child(dialog_part("relation-part", format!("{} is", subject.title())).child(group))
+            .children(self.problem(subject, other))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use udm_api::{Availability, BuildId, RelationChoice, Relationship, VersionDates, VersionInfo};
+    use udm_core::version::RelationBasis;
+
+    use super::{contradicts, known_sentence};
+
+    fn version(title: &str, current: bool, relationship: Relationship) -> VersionInfo {
+        VersionInfo {
+            build: BuildId([u8::from(current); 32]),
+            title: Some(title.into()),
+            number: None,
+            custom_name: None,
+            notes: None,
+            dates: VersionDates { released: None, shared: None, first_seen: 0, installed: None, scanned: None },
+            conflicts: Vec::new(),
+            is_current: current,
+            relationship,
+            channel: None,
+            peers: Vec::new(),
+            availability: Availability::Offline,
+            pinned: false,
+            full_size: 0,
+            file_count: 0,
+            kept_bytes: 0,
+            download_bytes: None,
+        }
+    }
+
+    #[test]
+    fn a_statement_against_the_release_history_is_caught_both_ways_round() {
+        let newer = version("B", false, Relationship::Newer(RelationBasis::ReleaseHistory));
+        let installed = version("A", true, Relationship::Same);
+        assert!(contradicts(&newer, &installed, RelationChoice::Older));
+        assert!(contradicts(&installed, &newer, RelationChoice::Newer));
+        assert!(!contradicts(&newer, &installed, RelationChoice::Newer));
+        assert!(!contradicts(&installed, &newer, RelationChoice::Older));
+        let by_hand = version("C", false, Relationship::Newer(RelationBasis::Person));
+        assert!(!contradicts(&by_hand, &installed, RelationChoice::Older));
+        // Nothing is known here about two versions that are not installed.
+        assert!(!contradicts(&newer, &by_hand, RelationChoice::Older));
+        assert_eq!(known_sentence(&newer, &by_hand), None);
+    }
+
+    #[test]
+    fn what_is_known_is_said_from_the_side_of_the_question() {
+        let newer = version("B", false, Relationship::Newer(RelationBasis::ReleaseHistory));
+        let installed = version("A", true, Relationship::Same);
+        assert_eq!(known_sentence(&newer, &installed).as_deref(), Some("The release history says B is newer than A."));
+        assert_eq!(
+            known_sentence(&installed, &newer).as_deref(),
+            Some("The release history says A is earlier than B.")
+        );
+    }
+}

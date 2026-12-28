@@ -1,0 +1,317 @@
+//! The sample world: what it holds at the start and the lookups on it.
+
+use std::collections::HashMap;
+use std::path::Path;
+
+use udm_api::*;
+
+use super::jobs::{Effect, Job};
+use super::seed::{self, DAY, GB, Item, MB, NOW, id};
+use crate::cli::DemoState;
+
+pub struct State {
+    pub(super) items: Vec<Item>,
+    pub(super) shared: Vec<SharedItem>,
+    pub(super) friends: Vec<Friend>,
+    pub(super) groups: Vec<GroupInfo>,
+    pub(super) me: MyDevice,
+    pub(super) interrupted: Vec<InterruptedUpdate>,
+    pub(super) jobs: Vec<Job>,
+    pub(super) previews: HashMap<u64, UpdatePreview>,
+    pub(super) next_preview: u64,
+    pub(super) settings: Settings,
+    pub(super) app_update: AppUpdateStatus,
+    /// Left over from earlier work, until a cleanup.
+    pub(super) temporary_bytes: u64,
+    /// Orders jobs started within the same instant, and numbers them.
+    pub(super) clock: i64,
+    /// Seconds of work until a followed friend offers something new.
+    pub(super) offer_in: Option<f32>,
+    pub(super) mode: DemoState,
+}
+
+pub(super) fn not_found() -> Error {
+    Error::new(ErrorKind::NotFound, "not in the sample library")
+}
+
+impl State {
+    pub(super) fn new(mode: DemoState) -> Self {
+        let empty = mode == DemoState::Empty;
+        let groups = seed::groups();
+        let connection = if empty { ConnectionState::Off } else { ConnectionState::Online };
+        let mut state = Self {
+            items: if empty { Vec::new() } else { seed::items(&groups) },
+            shared: if empty { Vec::new() } else { seed::shared_items(&groups) },
+            friends: if empty { Vec::new() } else { seed::friends() },
+            groups: if empty { Vec::new() } else { groups },
+            me: MyDevice { id: seed::device(9), display_name: "Jordan".into(), connection },
+            interrupted: Vec::new(),
+            jobs: Vec::new(),
+            previews: HashMap::new(),
+            next_preview: 0,
+            settings: Settings { sharing_enabled: !empty, ..Settings::default() },
+            app_update: AppUpdateStatus {
+                current: env!("CARGO_PKG_VERSION").into(),
+                last_checked: Some(NOW - 3 * DAY),
+                state: AppUpdateState::UpToDate,
+            },
+            temporary_bytes: if empty { 0 } else { 620 * MB },
+            clock: 0,
+            offer_in: None,
+            mode,
+        };
+        if !empty {
+            state.seed_activity();
+            state.offer_in = Some(40.0);
+        }
+        state
+    }
+
+    /// An interrupted update and one job in every state.
+    pub(super) fn seed_activity(&mut self) {
+        let mut silent = Vec::new();
+        let by_name = |state: &Self, name: &str| {
+            state.items.iter().find(|i| i.info.name == name).map(|i| (i.info.id, i.info.path.clone()))
+        };
+        if let Some((item, path)) = by_name(self, "Skyline Racers") {
+            self.interrupted.push(InterruptedUpdate {
+                id: id(900),
+                item: Some(item),
+                item_name: "Skyline Racers".into(),
+                path,
+                started: NOW - 3_600,
+                can_continue: true,
+                can_restore: true,
+            });
+        }
+        let meridian = by_name(self, "Project Meridian").map(|(id, _)| id);
+        let done = InstallSummary {
+            downloaded_bytes: 21 * GB / 10,
+            reused_bytes: 46 * GB,
+            full_size: 48 * GB,
+            seconds: 214,
+            kept_previous: true,
+        };
+        self.start(
+            JobKind::Download,
+            meridian,
+            "Project Meridian".into(),
+            1.0,
+            2 * GB,
+            Effect::Summary(done),
+            &mut silent,
+        );
+        self.advance(2.0, &mut silent);
+        let hollow = by_name(self, "Hollow Reach").map(|(id, _)| id);
+        let failed = self.start(
+            JobKind::InstallPatch,
+            hollow,
+            "Hollow Reach".into(),
+            100.0,
+            3 * GB,
+            Effect::Nothing,
+            &mut silent,
+        );
+        if let Some(job) = self.jobs.iter_mut().find(|j| j.info.id == failed) {
+            let error = Error::new(ErrorKind::InsufficientSpace, "needs 4.2 GB more on C:");
+            job.info.state = JobState::Failed(udm_api::explain::failure(&error));
+            job.info.finished = Some(NOW - 600);
+        }
+        let upload = self.start(
+            JobKind::Upload,
+            meridian,
+            "Project Meridian to Alex".into(),
+            240.0,
+            3 * GB,
+            Effect::Nothing,
+            &mut silent,
+        );
+        self.advance(95.0, &mut silent);
+        if let Some(job) = self.jobs.iter_mut().find(|j| j.info.id == upload) {
+            job.info.state = JobState::Paused(job.progress());
+        }
+        if let Some((id, _)) = by_name(self, "Field Recordings") {
+            self.start(JobKind::Scan, Some(id), "Field Recordings".into(), 45.0, 9 * GB, Effect::Scan(id), &mut silent);
+        }
+        if let Some((id, _)) = by_name(self, "Orbital Sandbox")
+            && let Ok(preview) = self.preview(UpdateSource::Version { item: id, build: seed::build(9, 1) })
+        {
+            let (bytes, effect) =
+                (preview.download_bytes, Effect::Install { preview: preview.id, keep_previous: true });
+            self.previews.insert(preview.id.0, preview);
+            self.start(JobKind::Download, Some(id), "Orbital Sandbox".into(), 90.0, bytes, effect, &mut silent);
+            let job = &mut self.jobs[0];
+            job.elapsed = 30.0;
+            job.info.state = JobState::Running(job.progress());
+        }
+    }
+
+    pub(super) fn index(&self, id: CollectionId) -> Result<usize> {
+        self.items.iter().position(|item| item.info.id == id).ok_or_else(not_found)
+    }
+
+    pub(super) fn item_mut(&mut self, id: CollectionId) -> Result<&mut Item> {
+        self.items.iter_mut().find(|item| item.info.id == id).ok_or_else(not_found)
+    }
+
+    /// The work that keeps an item busy. Sending and comparing do not.
+    fn busy_with(&self, id: CollectionId) -> Option<&Job> {
+        self.jobs.iter().find(|job| {
+            job.info.collection == Some(id)
+                && job.info.state.is_active()
+                && !matches!(job.info.kind, JobKind::Upload | JobKind::Preview | JobKind::Export)
+        })
+    }
+
+    /// For work that needs the item's folder to itself.
+    pub(super) fn idle_item(&mut self, id: CollectionId) -> Result<&mut Item> {
+        if self.busy_with(id).is_some() {
+            return Err(Error::new(ErrorKind::Busy, "another task is running on this folder"));
+        }
+        self.item_mut(id)
+    }
+
+    pub(super) fn at_path(&self, folder: &Path) -> Option<CollectionId> {
+        self.items.iter().find(|item| item.info.path == folder).map(|item| item.info.id)
+    }
+
+    pub(super) fn library_item(&self, item: &Item) -> LibraryItem {
+        let job = self.busy_with(item.info.id);
+        LibraryItem {
+            status: item.status(job.is_some()),
+            active_job: job.map(|j| j.info.id),
+            shared_with: item.audiences.len() as u32,
+            ..item.info.clone()
+        }
+    }
+
+    /// What a cleanup would remove, of one item or of everything.
+    pub(super) fn cleanup(&self, only: Option<CollectionId>) -> CleanupPreview {
+        let mut preview = CleanupPreview::default();
+        if only.is_none() {
+            preview.temporary_bytes = self.temporary_bytes;
+            preview.freed_bytes = self.temporary_bytes;
+        }
+        for item in self.items.iter().filter(|item| only.is_none_or(|id| id == item.info.id)) {
+            for version in item.versions.iter().filter(|v| is_removable(v)) {
+                preview.freed_bytes += version.kept_bytes;
+                preview.removed_versions.push((item.info.name.clone(), version.title().into()));
+            }
+        }
+        preview
+    }
+
+    /// Without sharing nobody is reachable; everything local goes on.
+    pub(super) fn set_sharing(&mut self, on: bool) {
+        self.settings.sharing_enabled = on;
+        self.me.connection = if on { ConnectionState::Online } else { ConnectionState::Off };
+    }
+
+    pub(super) fn visible_friends(&self) -> Vec<Friend> {
+        let mut friends = self.friends.clone();
+        if !self.settings.sharing_enabled {
+            for friend in &mut friends {
+                friend.presence = Presence::Offline;
+            }
+        }
+        friends
+    }
+
+    pub(super) fn accept(&mut self, invitation: InvitationInfo) -> Result<()> {
+        if invitation.is_expired {
+            return Err(Error::new(ErrorKind::Unauthorized, "this invitation has expired"));
+        }
+        self.set_sharing(true);
+        let member = |device, name: &str, role, is_me| GroupMember {
+            device,
+            name: name.into(),
+            role,
+            presence: Presence::Direct,
+            is_me,
+        };
+        if let Some(name) = invitation.group {
+            if !self.groups.iter().any(|group| group.name == name) {
+                self.groups.push(GroupInfo {
+                    id: id(203),
+                    name,
+                    my_role: invitation.role,
+                    members: vec![
+                        member(invitation.from_device, &invitation.from, Role::Owner, false),
+                        member(self.me.id, "You", invitation.role, true),
+                    ],
+                    shared_items: Vec::new(),
+                });
+            }
+        } else if !self.friends.iter().any(|friend| friend.id == invitation.from_device) {
+            self.friends.push(Friend {
+                id: invitation.from_device,
+                name: invitation.from,
+                presence: Presence::Direct,
+                blocked: false,
+                shared_items: 0,
+                last_seen: None,
+            });
+        }
+        Ok(())
+    }
+
+    /// Lets Ahmad share something new, once the app has been open for a while.
+    pub(super) fn offer_something(&mut self, events: &mut Vec<Event>) {
+        let Some(item) = self.items.iter_mut().find(|item| item.info.name == "Brand Design Kit") else { return };
+        let offer = seed::spring_refresh();
+        events.push(Event::VersionOffered {
+            collection: item.info.id,
+            name: item.info.name.clone(),
+            version: offer.label(),
+            from: "Ahmad".into(),
+        });
+        events.push(Event::ItemChanged(item.info.id));
+        item.versions.insert(0, offer);
+    }
+
+    pub(super) fn profile_mut(&mut self, id: ProfileId) -> Result<(&mut Item, usize)> {
+        self.items
+            .iter_mut()
+            .find_map(|item| {
+                let at = item.profiles.iter().position(|p| p.id == id)?;
+                Some((item, at))
+            })
+            .ok_or_else(not_found)
+    }
+
+    pub(super) fn group_mut(&mut self, id: GroupId) -> Result<&mut GroupInfo> {
+        self.groups.iter_mut().find(|g| g.id == id).ok_or_else(not_found)
+    }
+}
+
+/// What a cleanup may remove: never the installed version, nor a pinned one.
+pub(super) fn is_removable(version: &VersionInfo) -> bool {
+    version.kept_bytes > 0 && !version.pinned && !version.is_current
+}
+
+pub(super) fn name_of(text: &str) -> Result<String> {
+    match text.trim() {
+        "" => Err(Error::new(ErrorKind::Malformed, "a name cannot be empty")),
+        name => Ok(name.into()),
+    }
+}
+
+/// `udm-invite:friend…`, `udm-invite:group…` and `udm-invite:expired…` all work.
+pub(super) fn read_invitation(text: &str) -> Result<InvitationInfo> {
+    let Some(rest) = text.trim().strip_prefix("udm-invite:") else {
+        return Err(Error::new(ErrorKind::Malformed, "an invitation starts with udm-invite:"));
+    };
+    let is_expired = rest.starts_with("expired");
+    Ok(InvitationInfo {
+        from: "Morgan".into(),
+        from_device: seed::device(7),
+        group: rest.starts_with("group").then(|| "Weekend Builders".into()),
+        role: Role::Member,
+        expires: if is_expired { NOW - DAY } else { NOW + DAY },
+        is_expired,
+    })
+}
+
+pub(super) fn title_of(path: &Path) -> String {
+    path.file_name().map_or_else(|| path.display().to_string(), |name| name.to_string_lossy().into_owned())
+}
