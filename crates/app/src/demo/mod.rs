@@ -7,6 +7,7 @@ mod backend;
 mod effects;
 mod history;
 mod imports;
+mod invitations;
 mod jobs;
 mod offers;
 mod seed;
@@ -17,6 +18,8 @@ mod updates;
 mod tests;
 #[cfg(test)]
 mod tests_additions;
+#[cfg(test)]
+mod tests_invitations;
 #[cfg(test)]
 mod tests_offers;
 

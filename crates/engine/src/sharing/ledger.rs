@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
-use udm_core::{BuildId, CollectionId, DeviceId, GroupId, OfferId};
+use udm_core::{BuildId, CollectionId, DeviceId, GroupId, InvitationId, OfferId};
 
 use super::book::Stored;
 use super::facts::Facts;
@@ -32,15 +32,25 @@ impl Stored for Ledger {
 pub(super) enum To {
     Friend(DeviceId),
     Group(GroupId),
+    /// Whoever uses this invitation for a friend, which nobody has yet.
+    Invite(InvitationId),
 }
 
 impl To {
+    pub(super) fn invitation(self) -> Option<InvitationId> {
+        match self {
+            Self::Invite(id) => Some(id),
+            Self::Friend(_) | Self::Group(_) => None,
+        }
+    }
+
     /// Who that is now: a friend who is not blocked, or the others in a group
-    /// this device belongs to.
+    /// this device belongs to. An invitation is nobody yet.
     pub(super) fn people(self, facts: &Facts) -> BTreeSet<DeviceId> {
         let mut people: BTreeSet<DeviceId> = match self {
             To::Friend(device) => facts.friends.contains_key(&device).then_some(device).into_iter().collect(),
             To::Group(id) => facts.my_group(id).into_iter().flat_map(|group| group.members().keys().copied()).collect(),
+            To::Invite(_) => BTreeSet::new(),
         };
         people.retain(|device| *device != facts.me && !facts.blocked.contains(device));
         people
@@ -73,6 +83,8 @@ pub(super) struct Received {
     pub build: BuildId,
     pub text: String,
     pub received: i64,
+    /// The sender says that the version cannot be had from there for now.
+    pub gone: bool,
     /// The version has been installed at some time since.
     pub had: bool,
     /// The user had it fetched after the offer came.

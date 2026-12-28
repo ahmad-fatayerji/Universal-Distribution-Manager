@@ -7,7 +7,7 @@ use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use udm_api::{ErrorKind, Failure, InvitationInfo, JobId, JobState};
+use udm_api::{ErrorKind, Failure, InvitationInfo, InvitationStanding, JobId, JobState};
 
 use super::{DialogView, close_button};
 use crate::panels::people::sharing_is_off;
@@ -116,7 +116,9 @@ impl AcceptInvitationDialog {
 
     fn usable(&self) -> Option<&InvitationInfo> {
         match &self.inspection {
-            Inspection::Invitation(info) if !info.is_expired => Some(info),
+            Inspection::Invitation(info) if !info.is_expired && info.standing == InvitationStanding::Acceptable => {
+                Some(info)
+            }
             _ => None,
         }
     }
@@ -229,6 +231,10 @@ impl AcceptInvitationDialog {
             .gap(dp(16.0))
             .child(div().flex().flex_col().gap(dp(4.0)).child(field).children(problem))
             .map(|body| match &self.inspection {
+                Inspection::Invitation(info) if info.standing != InvitationStanding::Acceptable => {
+                    let (title, why) = not_for_this_pc(info);
+                    body.child(Notice::warning("standing", title).text(why))
+                }
                 Inspection::Invitation(info) if info.is_expired => {
                     let expired = words::day(info.expires).map_or_else(String::new, |day| format!(" on {day}"));
                     body.child(
@@ -242,6 +248,21 @@ impl AcceptInvitationDialog {
                 Inspection::Failed(failure) => body.child(ErrorNotice::new("inspect-failed", failure.clone())),
                 _ => body,
             })
+    }
+}
+
+/// Why an invitation that was read is not one to accept.
+fn not_for_this_pc(info: &InvitationInfo) -> (String, &'static str) {
+    let from = &info.from;
+    match info.standing {
+        InvitationStanding::Own => ("This is your own invitation".into(), "Send it to a friend, it works on their PC."),
+        InvitationStanding::Friend => (format!("You and {from} are friends already"), "There is nothing to accept."),
+        InvitationStanding::Member => {
+            let group = info.group.as_deref().unwrap_or("this group");
+            (format!("You are in {group} already"), "There is nothing to accept.")
+        }
+        InvitationStanding::Blocked => (format!("You have blocked {from}"), "Unblock them first to accept it."),
+        InvitationStanding::Acceptable => (format!("{from} invites you"), ""),
     }
 }
 

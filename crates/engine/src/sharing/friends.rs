@@ -5,14 +5,19 @@ use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use udm_api::{Event, Friend, GroupInfo, GroupMember, Invitation, InvitationInfo, JobKind, JobOutcome, Role};
-use udm_core::{DeviceId, Error, ErrorKind, GroupId, JobId, Result};
+use udm_api::{
+    Event, Friend, GroupInfo, GroupMember, Invitation, InvitationInfo, InvitationStanding, JobKind, JobOutcome, Role,
+};
+use udm_core::{ContentHash, DeviceId, Error, ErrorKind, GroupId, InvitationId, JobId, Result};
 use udm_sharing::{Acceptance, Action, InviteScope, Pairing};
 use udm_storage::{Device, SharedWith};
 
 use super::ledger::To;
 use super::worker::Task;
-use super::{book, devices, enable, exchange, facts, groups, identity, node, offers, partings, refresh, wire};
+use super::{
+    book, devices, enable, exchange, existing_identity, facts, groups, identity, issued, node, offers, partings,
+    refresh, wire,
+};
 use crate::jobs::{self, JobContext, JobSpec};
 use crate::{Inner, now_unix};
 
@@ -166,6 +171,11 @@ fn change_group(engine: &Inner, group: GroupId, action: Action) -> Result<()> {
     Ok(())
 }
 
+/// Takes an invitation into a group back, in the group's history.
+pub(super) fn revoke(engine: &Inner, group: GroupId, secret: ContentHash) -> Result<()> {
+    change_group(engine, group, Action::RevokeInvite { secret })
+}
+
 pub(super) fn set_role(engine: &Inner, group: GroupId, device: DeviceId, role: Role) -> Result<()> {
     // There is one owner, who becomes an administrator by this.
     let action = match role {
@@ -288,21 +298,77 @@ pub(super) fn create_invitation(engine: &Arc<Inner>, group: Option<GroupId>, rol
             invitation
         }
     };
+    let id = InvitationId(invitation.secret_hash().0);
+    let made = Invitation { id, text: invitation.to_text(), expires };
+    issued::keep(engine, &identity, &made, group, if group.is_some() { role } else { Role::Member })?;
     engine.emit(Event::SharingChanged);
-    Ok(Invitation { text: invitation.to_text(), expires })
+    Ok(made)
 }
 
-pub(super) fn inspect_invitation(text: &str) -> Result<InvitationInfo> {
-    let invitation = udm_sharing::Invitation::parse(text)?;
+/// What an invitation is to this device, and what this device calls the sender
+/// or the group. Changes nothing, not even by making a key.
+fn standing(engine: &Inner, invitation: &udm_sharing::Invitation) -> Result<Standing> {
+    let inviter = invitation.inviter();
+    let device = engine.db.device(inviter)?;
+    let me = existing_identity(engine)?.map(|identity| identity.device_id());
+    let group = match invitation.scope() {
+        InviteScope::Friend => None,
+        InviteScope::Group { group, .. } => {
+            let member = |state: &udm_sharing::GroupState| me.is_some_and(|me| state.role(me).is_some());
+            let states = groups::states(engine)?;
+            states.iter().find(|state| state.id() == *group && member(state)).map(|state| state.name().to_owned())
+        }
+    };
+    let friendship = matches!(invitation.scope(), InviteScope::Friend);
+    let standing = match &device {
+        _ if me == Some(inviter) => InvitationStanding::Own,
+        Some(device) if device.blocked => InvitationStanding::Blocked,
+        Some(device) if device.friend && friendship => InvitationStanding::Friend,
+        _ if group.is_some() => InvitationStanding::Member,
+        _ => InvitationStanding::Acceptable,
+    };
+    let known = device.filter(|device| device.friend || device.blocked).map(|device| device.name);
+    Ok(Standing { standing, known, group })
+}
+
+struct Standing {
+    standing: InvitationStanding,
+    /// The name of a friend or a blocked person.
+    known: Option<String>,
+    /// The name of the group, if this device is in it.
+    group: Option<String>,
+}
+
+impl Standing {
+    /// Why it cannot be accepted.
+    fn refusal(&self) -> Option<String> {
+        Some(match self.standing {
+            InvitationStanding::Acceptable => return None,
+            InvitationStanding::Own => "this invitation was made on this computer".into(),
+            InvitationStanding::Friend => {
+                format!("you and {} are friends already", self.known.as_deref().unwrap_or("this person"))
+            }
+            InvitationStanding::Member => {
+                format!("you are in {} already", self.group.as_deref().unwrap_or("this group"))
+            }
+            InvitationStanding::Blocked => "you have blocked the person who made this invitation".into(),
+        })
+    }
+}
+
+pub(super) fn inspect_invitation(engine: &Inner, text: &str) -> Result<InvitationInfo> {
+    let invitation = udm_sharing::Invitation::find(text)?;
+    let standing = standing(engine, &invitation)?;
     let (name, _) = read_hints(invitation.hints());
     let (group, role) = match invitation.scope() {
         InviteScope::Friend => (None, Role::Member),
         InviteScope::Group { name, role, .. } => (wire::clean_name(name), role_out(*role)),
     };
     Ok(InvitationInfo {
-        from: name.unwrap_or_else(|| "Unknown device".into()),
+        from: standing.known.or(name).unwrap_or_else(|| "Unknown device".into()),
         from_device: invitation.inviter(),
-        group,
+        group: standing.group.or(group),
+        standing: standing.standing,
         role,
         expires: invitation.expires_unix(),
         is_expired: invitation.expires_unix() < now_unix(),
@@ -310,19 +376,16 @@ pub(super) fn inspect_invitation(text: &str) -> Result<InvitationInfo> {
 }
 
 pub(super) fn accept_invitation(engine: &Arc<Inner>, text: &str) -> Result<JobId> {
-    let invitation = udm_sharing::Invitation::parse(text)?;
-    let inviter = invitation.inviter();
+    let invitation = udm_sharing::Invitation::find(text)?;
     let refuse = |message: &str| Err(Error::new(ErrorKind::NotPossible, message));
     if invitation.expires_unix() < now_unix() {
         return refuse("this invitation has expired; ask for a new one");
     }
+    // Before anything is made or switched on for it.
+    if let Some(why) = standing(engine, &invitation)?.refusal() {
+        return refuse(&why);
+    }
     let identity = identity(engine)?;
-    if inviter == identity.device_id() {
-        return refuse("this invitation was made on this computer");
-    }
-    if engine.db.device(inviter)?.is_some_and(|device| device.blocked) {
-        return refuse("you have blocked the person who made this invitation");
-    }
     enable(engine)?;
     let (name, _) = read_hints(invitation.hints());
     let subject = match invitation.scope() {
@@ -330,7 +393,8 @@ pub(super) fn accept_invitation(engine: &Arc<Inner>, text: &str) -> Result<JobId
         InviteScope::Friend => name,
     };
     let spec = JobSpec::new(JobKind::Invitation, subject.unwrap_or_else(|| "Invitation".into()));
-    let text = text.to_owned();
+    // The invitation alone, not whatever was pasted around it.
+    let text = invitation.to_text();
     let spec = spec.retry(move |engine| accept_invitation(engine, &text));
     Ok(jobs::start(engine, spec, move |engine, job| {
         accept(engine, &identity, &invitation, job)?;

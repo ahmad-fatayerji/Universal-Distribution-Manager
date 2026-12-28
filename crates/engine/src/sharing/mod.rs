@@ -36,6 +36,7 @@ mod facts;
 mod friends;
 mod groups;
 mod intake;
+mod issued;
 mod ledger;
 mod link;
 mod node;
@@ -58,12 +59,13 @@ use std::sync::{Arc, OnceLock, Weak};
 use parking_lot::{Mutex, RwLock};
 use udm_api::{
     Audience, Channel, ConnectionState, Event, Friend, FriendVersion, GroupInfo, IncomingOffer, Invitation,
-    InvitationInfo, LinkTarget, MyDevice, Offer, OfferAnswer, OfferRequest, PeerRef, Presence, Role, SharePreview,
-    ShareRequest, SharedItem,
+    InvitationInfo, IssuedInvitation, LinkTarget, MyDevice, Offer, OfferAnswer, OfferRequest, PeerRef, Presence, Role,
+    SharePreview, ShareRequest, SharedItem,
 };
 use udm_core::release::SignedBytes;
 use udm_core::{
-    BuildId, CollectionId, DeviceId, Error, ErrorKind, GroupId, JobId, Manifest, OfferId, OpContext, RelPath, Result,
+    BuildId, CollectionId, DeviceId, Error, ErrorKind, GroupId, InvitationId, JobId, Manifest, OfferId, OpContext,
+    RelPath, Result,
 };
 use udm_network::{LandingStore, RemoteBlobs};
 use udm_sharing::{Evidence, Identity, VerifiedRelease};
@@ -86,6 +88,7 @@ pub(crate) struct State {
     me: OnceLock<Weak<Inner>>,
     book: OnceLock<Book>,
     ledger: OnceLock<Book<Ledger>>,
+    issued: OnceLock<Book<issued::Kept>>,
     social: social::State,
     identity: Mutex<Option<Arc<Identity>>>,
     /// `None` until first asked for.
@@ -230,7 +233,8 @@ fn rebuild(engine: &Inner) -> Result<Arc<Facts>> {
 /// Friends, groups, audiences or consent changed.
 fn refresh(engine: &Inner) -> Result<()> {
     let current = rebuild(engine)?;
-    if leave_behind(engine, &current)? {
+    let left = leave_behind(engine, &current)?;
+    if issued::settle(engine)? || left {
         rebuild(engine)?;
     }
     engine.sharing.serving.all_outdated();
@@ -256,7 +260,7 @@ fn leave_behind(engine: &Inner, current: &Facts) -> Result<bool> {
     // any more.
     let over = |collection: CollectionId, to: To| match to {
         To::Group(group) => left(&group) || current.my_group(group).is_some_and(|group| !group.shares(collection)),
-        To::Friend(_) => false,
+        To::Friend(_) | To::Invite(_) => false,
     };
     let offers_ended = offers::retain(engine, |collection, to| !over(collection, to))?;
     if stale.is_empty() {
@@ -297,6 +301,10 @@ fn enable(engine: &Arc<Inner>) -> Result<()> {
 /// is logged and does not keep the app from opening.
 pub(crate) fn on_open(engine: &Arc<Inner>) -> Result<()> {
     _ = engine.sharing.me.set(Arc::downgrade(engine));
+    // Invitations may have expired while the app was closed.
+    if let Err(error) = issued::sweep(engine) {
+        tracing::warn!(%error, "invitations made here could not be looked at");
+    }
     if engine.config.background {
         if let Err(error) = link::resume(engine) {
             tracing::warn!(%error, "a linked item has not taken over the rules of the shared one yet");
@@ -346,6 +354,8 @@ pub(crate) fn item_changed(engine: &Inner, id: CollectionId) {
 /// Whoever changed the versions of an item says so with [`item_changed`].
 pub(crate) fn storage_changed(engine: &Inner) {
     engine.sharing.serving.all_outdated();
+    // Those who were offered a version hear whether it can still be had.
+    engine.sharing.social.outdated();
 }
 
 /// An item left the library; its collection is already gone from the database.
@@ -516,8 +526,20 @@ pub(crate) fn create_invitation(engine: &Inner, group: Option<GroupId>, role: Ro
     friends::create_invitation(&shared(engine)?, group, role)
 }
 
-pub(crate) fn inspect_invitation(_: &Inner, text: &str) -> Result<InvitationInfo> {
-    friends::inspect_invitation(text)
+pub(crate) fn invitations(engine: &Inner) -> Result<Vec<IssuedInvitation>> {
+    issued::list(engine)
+}
+
+pub(crate) fn invitation(engine: &Inner, id: InvitationId) -> Result<Invitation> {
+    issued::text(engine, id)
+}
+
+pub(crate) fn withdraw_invitation(engine: &Inner, id: InvitationId) -> Result<()> {
+    issued::withdraw(engine, id)
+}
+
+pub(crate) fn inspect_invitation(engine: &Inner, text: &str) -> Result<InvitationInfo> {
+    friends::inspect_invitation(engine, text)
 }
 
 pub(crate) fn accept_invitation(engine: &Arc<Inner>, text: &str) -> Result<JobId> {

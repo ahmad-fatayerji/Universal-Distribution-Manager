@@ -37,6 +37,7 @@ impl State {
                 version,
                 available: true,
                 audience: vec![crew],
+                invitation: None,
                 text: Some("This is the build we play on Friday.".into()),
                 made: NOW - 3 * 3_600,
                 // What Robin does follows the upload to Robin, where one runs.
@@ -55,6 +56,7 @@ impl State {
                 version,
                 available: true,
                 audience: vec![Audience::Friend { id: seed::device(2), name: "Alex".into() }],
+                invitation: None,
                 text: None,
                 made: NOW - seed::DAY,
                 people: vec![to(2, OfferState::NotNow)],
@@ -118,6 +120,11 @@ impl State {
     pub(super) fn offers(&self) -> Vec<Offer> {
         let mut offers = self.sent.clone();
         for offer in &mut offers {
+            // Removed since it was offered, to free up space.
+            offer.available = self.items.iter().any(|item| {
+                let here = |version: &VersionInfo| version.is_current || version.kept_bytes > 0;
+                item.info.id == offer.item && item.versions.iter().any(|v| v.build == offer.version.build && here(v))
+            });
             for person in &mut offer.people {
                 let upload = self.jobs.iter().find(|job| {
                     job.info.collection == Some(offer.item)
@@ -174,8 +181,11 @@ impl State {
     }
 
     pub(super) fn offer(&mut self, request: OfferRequest) -> Result<OfferId> {
-        if request.audience.is_empty() || !request.allow_uploads {
+        if (request.audience.is_empty() && request.invitation.is_none()) || !request.allow_uploads {
             return Err(Error::new(ErrorKind::NotPossible, "choose who and allow uploads"));
+        }
+        if let Some(invitation) = request.invitation {
+            self.check_waits(invitation)?;
         }
         let version = self.version_here(request.item, request.build)?.label();
         let name = self.items[self.index(request.item)?].info.name.clone();
@@ -206,8 +216,9 @@ impl State {
                 !request.audience.contains(audience) && !matches!(audience, Audience::Friend { id, .. } if covered(*id))
             });
             offer.people.retain(|person| !covered(person.who.id));
+            offer.invitation = offer.invitation.filter(|waits| Some(*waits) != request.invitation);
         }
-        self.sent.retain(|offer| !offer.audience.is_empty());
+        self.sent.retain(|offer| !offer.audience.is_empty() || offer.invitation.is_some());
         self.clock += 1;
         let id = offer_id(1_000 + self.clock as u128);
         let text: String = request.text.unwrap_or_default().trim().chars().take(MAX_OFFER_TEXT).collect();
@@ -226,6 +237,7 @@ impl State {
             version,
             available: true,
             audience: request.audience,
+            invitation: request.invitation,
             text: Some(text).filter(|text| !text.is_empty()),
             made,
             people: people.collect(),

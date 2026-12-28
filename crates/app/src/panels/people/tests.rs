@@ -200,7 +200,7 @@ async fn an_invitation_is_created_and_copied(cx: &mut TestAppContext) {
     app.press(cx, "enter");
     app.click(cx, "Copy invitation");
     let copied = cx.read_from_clipboard().and_then(|item| item.text()).expect("copied");
-    assert!(copied.starts_with("udm1-friend"), "{copied}");
+    assert!(copied.starts_with("udm1") && copied.len() > 300, "{copied}");
     assert!(app.shows(cx, "Copied"), "the button says so");
 }
 
@@ -241,6 +241,23 @@ async fn an_invitation_is_shown_before_it_is_accepted(cx: &mut TestAppContext) {
     assert_eq!(app.toasts(cx), toasts, "the dialog says it already");
     app.press(cx, "enter");
     assert!(!app.has_dialog(cx), "Enter presses Done");
+}
+
+#[gpui_kit::test]
+async fn an_invitation_that_is_not_for_oneself_cannot_be_accepted(cx: &mut TestAppContext) {
+    let app = open(cx, DemoState::Full).await;
+    let own = app.backend.create_invitation(None, Role::Member).expect("made").text;
+    let cases = [
+        (own.as_str(), "This is your own invitation. Send it to a friend, it works on their PC."),
+        ("udm1-robin", "You and Robin are friends already. There is nothing to accept."),
+        ("udm1-crew", "You are in Friday Crew already. There is nothing to accept."),
+        ("udm1-priya", "You have blocked Priya. Unblock them first to accept it."),
+    ];
+    for (text, said) in cases {
+        app.dialog(cx, Dialog::AcceptInvitation { text: Some(text.into()) });
+        assert!(app.shows(cx, said), "{said}");
+        assert!(app.is_disabled(cx, "Accept invitation"), "{said}");
+    }
 }
 
 #[gpui_kit::test]
@@ -307,7 +324,8 @@ async fn an_invitation_asks_for_a_role_only_in_a_group(cx: &mut TestAppContext) 
     app.click(cx, "Create invitation");
     app.click(cx, "Copy invitation");
     let copied = cx.read_from_clipboard().and_then(|item| item.text()).expect("copied");
-    assert!(copied.contains("Publisher"), "{copied}");
+    let info = app.backend.inspect_invitation(&copied).expect("an invitation");
+    assert_eq!((info.role, info.group.as_deref()), (Role::Publisher, Some("Friday Crew")));
 }
 
 #[gpui_kit::test]

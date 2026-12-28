@@ -25,7 +25,7 @@ use super::ledger::{Installed, Received};
 use super::node::{self, Running};
 use super::wire::{self, Reply, Request, Social, WireAnswer, WireOffer};
 use super::worker::Task;
-use super::{book, exchange, facts, ledger, offers};
+use super::{book, exchange, facts, ledger, offers, serve};
 use crate::items::ItemRecord;
 use crate::{Inner, items, jobs, now_unix, versions};
 
@@ -327,10 +327,18 @@ impl<'a> Here<'a> {
                 collection: sent.collection,
                 build: sent.build,
                 text: sent.text.clone(),
+                gone: false,
             });
             let received = ledger.received.iter().rev().filter(|offer| offer.from == device);
             (sent.collect::<Vec<_>>(), received.take(wire::MAX_OFFERS).cloned().collect::<Vec<_>>())
         })?;
+        let mut offers = offers;
+        // Only while the engine is open; closing, nothing is prepared any more.
+        if let Some(shared) = engine.sharing.engine() {
+            for offer in &mut offers {
+                offer.gone = !serve::offering(&shared, offer.collection)?.has(offer.build);
+            }
+        }
         let gives = book(engine).read(|records| records.offered.get(&device).cloned().unwrap_or_default())?;
         let tellable = |id: CollectionId| self.tells && current.in_common(device, id, gives.contains(&id));
         let mut social = Social { offers, ..Social::default() };
@@ -436,7 +444,7 @@ fn apply(engine: &Inner, device: DeviceId, social: Social) -> Result<bool> {
             let same = |seen: &Received| (seen.collection, seen.build) == (offer.collection, offer.build);
             let text = wire::clean_text(&offer.text);
             mine.push(match kept.iter().position(same) {
-                Some(at) => Received { theirs: offer.id, text, ..kept.swap_remove(at) },
+                Some(at) => Received { theirs: offer.id, text, gone: offer.gone, ..kept.swap_remove(at) },
                 None => {
                     new = true;
                     Received {
@@ -447,6 +455,7 @@ fn apply(engine: &Inner, device: DeviceId, social: Social) -> Result<bool> {
                         build: offer.build,
                         text,
                         received: now,
+                        gone: offer.gone,
                         had: false,
                         fetched: false,
                         not_now: false,
@@ -572,7 +581,7 @@ pub(super) fn send(engine: &Inner, running: &Running, device: DeviceId) -> Resul
 /// Says once that an offer has arrived, as soon as there is something to show.
 pub(super) fn announce_arrivals(engine: &Inner) -> Result<()> {
     let waiting = ledger(engine).read(|ledger| {
-        let waiting = ledger.received.iter().filter(|offer| !offer.announced);
+        let waiting = ledger.received.iter().filter(|offer| !offer.announced && !offer.gone);
         waiting.cloned().collect::<Vec<_>>()
     })?;
     let mut described = HashMap::new();

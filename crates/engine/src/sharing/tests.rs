@@ -449,7 +449,7 @@ fn answers(offer: OfferId, answer: wire::WireAnswer) -> wire::Social {
 
 /// An offer from somebody else.
 fn offers_this(item: CollectionId, build: BuildId, text: &str) -> wire::Social {
-    let offer = wire::WireOffer { id: OfferId::new(), collection: item, build, text: text.into() };
+    let offer = wire::WireOffer { id: OfferId::new(), collection: item, build, text: text.into(), gone: false };
     wire::Social { offers: vec![offer], ..wire::Social::default() }
 }
 
@@ -464,7 +464,14 @@ fn build_of(test: &TestEngine, item: CollectionId) -> BuildId {
 
 fn offer_to(test: &TestEngine, item: CollectionId, audience: Audience) -> OfferId {
     let build = build_of(test, item);
-    let request = udm_api::OfferRequest { item, build, audience: vec![audience], text: None, allow_uploads: true };
+    let request = udm_api::OfferRequest {
+        item,
+        build,
+        audience: vec![audience],
+        invitation: None,
+        text: None,
+        allow_uploads: true,
+    };
     test.engine.offer(request).unwrap()
 }
 
@@ -551,6 +558,7 @@ fn a_flood_of_offers_costs_next_to_nothing() {
             collection: CollectionId::new(),
             build: BuildId([1; 32]),
             text: "x".repeat(280),
+            gone: false,
         };
         wire::Social { offers: (0..count).map(offer).collect(), ..wire::Social::default() }
     };
@@ -723,8 +731,13 @@ fn members_who_are_no_friends_cannot_fill_the_records() {
     let friend = facts(alex.inner()).unwrap().friends.contains_key(&eve_id);
     assert!(!friend);
 
-    let one =
-        |collection| wire::WireOffer { id: OfferId::new(), collection, build: BuildId([1; 32]), text: String::new() };
+    let one = |collection| wire::WireOffer {
+        id: OfferId::new(),
+        collection,
+        build: BuildId([1; 32]),
+        text: String::new(),
+        gone: false,
+    };
     // One item twice, one that is not the group's, and more than there is room for.
     let mut offers = vec![one(items[0]), one(items[0]), one(CollectionId::new())];
     offers.extend(items[1..].iter().copied().map(one));
@@ -801,8 +814,14 @@ fn there_is_room_for_a_new_offer_once_an_old_one_is_answered() {
             }
         })
         .unwrap();
-    let request =
-        || udm_api::OfferRequest { item, build, audience: vec![to_friend(sam)], text: None, allow_uploads: true };
+    let request = || udm_api::OfferRequest {
+        item,
+        build,
+        audience: vec![to_friend(sam)],
+        invitation: None,
+        text: None,
+        allow_uploads: true,
+    };
     assert_eq!(alex.engine.offer(request()).unwrap_err().kind(), ErrorKind::NotPossible);
     ledger(alex.inner()).change(|ledger| ledger.sent[5].answered = Some(now_unix())).unwrap();
     alex.engine.offer(request()).unwrap();
