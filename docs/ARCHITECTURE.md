@@ -199,13 +199,13 @@ Repositories on `Database` cover collections, installations, builds and manifest
 | `packages` | Add-ons and profiles |
 | `patches` | Creating patches between any two local versions, inspecting them, version information files |
 | `keeping` | Retention, ownership of stored chunks, clean-up, storage overview |
-| `sharing` | Identity, friends, groups, invitations, sharing, the `Host` for peers, exchange of offers and metadata |
+| `sharing` | Identity, friends, groups, invitations, sharing, offers of one version and their answers, the `Host` for peers, exchange of metadata |
 | `settings`, `app_update`, `diagnostics` | As named |
 | `files` | Replacing and reading the few small files that are not in the database |
 
 Conventions, lock order and the steps of each use case are in `crates/engine/README.md`.
 
-**Where things are.** The database holds everything that is recorded about items, versions, people and jobs. Beside it, in `data_dir`: `folders/` (what has to be known about a folder that no longer holds what was installed), `outside/` (running updates of folders that are not in the library), `sharing.dat` (addresses, invitations, trust, and who still has to be told something), `app-update.json` and `speeds.json` (measured write and download speed, for estimates; may be lost). They belong together and are moved or backed up together. In `cache_dir` only the kept versions are not replaceable.
+**Where things are.** The database holds everything that is recorded about items, versions, people and jobs. Beside it, in `data_dir`: `folders/` (what has to be known about a folder that no longer holds what was installed), `outside/` (running updates of folders that are not in the library), `sharing.dat` (addresses, invitations, trust, and who still has to be told something), `offers.dat` (offers made and received, their answers, and what friends have installed), `app-update.json` and `speeds.json` (measured write and download speed, for estimates; may be lost). They belong together and are moved or backed up together. In `cache_dir` only the kept versions are not replaceable.
 
 **Tracked files.** The rules of an item say what a scan leaves out. The files of the installed version and of its add-ons are tracked even if a rule matches them (`ScopeMatcher::including`): a version from before the rule, or from somebody without it, would otherwise look damaged as soon as it is installed.
 
@@ -243,12 +243,18 @@ On start, and before any job that relies on what is recorded, an *Applying* inte
 
 **Add-ons and block size.** `package::compose` needs equal chunking. Before composing, packages that were cut differently go through `Package::rechunked`.
 
+**Offers of a version.** An offer adds no second kind of sharing. It names one complete version and an audience; while it is open, `facts` lets the people in that audience download the item, and only the versions offered to them (`Facts::only` narrows the card, the offers, the file lists and the blocks). Nothing is written to the sharing audiences of the item, so taking the offer back takes the access with it, also in the middle of a download. A group only takes content from a member for an item that is in its history, so offering to a group adds the item there, and the last offer to go takes it out again. An offer ends when it is taken back, two weeks after everyone has answered, when a newer offer of the item reaches the same people, or with the friendship, the membership or the item.
+
+**Offers, answers and installed versions** travel as one message, `Social`, over the connection that the exchange uses. Each message holds everything the sender has to say to that one device and replaces the one before, so nothing is queued for somebody who is away, and a lost, repeated or late message changes nothing (it carries a run number and a count, and older ones are ignored). The answering device replies with its own. What a device says is only ever about itself: answers are kept for offers that were made to it, and are never passed on, so members of a group do not learn each other's. The versions installed are told only for items the two share, not at all with sharing off or with the setting `tell_installed_version` off. Messages, texts and lists are bounded, and a device that sends too many is told to wait. An app from before this answers that it could not read the message while it still reads the others; it is then shown as too old to answer, and sharing with it works as before. A state on the sender's side (`has it`) is only shown, never used to decide anything.
+
+**Estimating a patch** (`patches::estimate`) compares two file lists that are here and reads no file: the blocks of the new version that the old one does not have. It does not know about compression or the finer matching of the patch format, and says `None` for a folder that has not been scanned as it is now.
+
 ### udm-sharing, udm-network, udm-integrations, udm-updater
 
 Used only by `udm-engine`. Their public interface is documented in each crate's `lib.rs`.
 
 - **sharing**: device identity in the OS credential store; signed release records; groups as hash-linked signed logs with roles and revocation; invitations; `may_download(device, collection)` and similar decisions.
-- **network**: iroh endpoints, mDNS on the local network (`iroh-mdns-address-lookup`, only while sharing and the setting are on), one versioned protocol, a `Host` trait that authorises every request, multi-source download with resume into any `LandingStore`. `Settings::port` asks for the port of the last run, so that friends find the device again without a relay; if it is taken, any other is used. `Node::has_relay` tells whether a relay is connected.
+- **network**: iroh endpoints, mDNS on the local network (`iroh-mdns-address-lookup`, only while sharing and the setting are on), one versioned protocol, a `Host` trait that authorises every request (`manifest_for` and `blobs_for` let it give one device less than another), multi-source download with resume into any `LandingStore`. `Settings::port` asks for the port of the last run, so that friends find the device again without a relay; if it is taken, any other is used. `Node::has_relay` tells whether a relay is connected.
 - **integrations**: Steam discovery, version detection (launcher, executable resource, version files), folder watching with a settle period.
 - **updater**: signed application releases, verified before a separate small executable swaps the files. The app calls `confirm_started` at every start, once its data is open, and ends or pauses all jobs before it hands over.
 
