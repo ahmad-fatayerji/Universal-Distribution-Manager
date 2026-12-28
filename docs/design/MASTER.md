@@ -71,6 +71,13 @@ Nothing below 12. Sentence case everywhere. Text scale setting multiplies all of
 - When somebody has something different, offer both directions with equal weight: *Share my version* and *Receive this version*. Do not preselect the newer one.
 - Conflicting names or dates show as a quiet notice with "Choose which is right"; they never block an update.
 
+## Profiles and add-ons
+
+- The Profiles tab lists *Original files* first, then the user's profiles, as a single choice. The active one is marked. Choosing another opens the normal preview ("Switch to *HD textures*"), which says how little has to be written.
+- A profile shows its add-ons as rows with a switch, in order, with "used instead of …" where two change the same file. Changing a switch on the active profile shows one *Apply changes* button; nothing changes on disk before that.
+- An add-on that does not fit the installed version has its switch off and disabled, with the reason and what to do in one sentence. One that touches protected files says so and offers only *Remove*.
+- After an update, a notice names add-ons that were switched off, with *Review*.
+
 ## States every screen needs
 
 1. **Empty**: one sentence about what will be here, one button to get there.
@@ -91,7 +98,8 @@ Nothing below 12. Sentence case everywhere. Text scale setting multiplies all of
 | Keep previous versions | Retention policy |
 | Free up space | Garbage collection |
 | Already on this PC / To download | Reused chunks / payload |
-| Patch | Package, delta file |
+| Add-on | Package, overlay |
+| Patch | Delta file |
 
 Buttons are verbs that say what happens: "Receive this version", "Keep my files", not "OK" or "Yes". Numbers are honest: if an update needs almost the full size, say so.
 

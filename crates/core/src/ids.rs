@@ -46,6 +46,10 @@ uuid_id!(
     ProfileId
 );
 uuid_id!(
+    /// A stored set of file changes that profiles can use.
+    PackageId
+);
+uuid_id!(
     /// A private sharing group.
     GroupId
 );

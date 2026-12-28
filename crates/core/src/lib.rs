@@ -11,6 +11,7 @@ pub mod hash;
 pub mod ids;
 pub mod limits;
 pub mod manifest;
+pub mod package;
 pub mod path;
 pub mod plan;
 pub mod progress;

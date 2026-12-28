@@ -53,30 +53,83 @@ pub struct CleanupPreview {
     pub temporary_bytes: u64,
 }
 
+/// A stored set of changes, shown as "Add-on". It is kept on its own, whatever
+/// happens to the item's version, and any number of profiles can use it.
+#[derive(Debug, Clone)]
+pub struct PackageInfo {
+    pub id: PackageId,
+    pub name: String,
+    pub version: Option<String>,
+    pub notes: String,
+    pub added: u64,
+    pub replaced: u64,
+    pub removed: u64,
+    pub stored_bytes: u64,
+    pub fit: PackageFit,
+    pub used_by: Vec<ProfileId>,
+}
+
+/// Whether an add-on can be used with the installed version.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PackageFit {
+    Fits,
+    /// Files it was made for are different now. It stays stored but off.
+    DoesNotFit {
+        examples: Vec<RelPath>,
+        count: u64,
+    },
+    /// Touches licensing, anti-cheat or system files; can never be enabled.
+    Protected {
+        examples: Vec<RelPath>,
+    },
+}
+
+/// A named combination of add-ons. The original files are the profile `None`.
 #[derive(Debug, Clone)]
 pub struct ProfileInfo {
     pub id: ProfileId,
     pub name: String,
     pub is_active: bool,
-    pub added: u64,
-    pub replaced: u64,
-    pub removed: u64,
-    pub stored_bytes: u64,
-    /// Set when the item was updated since the profile was made.
-    pub conflict: Option<String>,
+    /// In order; where two change the same file, the later one wins.
+    pub packages: Vec<ProfilePackage>,
+    /// The folder does not match the profile's current settings yet. Apply with
+    /// [`UpdateSource::Profile`].
+    pub needs_apply: bool,
+    pub overlaps: Vec<PackageOverlap>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ProfilePackage {
+    pub package: PackageId,
+    pub enabled: bool,
+    /// Was enabled, but switched off because it no longer fits after an update.
+    pub switched_off_by_update: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PackageOverlap {
+    pub first: PackageId,
+    /// Later in the list, so its files are used.
+    pub used: PackageId,
+    pub files: u64,
+    pub examples: Vec<RelPath>,
 }
 
 #[derive(Debug, Clone)]
-pub struct CreateProfile {
+pub struct ImportPackage {
     pub item: CollectionId,
     pub name: String,
-    pub from: ProfileSource,
+    pub from: PackageSource,
 }
 
 #[derive(Debug, Clone)]
-pub enum ProfileSource {
-    /// The item's folder as it is now, compared with the installed version.
-    CurrentChanges,
-    /// A modified copy elsewhere.
+pub enum PackageSource {
+    /// A folder whose files are laid over the original ones.
     Folder(std::path::PathBuf),
+    /// A complete, modified copy of the item. Missing files count as removed.
+    ModifiedCopy(std::path::PathBuf),
+    /// What is different in the item's own folder right now.
+    CurrentChanges,
+    /// An add-on file exported by this app.
+    File(std::path::PathBuf),
 }

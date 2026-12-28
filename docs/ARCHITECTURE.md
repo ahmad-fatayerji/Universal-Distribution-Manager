@@ -30,6 +30,8 @@ Crates on one level do not depend on each other, except that `patch` and `transa
 | `BuildId` | Identity of the content: BLAKE3 over paths, sizes and file hashes. Not affected by chunk sizes, attributes, timestamps, empty folders, names or dates |
 | `VersionClaim` | An attributed statement about a build: number, name, release date, notes |
 | `VersionGraph` | Known order between builds, always acyclic. Signed predecessor links outrank statements by people |
+| `Package` | An add-on: added, replaced and removed files, stored on its own with the hashes of the originals it was made for |
+| `package::compose` | Base version + enabled packages of a profile = an ordinary target `Manifest` |
 | `UpdatePlan` | How each differing file is rebuilt from local ranges and blobs |
 | `BlobRef`, `BlobSource`, `BlobSink` | Hash-addressed bytes and who can provide or store them |
 
@@ -41,6 +43,15 @@ scan -> managed_base ----------+
 known target manifest ---------+                      ^
                                                       | BlobSource: patch | peers | history | other folder
 ```
+
+### Profiles
+
+A profile is an ordered list of packages, each on or off. There is no separate patching engine:
+
+1. **Enable, disable, switch**: `target = compose(base version, enabled packages)`, then the normal plan, preview and transaction. Originals that a package replaces or removes are captured in the chunk store under the owner *profile originals* before the commit, so returning to the original files works offline even with *Latest version only*.
+2. **Update of the base**: the recorded base version and the active profile are two separate facts. `compatible(new base, enabled packages)` decides which packages stay; the target is `compose(new base, those)`. The others are switched off, kept in storage, and named in the preview.
+3. **Matching with others** always uses the base version. A folder with an active profile still counts as having its base version, and only base files are offered to others.
+4. Packages that touch protected components can be stored and inspected but `compose` refuses them.
 
 ## Crate interfaces
 
@@ -152,7 +163,7 @@ Work happens in `<root>/.udm/`, on the same volume, so that commits are renames.
 pub struct Database;     // open(path): WAL, versioned migrations with a backup before each
 pub struct ChunkStore;   // open(folder, &Database): BlobSource + BlobSink, pack files, reference-counted owners
 pub mod retention;       // pure: which versions a policy keeps
-pub mod profiles;        // Overlay { added, replaced, removed }: diff(base, modified), apply(base, overlay) -> Manifest
+pub mod packages;        // stored packages and profiles; content is owned by the package in the ChunkStore
 ```
 
 Repositories on `Database` cover collections, installations, builds and manifests, version claims and relations, kept versions, profiles, release records, peers and which builds they have, jobs, and settings.

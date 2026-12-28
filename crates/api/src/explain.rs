@@ -65,6 +65,11 @@ pub fn describe(kind: ErrorKind) -> (&'static str, &'static str, bool) {
             "Your folder does not match the version this patch starts from. Ask for a patch made for your version.",
             false,
         ),
+        ErrorKind::ProtectedComponent => (
+            "This would change protected files",
+            "It replaces files that belong to licensing, anti-cheat or Windows. This app does not install such changes.",
+            false,
+        ),
         ErrorKind::Conflict => {
             ("Some of your files were changed", "Choose whether to keep your copies or replace them.", false)
         }

@@ -35,8 +35,8 @@ pub use versions::*;
 
 pub use udm_core::release::Channel;
 pub use udm_core::{
-    BuildId, CalendarDate, CollectionId, Confidence, DeviceId, Error, ErrorKind, GroupId, JobId, Phase, ProfileId,
-    Progress, RelPath, Relationship, ReleaseId, Result, TransactionId,
+    BuildId, CalendarDate, CollectionId, Confidence, DeviceId, Error, ErrorKind, GroupId, JobId, PackageId, Phase,
+    ProfileId, Progress, RelPath, Relationship, ReleaseId, Result, TransactionId,
 };
 
 /// Seconds since the Unix epoch.

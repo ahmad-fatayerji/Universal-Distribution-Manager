@@ -12,7 +12,8 @@ pub enum UpdateSource {
     /// Any known version, kept on this device or offered by others. Newer,
     /// older and unrelated versions are all fine; the user decides.
     Version { item: CollectionId, build: BuildId },
-    /// `None` returns to the original, unmodified files.
+    /// Applies the profile's enabled add-ons to the installed version. `None`
+    /// returns to the original, unmodified files.
     Profile { item: CollectionId, profile: Option<ProfileId> },
     /// Undo local modifications to tracked files.
     Restore { item: CollectionId },
@@ -48,6 +49,9 @@ pub struct UpdatePreview {
     pub modified: ChangeList,
     pub removed: ChangeList,
     pub moved: ChangeList,
+    /// Add-ons of the active profile that do not fit the new version. They will
+    /// be switched off and stay stored.
+    pub dropped_packages: Vec<String>,
     pub conflicts: Vec<Conflict>,
     /// Names of running programs that hold affected files open.
     pub blocked_by: Vec<String>,

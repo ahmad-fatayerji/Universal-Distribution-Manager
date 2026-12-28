@@ -15,7 +15,7 @@ pub enum JobKind {
     SwitchVersion,
     SwitchProfile,
     CreatePatch,
-    CreateProfile,
+    ImportPackage,
     Share,
     CleanUp,
     Recovery,
@@ -79,6 +79,7 @@ pub enum JobOutcome {
     Preview(Box<UpdatePreview>),
     Installed(InstallSummary),
     PatchCreated(PatchSummary),
+    PackageImported(PackageId),
     Exported(PathBuf),
     CleanedUp { freed_bytes: u64 },
 }

@@ -77,14 +77,24 @@ pub trait Backend: Send + Sync + 'static {
     fn preview_cleanup(&self, id: Option<CollectionId>) -> Result<CleanupPreview>;
     fn clean_up(&self, id: Option<CollectionId>) -> Result<JobId>;
 
-    // --- Profiles ----------------------------------------------------------
+    // --- Profiles and add-ons ---------------------------------------------
+
+    fn packages(&self, id: CollectionId) -> Result<Vec<PackageInfo>>;
+    /// Stores an add-on without enabling it. Completes with
+    /// [`JobOutcome::PackageImported`].
+    fn import_package(&self, request: ImportPackage) -> Result<JobId>;
+    fn export_package(&self, id: PackageId, output: &Path) -> Result<JobId>;
+    /// Fails with [`ErrorKind::Busy`] while the active profile uses it.
+    fn delete_package(&self, id: PackageId) -> Result<()>;
 
     fn profiles(&self, id: CollectionId) -> Result<Vec<ProfileInfo>>;
-    /// Captures the difference between the base version and a modified folder.
-    fn create_profile(&self, request: CreateProfile) -> Result<JobId>;
+    fn create_profile(&self, id: CollectionId, name: &str, packages: &[PackageId]) -> Result<ProfileId>;
+    /// Changes which add-ons a profile uses and in which order. Files change
+    /// only when the profile is applied through a preview, like any update.
+    fn set_profile_packages(&self, id: ProfileId, packages: Vec<(PackageId, bool)>) -> Result<()>;
     fn duplicate_profile(&self, id: ProfileId, name: &str) -> Result<ProfileId>;
     fn rename_profile(&self, id: ProfileId, name: &str) -> Result<()>;
-    /// Fails with [`ErrorKind::Busy`] for the active profile.
+    /// Fails with [`ErrorKind::Busy`] for the active profile. Add-ons stay.
     fn delete_profile(&self, id: ProfileId) -> Result<()>;
 
     // --- Friends, groups and sharing --------------------------------------

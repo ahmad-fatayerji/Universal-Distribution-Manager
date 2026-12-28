@@ -32,6 +32,8 @@ pub enum ErrorKind {
     UnsafePath,
     /// The patch or release does not apply to this folder.
     IncompatibleBase,
+    /// The change would touch licensing, anti-cheat or platform protection.
+    ProtectedComponent,
     /// Local changes would be overwritten.
     Conflict,
     /// Data needed to finish is not available from any source.
