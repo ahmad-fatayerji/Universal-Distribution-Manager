@@ -7,7 +7,7 @@ use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use udm_api::{ErrorKind, Failure, InvitationInfo, InvitationStanding, JobId, JobState};
+use udm_api::{ErrorKind, Failure, InvitationInfo, InvitationStanding, JobId, JobState, MAX_INVITATION_MESSAGE};
 
 use super::{DialogView, close_button};
 use crate::panels::people::sharing_is_off;
@@ -80,6 +80,13 @@ impl AcceptInvitationDialog {
     }
 
     fn set_text(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        if text.len() > MAX_INVITATION_MESSAGE {
+            // Nor into the field, which would be busy with it for long.
+            self._inspecting = None;
+            self.inspection = Inspection::Damaged;
+            cx.notify();
+            return;
+        }
         self.input.update(cx, |input, cx| input.set_value(text.trim().to_string(), window, cx));
         // Setting a value from code tells nobody.
         self.inspect(cx);
@@ -105,7 +112,9 @@ impl AcceptInvitationDialog {
             |dialog, result, cx| {
                 dialog.inspection = match result {
                     Ok(info) => Inspection::Invitation(info),
-                    Err(failure) if failure.kind == ErrorKind::Malformed => Inspection::Damaged,
+                    Err(failure) if matches!(failure.kind, ErrorKind::Malformed | ErrorKind::LimitExceeded) => {
+                        Inspection::Damaged
+                    }
                     Err(failure) => Inspection::Failed(failure),
                 };
                 cx.notify();

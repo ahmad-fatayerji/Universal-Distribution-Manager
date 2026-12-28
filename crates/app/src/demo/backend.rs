@@ -624,6 +624,7 @@ impl Backend for DemoBackend {
         self.change(|s, events| {
             // A block outlives the friendship.
             s.friends.retain(|f| f.id != device || f.blocked);
+            s.forget_used_by(device);
             events.push(Event::SharingChanged);
             Ok(())
         })

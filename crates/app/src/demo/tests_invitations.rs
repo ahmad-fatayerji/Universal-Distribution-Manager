@@ -96,6 +96,10 @@ fn an_offer_goes_to_whoever_uses_the_invitation_it_waits_for() {
     assert_eq!(used.used_by.map(|by| by.id), Some(who.id));
     assert_eq!(backend.invitation(made.id).unwrap_err().kind(), ErrorKind::NotFound);
     assert_eq!(backend.withdraw_invitation(made.id).unwrap_err().kind(), ErrorKind::NotPossible);
+
+    backend.remove_friend(who.id).unwrap();
+    assert!(backend.invitations().unwrap().iter().all(|invitation| invitation.id != made.id));
+    assert_eq!(standing(&backend, &made.text), InvitationStanding::Own, "it stays one's own");
 }
 
 #[test]

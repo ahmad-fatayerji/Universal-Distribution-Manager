@@ -244,6 +244,25 @@ async fn an_invitation_is_shown_before_it_is_accepted(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+async fn a_whole_chat_message_can_be_pasted_and_a_huge_one_changes_nothing(cx: &mut TestAppContext) {
+    let app = open(cx, DemoState::Full).await;
+    let own = app.backend.create_invitation(None, Role::Member).expect("made").text;
+    app.dialog(cx, Dialog::AcceptInvitation { text: None });
+    let paste = |cx: &mut TestAppContext, text: String| {
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        app.click(cx, "Paste");
+    };
+    // The field has one line, so that the words end up right beside it.
+    paste(cx, format!("Paste invitation:\n{own}\nsee you"));
+    assert!(app.shows(cx, "This is your own invitation. Send it to a friend, it works on their PC."));
+    paste(cx, "udm1-friend ".repeat(1 << 18));
+    assert!(app.is_disabled(cx, "Accept invitation"));
+    assert!(!app.shows(cx, "This is your own invitation. Send it to a friend, it works on their PC."));
+    paste(cx, "Hello,\nudm1-friend\nbye".into());
+    assert!(!app.is_disabled(cx, "Accept invitation"));
+}
+
+#[gpui_kit::test]
 async fn an_invitation_that_is_not_for_oneself_cannot_be_accepted(cx: &mut TestAppContext) {
     let app = open(cx, DemoState::Full).await;
     let own = app.backend.create_invitation(None, Role::Member).expect("made").text;

@@ -9,7 +9,6 @@ use super::state::{State, not_found};
 
 /// As long as the engine's.
 const DAYS: i64 = 7;
-const MAX_MESSAGE_BYTES: usize = 64 * 1024;
 /// Characters after `udm1`, about as many as a real one has.
 const LENGTH: usize = 420;
 /// Seconds of work until somebody uses an invitation made in the app.
@@ -136,6 +135,11 @@ impl State {
         Ok(())
     }
 
+    /// What somebody used goes with them.
+    pub(super) fn forget_used_by(&mut self, device: DeviceId) {
+        self.invites.retain(|invite| invite.info.used_by.as_ref().is_none_or(|by| by.id != device));
+    }
+
     pub(super) fn awaits_somebody(&self) -> bool {
         self.invites.iter().any(|invite| invite.used_in.is_some())
     }
@@ -183,7 +187,7 @@ impl State {
 
     /// Reads a pasted text and says what it is to the sample world.
     pub(super) fn read_invitation(&self, message: &str) -> Result<InvitationInfo> {
-        if message.len() > MAX_MESSAGE_BYTES {
+        if message.len() > MAX_INVITATION_MESSAGE {
             return Err(Error::new(ErrorKind::LimitExceeded, "this text is too long to hold an invitation"));
         }
         let lower = message.to_ascii_lowercase();
