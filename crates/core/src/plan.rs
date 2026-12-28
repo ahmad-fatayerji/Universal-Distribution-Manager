@@ -3,6 +3,8 @@
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
+use crate::codec::Fields;
+use crate::limits::MAX_FILES;
 use crate::{BlobRef, BuildId, ContentHash, Error, FileEntry, Manifest, RelPath, Result};
 
 /// Where the next bytes of a rebuilt file come from.
@@ -48,6 +50,31 @@ pub enum FilePlan {
 }
 
 impl FilePlan {
+    /// The numbers are those serde gives the variants. `entries` are the target
+    /// files that have not been planned yet.
+    fn read<'m>(fields: &mut Fields, entries: &mut impl Iterator<Item = &'m FileEntry>) -> Result<Self> {
+        let (kind, path): (u32, RelPath) = fields.next()?;
+        let entry = entries
+            .find(|entry| entry.path == path)
+            .ok_or_else(|| Error::malformed(format!("{path} is not in the new version, or not in its place")))?;
+        match kind {
+            0 => Ok(Self::CopyOf { path, source: fields.next()? }),
+            1 => {
+                let count = fields.count(entry.chunks.len())?;
+                let mut segments = Vec::with_capacity(count);
+                for _ in 0..count {
+                    segments.push(fields.next()?);
+                }
+                Ok(Self::Assemble { path, segments })
+            }
+            2 => {
+                let (source, source_hash, codec, delta) = fields.next()?;
+                Ok(Self::Delta { path, source, source_hash, codec, delta })
+            }
+            _ => Err(Error::malformed(format!("{path}: unknown instructions"))),
+        }
+    }
+
     pub fn path(&self) -> &RelPath {
         match self {
             Self::CopyOf { path, .. } | Self::Assemble { path, .. } | Self::Delta { path, .. } => path,
@@ -94,6 +121,25 @@ pub struct UpdatePlan {
 }
 
 impl UpdatePlan {
+    /// Reads an untrusted plan that leads to `target`. No plan needs more pieces
+    /// for a file than the file has chunks, so that a plan cannot take more
+    /// memory than the manifest already does. Still to be validated.
+    pub fn read(fields: &mut Fields, target: &Manifest) -> Result<Self> {
+        let (base, to) = fields.next()?;
+        let count = fields.count(target.files.len())?;
+        let mut files = Vec::with_capacity(count);
+        let mut entries = target.files.iter();
+        for _ in 0..count {
+            files.push(FilePlan::read(fields, &mut entries)?);
+        }
+        let count = fields.count(MAX_FILES)?;
+        let mut removals = Vec::new();
+        for _ in 0..count {
+            removals.push(fields.next()?);
+        }
+        Ok(Self { base, target: to, files, removals, stats: fields.next()? })
+    }
+
     pub fn is_noop(&self) -> bool {
         self.files.is_empty() && self.removals.is_empty() && self.base == self.target
     }
@@ -184,6 +230,9 @@ fn validate_file(plan: &FilePlan, entry: &FileEntry, base: &Manifest) -> Result<
             }
         }
         FilePlan::Assemble { segments, .. } => {
+            if segments.len() > entry.chunks.len() {
+                return Err(bad("more pieces than the file has"));
+            }
             let mut total = 0u64;
             // Neighbouring segments mostly come from the same file.
             let mut last: Option<&FileEntry> = None;

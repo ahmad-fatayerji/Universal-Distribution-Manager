@@ -130,7 +130,7 @@ Before allocating for anything, and before any payload byte is read:
 4. The metadata hash, record magic, version and checksum; unpacking stops at `meta_raw_len`.
 5. Each block: `0 < stored_len <= raw_len <= 256 MiB`; `raw_len <= 8 MiB` if it holds several blobs; `raw_len <= 40000 * stored_len + 64 KiB`; at least one blob.
 6. Each blob: not empty, not listed twice; the blobs of a block add up to its `raw_len`; all blobs are assigned; the blocks end exactly at `meta_offset`.
-7. Patch: the manifest is valid; claims (at most 256) are about the base or target build; the plan names that base and target, is in path order, builds only files of the target, with the right total size, from blobs that the table holds.
+7. Patch: the manifest is valid; claims (at most 256) are about the base or target build; the plan names that base and target, is in path order, builds only files of the target, with the right total size, from blobs that the table holds. A plan has at most as many pieces for a file as the file has chunks. A writer never needs more, and since the manifest comes first, a reader refuses a longer list by its count: pieces take five bytes in a patch and far more in memory. Lists of files, folders and changes are refused beyond 4,000,000 in the same way.
 8. Add-on: the package is valid and the content of every added or replaced file is present.
 
 A block's hash is verified before it is unpacked, and a blob's hash every time it is read. A plan is only returned for a local folder after `UpdatePlan::validate` against that folder's manifest. Rebuilt files are verified against the target manifest by the component that writes them.

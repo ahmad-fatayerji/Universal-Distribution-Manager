@@ -5,6 +5,7 @@ use std::collections::HashSet;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
+use crate::codec::at_most;
 use crate::limits::{MAX_CHUNKS, MAX_FILE_BYTES, MAX_FILES, MAX_PATH_BYTES};
 use crate::{BuildId, ChunkingParams, ContentHash, Error, ErrorKind, Hasher, RelPath, Result, names};
 
@@ -57,9 +58,11 @@ impl FileEntry {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Manifest {
     pub chunking: ChunkingParams,
+    #[serde(deserialize_with = "at_most::<MAX_FILES, _, _>")]
     pub files: Vec<FileEntry>,
     /// Folders without any tracked file. Created on install; not part of the
     /// identity, because programs create and remove such folders as they run.
+    #[serde(deserialize_with = "at_most::<MAX_FILES, _, _>")]
     pub empty_dirs: Vec<RelPath>,
 }
 
