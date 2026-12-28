@@ -9,25 +9,34 @@
 | What the tag does | publishes a GitHub pre-release | makes a draft that you publish |
 | Who is offered it | who follows early versions | everybody |
 
-Write `-beta.N` with the dot: `beta.10` comes after `beta.9`. The finished `0.1.0` is newer than all of its early versions, so testers move on to it by themselves. An installed early version follows early versions, a finished one does not, until the person chooses.
+Write `-beta.N` with the dot: `beta.10` comes after `beta.9`. The finished `0.1.0` is newer than all of its early versions, so testers move on to it by themselves.
+
+An installed early version follows early versions and a finished one does not, until the person chooses. So a tester who never chose stops following them with the first finished version, and has to switch *Get early versions* on for the next early one.
 
 ## Before the first release
 
 - Repository **variable** `UDM_RELEASE_PUBLIC_KEY` and **secret** `UDM_RELEASE_PRIVATE_KEY` are set (see *Keys*). Keep an offline copy of the private key.
-- Leave *Immutable releases* off in the repository's settings: each early version replaces files of the release `early`.
-- Run a trial (below) and read its installation test.
+- Leave *Immutable releases* off in the repository's settings: the file in the release `early` is replaced with each early version.
+- Run a trial and read its installation test.
 
 ## A trial
 
-Push a `release/...` branch, or start *Release* by hand on a branch (possible once `release.yml` is on `main`). Everything is built as for a release, installed, updated over and removed on the runner; the secret is checked against the variable; signing is tried with a key that is made and dropped in that run. Nothing is released. The built files stay as the artifact `built` of the run for five days. They are not signed, so no installation accepts them as an update.
+Push a `release/...` branch, for the first one just from `develop`:
+
+```sh
+git push origin develop:refs/heads/release/0.1.0
+```
+
+(*Run workflow* on GitHub does the same for any branch once `release.yml` is on `main`.) Everything is built as for a release, installed, installed over and removed on the runner. The secret is compared with the variable, signing is tried with a key that is made and dropped in that run, and the summary of the run shows the page that the release would have. Nothing is released. The built files stay as the artifact `built` of the run for five days; they are not signed, so no installation accepts them as an update.
 
 ## A release
 
 1. Set `version` under `[workspace.package]` in `Cargo.toml`, run `cargo update --workspace` for `Cargo.lock`, and commit. For an early version this can happen on `develop`; for a finished one, on `release/x.y.z`.
 2. Finished version only: merge into `main` and back into `develop` with merge commits.
-3. Push the branch, then the tag:
+3. Push the branch, then the tag on its last commit:
 
    ```sh
+   git push origin develop
    git tag v0.1.0-beta.1
    git push origin v0.1.0-beta.1
    ```
@@ -35,13 +44,13 @@ Push a `release/...` branch, or start *Release* by hand on a branch (possible on
 4. *Release* waits for CI on exactly that commit, builds, installs and removes the result, signs it and makes the release. An early version is then live, also for installations that follow early versions. A finished version is a **draft**.
 5. Finished version: check the draft, then publish it with *Set as the latest release* ticked. Publishing is what offers the update.
 
-Early versions are for the people who try them: send them the link to the pre-release's page. Its notes say what to download and what Windows will say.
+Early versions are for the people who try them: send them the link to the pre-release's page. It says what to download and what Windows will say.
 
 ## What to look at before publishing a finished version
 
 - The run is green, and its installation job has no warning that surprises you.
 - The draft holds the setup program, the portable zip, the `.udmapp` file, `udm-stable.release` and `SHA256SUMS`.
-- On a real PC: setup, first start, and an update from the version before. The run cannot tell whether the window shows.
+- On a real PC: setup, first start, and an update from the version before. The run cannot tell whether the windows look right, and it has administrator rights, which a person need not have.
 - The notes read well. They are made from the commit subjects.
 
 Anybody can check where a downloaded file was built:
@@ -52,18 +61,22 @@ gh attestation verify udm-0.1.0-setup.exe --repo ahmad-fatayerji/Universal-Distr
 
 ## When something fails half way
 
+*Re-run failed jobs* is always safe, for five days after the build. *Re-run all jobs* builds again, and is refused once the version is published.
+
 | What failed | What to do |
 |---|---|
-| *May this be released?* | Read its last line. After fixing CI, *Re-run all jobs*. A wrong tag or version: delete the tag (`git push origin :refs/tags/vX`), correct, tag again. |
-| Build, installation or signing | Nothing was released. A passing hiccup: *Re-run failed jobs*. A real fault: delete the tag, fix, tag again. |
-| *Release* | *Re-run failed jobs*. A draft left behind is made again. |
-| *Offer the early version* | *Re-run failed jobs*. It finishes what was left and never puts an older version over a newer one. |
+| *May this be released?* | Read its last line. CI failed by bad luck: re-run CI, then this. A wrong tag or commit: delete the tag (`git push origin :refs/tags/vX` and `git tag -d vX`), correct, tag again. |
+| *Build* or *Install and uninstall for real* | Nothing was released. A real fault: delete the tag, fix, tag again. |
+| *Sign and release* | Nothing was published, or all of it. A draft left behind is made again. If the key does not fit, correct the secret or the variable and re-run **all** jobs: the public key is inside the programs. |
+| *Offer it to who follows early versions* | The pre-release is published, but installations do not know it yet. Re-run, or do it from a PC: `./installer/publish-early.ps1 -Version 0.1.0-beta.1 -Repository ahmad-fatayerji/Universal-Distribution-Manager` |
 
-A published release is not changed or replaced: release the next number. To withdraw an early version, delete its pre-release and publish a later one.
+A published release is not changed or replaced: release the next number. To withdraw an early version, delete its pre-release, which nobody can then download or update to, and publish a later one.
+
+Push one tag at a time: GitHub starts nothing for more than three at once, and drops the middle one of three that wait for the same step. Two early versions at the same moment cannot mix: each has its files in its own release, and an older one never replaces a newer one in `early`.
 
 ## The release `early`
 
-GitHub never counts a pre-release as the latest release, so installations cannot find one as they find a finished version. The workflow keeps a pre-release with the tag `early` that holds `udm-beta.release` and the file of the newest early version (and of the one before). Do not edit or delete it. Who follows early versions is offered the newer of that and the latest finished version.
+GitHub never counts a pre-release as the latest release, so installations cannot find one as they find a finished version. The workflow keeps a pre-release with the tag `early` that holds one small file, `udm-beta.release`: the signed description of the newest early version. The program itself is downloaded from the release of that version. Who follows early versions is offered the newer of that and the latest finished version. If the release `early` is ever damaged, delete it and run `publish-early.ps1` as above.
 
 ## Keys
 
