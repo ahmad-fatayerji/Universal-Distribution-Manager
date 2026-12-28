@@ -1,20 +1,30 @@
 //! Application start and the two things every view needs: the backend and the
 //! store.
 
-use std::sync::Arc;
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use futures::StreamExt as _;
+use futures::channel::mpsc;
 use futures::future::{Either, select};
 use gpui_kit::component::TitleBar;
-use gpui_kit::{App, AppContext as _, Bounds, Entity, Global, TaskExt as _, WindowBounds, WindowOptions, px, size};
-use udm_api::{Backend, Settings};
+use gpui_kit::{
+    AnyWindowHandle, App, AppContext as _, Bounds, Entity, Global, Task, WindowBounds, WindowOptions, px, size,
+};
+use udm_api::{Backend, Error, Settings};
 
+use crate::backend::{Engine, Opened, Opener};
 use crate::cli::Cli;
-use crate::shell::{Shell, Start};
+use crate::instance::{self, Listener, PipeInstances, Request, Startup};
+use crate::shell::{Ready, Shell, Start, StartupScreen};
 use crate::store::AppStore;
 
 const DEFAULT_SIZE: (f32, f32) = (1120.0, 760.0);
 const MINIMUM_SIZE: (f32, f32) = (860.0, 560.0);
+/// Requests of other starts that may wait; more are dropped.
+const WAITING_REQUESTS: usize = 8;
 
 struct Services {
     backend: Arc<dyn Backend>,
@@ -33,63 +43,253 @@ pub fn store(cx: &App) -> Entity<AppStore> {
     cx.global::<Services>().store.clone()
 }
 
-/// Everything the windows need, also used by tests.
-pub fn init(backend: Arc<dyn Backend>, settings: Option<Settings>, cx: &mut App) {
+/// What any window needs, also one without data.
+pub fn init_ui(cx: &mut App) {
     gpui_kit::init(cx);
     crate::theme::init(cx);
+}
+
+/// What the app's windows need beyond [`init_ui`].
+fn init_services(backend: Arc<dyn Backend>, settings: Option<Settings>, cx: &mut App) {
     crate::nav::init(cx);
     crate::pages::library::init(cx);
     let store = cx.new(|cx| AppStore::new(backend.clone(), settings, cx));
     cx.set_global(Services { backend, store });
 }
 
+/// Everything the windows need, for tests.
+#[cfg(test)]
+pub fn init(backend: Arc<dyn Backend>, settings: Option<Settings>, cx: &mut App) {
+    init_ui(cx);
+    init_services(backend, settings, cx);
+}
+
 /// How long the first window waits for the settings.
 const SETTINGS_PATIENCE: Duration = Duration::from_millis(300);
 
-pub fn run(cli: Cli) {
-    let backend = crate::backend::create(&cli);
+/// Reads the requests of other starts on a thread of their own.
+fn listen(mut listener: Box<dyn Listener>, mut requests: mpsc::Sender<Request>) {
+    std::thread::spawn(move || {
+        let app = requests.clone();
+        while let Some(request) = instance::next_request(listener.as_mut(), &|| !app.is_closed()) {
+            // When too many wait already, this one is dropped.
+            let _ = requests.try_send(request);
+        }
+        // The data stays claimed until this process has ended, not only until
+        // nobody listens.
+        std::mem::forget(listener);
+    });
+}
+
+/// This start's claim on the data folder.
+enum Claim {
+    /// It has the folder, or is independent of other starts.
+    Settled,
+    /// Another start has it and did not answer.
+    Refused(Error),
+    Wanted,
+}
+
+fn claim_data(cli: &Cli) -> Startup {
+    match crate::backend::data_folder() {
+        Ok(folder) => instance::start(&PipeInstances, &folder, cli.file.as_deref(), instance::PATIENCE),
+        Err(error) => Startup::Refused(error),
+    }
+}
+
+/// Opens the data, and claims it before where that is still to be done.
+fn opener(cli: Cli, claim: Claim, requests: mpsc::Sender<Request>) -> Opener {
+    let claim = Mutex::new(claim);
+    Arc::new(move || {
+        let mut claim = claim.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        match std::mem::replace(&mut *claim, Claim::Wanted) {
+            Claim::Settled => {}
+            // Told at once, and tried again only when the user asks for it.
+            Claim::Refused(error) => return Err(error),
+            Claim::Wanted => match claim_data(&cli) {
+                Startup::First(listener) => listen(listener, requests.clone()),
+                Startup::HandedOver => return Ok(Opened::HandedOver),
+                Startup::Refused(error) => return Err(error),
+            },
+        }
+        *claim = Claim::Settled;
+        crate::backend::create(&cli).map(Opened::Ready)
+    })
+}
+
+/// The window of the running app, and what waits for there to be one.
+#[derive(Default)]
+struct Running {
+    /// The app's window, or the start-up screen's.
+    window: Option<AnyWindowHandle>,
+    shell: Option<Entity<Shell>>,
+    /// The latest request that arrived before there was a shell.
+    waiting: Option<Request>,
+    /// Takes in the requests of other starts. Dropped when the app closes, so that
+    /// they stop handing over what nobody would open.
+    receiving: Option<Task<()>>,
+}
+
+type Main = Rc<RefCell<Running>>;
+
+/// Hands a request to the app's window, or keeps it until there is one.
+fn deliver(main: &Main, request: Request, cx: &mut App) {
+    let (window, shell) = {
+        let main = main.borrow();
+        (main.window, main.shell.clone())
+    };
+    if let (Some(window), Some(shell)) = (window, shell) {
+        let _ = window.update(cx, |_, window, cx| {
+            shell.update(cx, |shell, cx| shell.receive(request, window, cx));
+        });
+        return;
+    }
+    // Still opening, or on the start-up screen.
+    if let Some(window) = window {
+        let _ = window.update(cx, |_, window, _| window.activate_window());
+    }
+    let mut main = main.borrow_mut();
+    if request != Request::Show || main.waiting.is_none() {
+        main.waiting = Some(request);
+    }
+}
+
+pub fn run(mut cli: Cli) {
+    // Made absolute here: the running instance was started somewhere else.
+    cli.file = cli.file.map(|file| std::path::absolute(&file).unwrap_or(file));
+    let (sender, mut requests) = mpsc::channel(WAITING_REQUESTS);
+    let claim = if cli.demo || cli.background {
+        Claim::Settled
+    } else {
+        // Before anything is shown, so that a second start ends without a trace.
+        match claim_data(&cli) {
+            Startup::First(listener) => {
+                listen(listener, sender.clone());
+                Claim::Settled
+            }
+            Startup::HandedOver => return,
+            Startup::Refused(error) => Claim::Refused(error),
+        }
+    };
+    let open = opener(cli.clone(), claim, sender);
     gpui_kit::application().with_assets(gpui_kit::assets::AllAssets).run(move |cx| {
-        cx.on_window_closed(|cx, _| {
+        let main = Main::default();
+        let closing = main.clone();
+        cx.on_window_closed(move |cx, _| {
             if cx.windows().is_empty() {
+                closing.borrow_mut().receiving = None;
                 cx.quit();
             }
         })
         .detach();
-        let source = backend.clone();
-        let settings = cx.background_spawn(async move { source.settings().ok() });
-        cx.spawn(async move |cx| {
-            // Known before the first frame, so that a window never opens in one
-            // theme and then turns to another.
-            let patience = cx.background_executor().timer(SETTINGS_PATIENCE);
-            let settings = match select(settings, patience).await {
-                Either::Left((settings, _)) => settings,
-                Either::Right(_) => None,
-            };
-            cx.update(|cx| {
-                init(backend, settings, cx);
-                open_window(&cli, cx);
-            });
-        })
-        .detach();
+        init_ui(cx);
+        let receiver = main.clone();
+        let receiving = cx.spawn(async move |cx| {
+            while let Some(request) = requests.next().await {
+                cx.update(|cx| deliver(&receiver, request, cx));
+            }
+        });
+        main.borrow_mut().receiving = Some(receiving);
+        start(cli, open, main, cx);
     });
 }
 
-fn open_window(cli: &Cli, cx: &mut App) {
+/// Opens the data in the background, then the window that fits the outcome.
+fn start(cli: Cli, open: Opener, main: Main, cx: &mut App) {
+    let attempt = open.clone();
+    let opened = cx.background_spawn(async move { attempt() });
+    cx.spawn(async move |cx| {
+        let opened = opened.await;
+        cx.update(|cx| match opened {
+            Ok(Opened::Ready(engine)) => show_app(cli, engine, main, cx).detach(),
+            Ok(Opened::HandedOver) => cx.quit(),
+            Err(error) => show_startup_screen(cli, error, open, main, cx),
+        });
+    })
+    .detach();
+}
+
+fn show_startup_screen(cli: Cli, error: Error, open: Opener, main: Main, cx: &mut App) {
+    let (options, theme, text_scale) = (window_options(&cli, cx), cli.theme, cli.text_scale);
+    let shown = main.clone();
+    let ready: Ready = Rc::new(move |opened, window, cx| match opened {
+        Opened::Ready(engine) => {
+            let shown = show_app(cli.clone(), engine, main.clone(), cx);
+            // Only closed once the other window is there, so that the app does not
+            // end in between.
+            window
+                .spawn(cx, async move |cx| {
+                    shown.await;
+                    let _ = cx.update(|window, _| window.remove_window());
+                })
+                .detach();
+        }
+        Opened::HandedOver => cx.quit(),
+    });
+    let window = gpui_kit::open_window(options, cx, move |window, cx| {
+        window.set_window_title("UDM");
+        let mut settings = Settings::default();
+        settings.theme = theme.map_or(settings.theme, Into::into);
+        settings.text_scale = text_scale.map_or(settings.text_scale, Into::into);
+        crate::theme::apply(&settings, Some(window), cx);
+        cx.new(|cx| StartupScreen::new(&error, open, ready, window, cx))
+    });
+    cx.spawn(async move |cx| match window.await {
+        Ok((window, _)) => shown.borrow_mut().window = Some(window),
+        Err(error) => cx.update(|cx| end_without_window(error, cx)),
+    })
+    .detach();
+}
+
+fn show_app(cli: Cli, engine: Engine, main: Main, cx: &mut App) -> Task<()> {
+    let source = engine.backend.clone();
+    let settings = cx.background_spawn(async move { source.settings().ok() });
+    cx.spawn(async move |cx| {
+        // Known before the first frame, so that a window never opens in one
+        // theme and then turns to another.
+        let patience = cx.background_executor().timer(SETTINGS_PATIENCE);
+        let settings = match select(settings, patience).await {
+            Either::Left((settings, _)) => settings,
+            Either::Right(_) => None,
+        };
+        let window = cx.update(|cx| {
+            let start = Start::new(&cli, engine.is_sample);
+            init_services(engine.backend, settings, cx);
+            let options = window_options(&cli, cx);
+            gpui_kit::open_window(options, cx, move |window, cx| {
+                window.set_window_title("UDM");
+                cx.new(|cx| Shell::new(start, window, cx))
+            })
+        });
+        match window.await {
+            Ok((window, shell)) => {
+                let waiting = {
+                    let mut main = main.borrow_mut();
+                    (main.window, main.shell) = (Some(window), Some(shell));
+                    main.waiting.take()
+                };
+                if let Some(request) = waiting {
+                    cx.update(|cx| deliver(&main, request, cx));
+                }
+            }
+            Err(error) => cx.update(|cx| end_without_window(error, cx)),
+        }
+    })
+}
+
+/// Without a window there is nothing to run, and nobody could end it.
+fn end_without_window(error: impl std::fmt::Display, cx: &mut App) {
+    eprintln!("the window could not be opened: {error}");
+    cx.quit();
+}
+
+fn window_options(cli: &Cli, cx: &mut App) -> WindowOptions {
     let (width, height) = cli.size.unwrap_or(DEFAULT_SIZE);
     let bounds = Bounds::centered(None, size(px(width), px(height)), cx);
-    let options = WindowOptions {
+    WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         window_min_size: Some(size(px(MINIMUM_SIZE.0), px(MINIMUM_SIZE.1))),
         focus: !cli.background,
         ..TitleBar::window_options()
-    };
-    let start = Start::from_cli(cli);
-    gpui_kit::open_window(options, cx, move |window, cx| {
-        window.set_window_title("UDM");
-        cx.new(|cx| Shell::new(start, window, cx))
-    })
-    .detach_and_log_err(cx);
-    if !cli.background {
-        cx.activate(true);
     }
 }

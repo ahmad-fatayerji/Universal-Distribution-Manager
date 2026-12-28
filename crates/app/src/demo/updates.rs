@@ -5,7 +5,7 @@
 use udm_api::*;
 
 use super::seed::{self, DISK_FREE, GB, Item, MB, NOW, Trouble, path};
-use super::state::{State, not_found, title_of};
+use super::state::{State, not_found, offered_or_gone, title_of};
 
 fn changes(count: u64, bytes: u64, examples: &[&str]) -> ChangeList {
     ChangeList { count, bytes, examples: examples.iter().map(|text| path(text)).collect() }
@@ -26,26 +26,29 @@ pub fn patched_version() -> VersionInfo {
 
 impl State {
     pub fn preview(&mut self, source: UpdateSource) -> Result<UpdatePreview> {
-        let item = match &source {
-            UpdateSource::Version { item, .. }
-            | UpdateSource::Profile { item, .. }
-            | UpdateSource::Restore { item } => Some(*item),
-            // A patch also works on a folder that is not in the library.
-            UpdateSource::Patch { folder, .. } => self.at_path(folder),
-        };
+        // A patch also works on a folder that is not in the library.
+        let item = self.target(&source);
+        let blocked_by = item.and_then(|id| self.item_mut(id).ok()?.blocked_by.take());
         let item = item.map(|id| self.index(id)).transpose()?.map(|at| &self.items[at]);
         let known = |build| item.and_then(|item| item.versions.iter().find(|v| v.build == build)).cloned();
         let target = match &source {
             UpdateSource::Version { build, .. } => Some(known(*build).ok_or_else(not_found)?),
             UpdateSource::Patch { .. } => {
-                let patched = patched_version();
+                let patched = match item {
+                    Some(item) if item.info.name == "Hollow Reach" => {
+                        seed::version(1, 1, Some("Build 2240"), item.info.size + 200 * MB)
+                    }
+                    _ => patched_version(),
+                };
                 Some(known(patched.build).unwrap_or(patched))
             }
             UpdateSource::Profile { .. } | UpdateSource::Restore { .. } => None,
         };
-        let from = match (item, &source) {
-            (Some(item), _) => item.current().ok_or_else(not_found)?.label(),
-            (None, _) => seed::version(0, 0, None, 48 * GB).label(),
+        let installed = item.and_then(Item::current).map(VersionInfo::label);
+        let from = match item {
+            // An empty or new folder has no version yet.
+            Some(item) => installed.filter(|_| item.info.size > 0),
+            None => Some(seed::version(0, 0, None, 48 * GB).label()),
         };
         let name = match (item, &source) {
             (Some(item), _) => item.info.name.clone(),
@@ -61,7 +64,10 @@ impl State {
             id: PreviewId(self.next_preview),
             source: source.clone(),
             item_name: name,
-            to: target.as_ref().map_or_else(|| from.clone(), VersionInfo::label),
+            to: match &target {
+                Some(version) => version.label(),
+                None => from.clone().ok_or_else(not_found)?,
+            },
             from,
             relationship: target.as_ref().map_or(Relationship::Unknown, |v| v.relationship),
             notes: target.as_ref().and_then(|v| v.notes.as_ref().map(|n| n.value.clone())),
@@ -77,7 +83,7 @@ impl State {
             moved: ChangeList::default(),
             dropped_packages: Vec::new(),
             conflicts: Vec::new(),
-            blocked_by: Vec::new(),
+            blocked_by: blocked_by.into_iter().map(Into::into).collect(),
             keep_previous_default: keep_previous && !is_new_folder,
             unavailable_bytes: 0,
         };
@@ -89,11 +95,28 @@ impl State {
                 return Ok(preview);
             }
             (UpdateSource::Profile { .. }, _) => preview.modified = changes(34, 180 * MB, &["textures/sky.dds"]),
-            (UpdateSource::Restore { .. }, _) => preview.modified = changes(2, 6 * MB, &["data/settings.ini"]),
+            // A single file is the item: there is nothing else to restore.
+            (UpdateSource::Restore { .. }, _) => match item {
+                Some(item) if item.info.file_count == 1 => {
+                    preview.modified = changes(1, 90 * MB, &[item.info.name.as_str()]);
+                }
+                _ => preview.modified = changes(2, 6 * MB, &["data/settings.ini", "data/levels/harbour.map"]),
+            },
             (_, Some(version)) if is_new_folder => {
                 preview.sources = version.peers.clone();
                 preview.download_bytes = version.full_size;
                 preview.added = changes(version.file_count, version.full_size, &["readme.txt", "bin/start.exe"]);
+            }
+            (_, Some(version)) if version.file_count == 1 => {
+                preview.modified =
+                    changes(1, version.download_bytes.unwrap_or(version.full_size), &[&preview.item_name]);
+                if version.kept_bytes == 0 {
+                    preview.download_bytes = version.download_bytes.unwrap_or(0);
+                    preview.sources = version.peers.clone();
+                }
+                if version.availability == Availability::Unavailable {
+                    preview.unavailable_bytes = preview.download_bytes;
+                }
             }
             (_, Some(version)) => {
                 preview.added = changes(12, 420 * MB, &["maps/harbour_night.map", "audio/rain.ogg"]);
@@ -114,7 +137,7 @@ impl State {
                 }
                 // The version with the disputed date also needs too much space.
                 if !version.conflicts.is_empty() {
-                    preview.disk.available = GB;
+                    preview.disk.available = 6 * GB;
                     preview.modified.bytes = 4 * GB;
                 }
             }
@@ -125,7 +148,10 @@ impl State {
         preview.estimated_seconds = Some(preview.download_bytes / (24 * MB) + written / (200 * MB) + 5);
         preview.disk.peak_temporary = preview.download_bytes + written;
         preview.disk.final_change = preview.full_size as i64 - installed_bytes as i64;
-        preview.disk.kept_history = if preview.keep_previous_default { preview.modified.bytes } else { 0 };
+        // The real amount whether or not keeping is the default. A restore or a
+        // change of profile keeps nothing: the originals are stored already.
+        let replaces_version = matches!(source, UpdateSource::Version { .. } | UpdateSource::Patch { .. });
+        preview.disk.kept_history = if replaces_version && !is_new_folder { preview.modified.bytes } else { 0 };
         Ok(preview)
     }
 
@@ -139,7 +165,8 @@ impl State {
             reused_bytes: preview.reused_bytes,
             full_size: preview.full_size,
             seconds: preview.estimated_seconds.unwrap_or(5),
-            kept_previous: keep_previous,
+            // Zero where nothing is kept: a new folder, a restore, a profile.
+            kept_previous: keep_previous && preview.disk.kept_history > 0,
         };
         match &preview.source {
             UpdateSource::Version { item, build } => {
@@ -163,7 +190,11 @@ impl State {
                 }
                 item.refresh_addons();
             }
-            UpdateSource::Restore { item } => self.item_mut(*item)?.trouble = Trouble::None,
+            UpdateSource::Restore { item } => {
+                let item = self.item_mut(*item)?;
+                item.trouble = Trouble::None;
+                item.damaged = false;
+            }
         }
         events.push(Event::LibraryChanged);
         events.push(Event::StorageChanged);
@@ -188,8 +219,12 @@ impl Item {
             };
             if version.is_current {
                 version.is_current = false;
-                version.kept_bytes = if keep_previous { 2 * GB } else { 0 };
-                version.availability = if keep_previous { Availability::Offline } else { Availability::Unavailable };
+                offered_or_gone(version);
+                if keep_previous {
+                    version.kept_bytes = 2 * GB;
+                    version.download_bytes = Some(0);
+                    version.availability = Availability::Offline;
+                }
             }
             if version.build == build {
                 version.is_current = true;

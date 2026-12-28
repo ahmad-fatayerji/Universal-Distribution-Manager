@@ -8,7 +8,7 @@ use gpui_kit::component::scroll::{Scrollbar, ScrollbarHandle as _};
 use gpui_kit::component::{ThemeStyled as _, VirtualListScrollHandle, v_virtual_list};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use udm_api::{ChangeList, Conflict, ConflictReason, format};
+use udm_api::{ChangeList, Conflict, ConflictReason, RelPath, format};
 
 use crate::theme::{TextRole as _, dp, tokens};
 
@@ -44,6 +44,12 @@ impl FileList {
             let text = format!("and {}", format::plural(more, "more file", "more files"));
             lines.push(Line { path: text.into(), why: None });
         }
+        Self::new(name.into(), lines, LINE, cx)
+    }
+
+    /// Files that are all known by name.
+    pub fn of_paths(name: impl Into<SharedString>, paths: &[RelPath], cx: &mut Context<Self>) -> Self {
+        let lines = paths.iter().map(|path| Line { path: path.as_str().to_string().into(), why: None }).collect();
         Self::new(name.into(), lines, LINE, cx)
     }
 

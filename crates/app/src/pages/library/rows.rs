@@ -100,7 +100,10 @@ fn size_line(item: &LibraryItem) -> String {
 fn version_line(item: &LibraryItem) -> (String, String) {
     match &item.version {
         Some(version) => (version.title().to_string(), version.date.to_string()),
-        None => ("Not recorded yet".into(), "Reading its files".into()),
+        None if item.status == ItemStatus::Preparing => ("Not recorded yet".into(), "Reading its files".into()),
+        // Linked to a new folder that nothing has been put into.
+        None if item.file_count == 0 => ("No version yet".into(), "The folder is empty".into()),
+        None => ("Not recorded yet".into(), "Its files have not been read".into()),
     }
 }
 
@@ -402,5 +405,29 @@ impl LibraryPage {
             .px(dp(self.padding))
             .child(div().mx_auto().max_w(dp(CONTENT_WIDTH)).h_full().pb(dp(below)).child(content))
             .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use udm_api::{Backend as _, ItemStatus, LinkTarget};
+
+    use super::describe;
+    use crate::cli::DemoState;
+    use crate::demo::DemoBackend;
+
+    #[test]
+    fn a_folder_without_a_version_says_why() {
+        let backend = DemoBackend::manual(DemoState::Full);
+        let offer = backend.shared_items().expect("offers")[0].collection;
+        backend.link_shared_item(offer, LinkTarget::NewFolder("D:/Voxel new".into())).expect("linked");
+        let mut item = backend.item(offer).expect("linked").item;
+        assert!(describe(&item).contains("No version yet, The folder is empty"), "{}", describe(&item));
+        item.file_count = 3;
+        assert!(describe(&item).contains("have not been read"), "{}", describe(&item));
+        item.status = ItemStatus::Preparing;
+        assert!(describe(&item).contains("Reading its files"), "{}", describe(&item));
+        // Taking part in it lets nobody receive from this PC.
+        assert!(backend.item(offer).expect("linked").shared_with.is_empty());
     }
 }

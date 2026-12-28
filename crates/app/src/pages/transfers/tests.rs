@@ -9,6 +9,15 @@ use crate::cli::PageArg;
 use crate::nav::Page;
 use crate::shell::Start;
 use crate::testing::App;
+use crate::ui::{local_offset_seconds, time_at};
+
+/// A history row says when it ended, in the time of this PC.
+fn row(app: &App, subject: &str, words: &str) -> String {
+    let jobs = app.backend.jobs().expect("jobs");
+    let job = jobs.iter().find(|job| job.subject == subject && job.finished.is_some() && job.kind.is_transfer());
+    let at = job.expect("finished").finished.expect("finished");
+    format!("{words}. {}", time_at(at, local_offset_seconds))
+}
 
 async fn transfers(cx: &mut TestAppContext, height: f32) -> App {
     let start = Start { page: Some(PageArg::Transfers), ..Start::default() };
@@ -16,14 +25,57 @@ async fn transfers(cx: &mut TestAppContext, height: f32) -> App {
 }
 
 #[gpui_kit::test]
-async fn a_failed_transfer_offers_its_flow_again(cx: &mut TestAppContext) {
+async fn a_failed_transfer_is_tried_again_or_removed(cx: &mut TestAppContext) {
     let app = transfers(cx, 1080.0).await;
     let failed = "Could not install the patch for Hollow Reach";
     assert!(!app.shows(cx, &format!("Hide details: {failed}")));
     app.click(cx, &format!("Details: {failed}"));
     assert!(app.shows(cx, &format!("Hide details: {failed}")));
+    let failed_jobs = |app: &App| {
+        let jobs = app.backend.jobs().expect("jobs");
+        jobs.iter().filter(|job| matches!(job.state, JobState::Failed(_))).map(|job| job.id).collect::<Vec<_>>()
+    };
+    let before = failed_jobs(&app);
     app.click(cx, &format!("Try again: {failed}"));
-    assert!(app.has_dialog(cx));
+    assert!(failed_jobs(&app).is_empty(), "a new job took its place");
+    assert!(!app.shows(cx, &format!("Try again: {failed}")));
+    assert!(!app.backend.jobs().expect("jobs").iter().any(|job| before.contains(&job.id)));
+}
+
+#[gpui_kit::test]
+async fn the_keyboard_goes_on_beside_a_card_that_leaves(cx: &mut TestAppContext) {
+    // The next thing that Tab reaches says where the focus is.
+    let next = |app: &App, cx: &mut TestAppContext, name: &str| {
+        app.press(cx, "tab");
+        app.has_focus(cx, name)
+    };
+    let app = transfers(cx, 1080.0).await;
+    app.tab_to(cx, "Remove from list: Could not install the patch for Hollow Reach");
+    app.press(cx, "enter");
+    assert!(next(&app, cx, "Resume or restore: Skyline Racers"), "the card above");
+    // A job that is tried again goes on as another card, where the focus follows.
+    let app = transfers(cx, 1080.0).await;
+    app.tab_to(cx, "Try again: Could not install the patch for Hollow Reach");
+    app.press(cx, "enter");
+    assert!(next(&app, cx, "Cancel: Hollow Reach"), "the card that took its place");
+}
+
+#[gpui_kit::test]
+async fn one_finished_transfer_can_be_removed_from_the_list(cx: &mut TestAppContext) {
+    let app = transfers(cx, 1080.0).await;
+    let jobs = |app: &App| app.backend.jobs().expect("jobs").len();
+    let before = jobs(&app);
+    let failed = "Remove from list: Could not install the patch for Hollow Reach";
+    app.click(cx, failed);
+    assert_eq!(jobs(&app), before - 1);
+    assert!(!app.shows(cx, failed));
+    // A row of the history, and its neighbour keeps the keyboard.
+    app.scroll_down(cx, 2000.0);
+    let ended = row(&app, "Project Meridian", "Received Project Meridian. Downloaded 2.1 GB instead of 48 GB");
+    let time = ended.rsplit(". ").next().expect("a time");
+    app.click(cx, &format!("Remove from list: Received Project Meridian, {time}"));
+    assert_eq!(jobs(&app), before - 2);
+    assert!(!app.shows(cx, &ended));
 }
 
 #[gpui_kit::test]
@@ -42,7 +94,8 @@ async fn cancelling_moves_a_transfer_to_the_history(cx: &mut TestAppContext) {
     app.click(cx, "Cancel: Orbital Sandbox");
     assert!(!app.shows(cx, "Cancel: Orbital Sandbox"));
     app.scroll_down(cx, 2000.0);
-    assert!(app.shows(cx, "Did not receive Orbital Sandbox. Cancelled. Nothing was changed"));
+    let ended = row(&app, "Orbital Sandbox", "Did not receive Orbital Sandbox. Cancelled. Nothing was changed");
+    assert!(app.shows(cx, &ended));
 }
 
 #[gpui_kit::test]
@@ -77,7 +130,8 @@ async fn the_keyboard_reaches_the_end_of_a_long_history(cx: &mut TestAppContext)
     let done = done.iter().filter(|job| matches!(job.state, JobState::Completed(_))).count();
     assert!(done > 30);
     // The oldest entry is far below the window.
-    let oldest = "Received Project Meridian. Downloaded 2.1 GB instead of 48 GB";
+    let oldest = row(&app, "Project Meridian", "Received Project Meridian. Downloaded 2.1 GB instead of 48 GB");
+    let oldest = oldest.as_str();
     let focused = |app: &App, cx: &mut TestAppContext| {
         app.act(cx, |window, _| window.try_find_by_label(oldest).and_then(|found| found.focused())) == Some(true)
     };

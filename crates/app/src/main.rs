@@ -8,6 +8,7 @@ mod cli;
 mod demo;
 mod dialogs;
 mod flows;
+mod instance;
 mod nav;
 mod pages;
 mod shell;

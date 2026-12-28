@@ -91,6 +91,8 @@ pub enum DemoState {
     Empty,
     Loading,
     Error,
+    /// The data cannot be opened the first time.
+    Unopened,
 }
 
 fn parse_size(text: &str) -> Result<(f32, f32), String> {

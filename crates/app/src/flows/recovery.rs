@@ -4,7 +4,7 @@ use gpui_kit::assets::IconName as Icons;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{Disableable as _, Icon};
 use gpui_kit::*;
-use udm_api::{CalendarDate, Failure, InterruptedUpdate, RecoveryAction, TransactionId};
+use udm_api::{Failure, InterruptedUpdate, RecoveryAction, TransactionId};
 
 use super::parts::{say, view_folder};
 use super::request::JobRequest;
@@ -219,7 +219,7 @@ impl Render for RecoveryDialog {
             return dialog_body()
                 .child(say("recovery-gone", "This update is already sorted out. Nothing is left to do."));
         };
-        let started = CalendarDate::from_unix(update.started).map(|date| date.to_string()).unwrap_or_default();
+        let started = crate::ui::local_day(update.started).to_string();
         dialog_body()
             .child(say(
                 "recovery-calm",

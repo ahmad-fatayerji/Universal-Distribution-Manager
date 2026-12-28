@@ -2,6 +2,7 @@ use gpui_kit::component::scroll::{ScrollableElement as _, ScrollbarHandle};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
+use super::reveal::reveal_by;
 use crate::theme::{CONTENT_WIDTH, dp, page_padding};
 
 /// How far lines are drawn beyond both edges. *Tab* reaches only what is drawn,
@@ -58,6 +59,28 @@ impl RenderOnce for LongPage {
             .child(div().absolute().left_0().right_0().top(dp(-BEYOND)).bottom(dp(-BEYOND)).child(lines.size_full()))
             .vertical_scrollbar(&Shown { list: self.list, beyond: dp(BEYOND).to_pixels(window.rem_size()) })
     }
+}
+
+/// Laid over a line of a [`long_page`], which must be `relative`: scrolls once
+/// so that the line is seen, then calls `done`.
+pub fn reveal_line(list: &ListState, done: impl FnOnce(&mut App) + 'static) -> impl IntoElement {
+    let list = list.clone();
+    canvas(
+        move |bounds, window, cx| {
+            // The list is being laid out and cannot be asked; what clips the
+            // line is exactly what can be seen of the page.
+            let by = reveal_by(bounds, window.content_mask().bounds, window);
+            // This frame is already placed; the next one shows it.
+            window.defer(cx, move |window, cx| {
+                list.scroll_by(-by);
+                window.refresh();
+                done(cx);
+            });
+        },
+        |_, (), _, _| {},
+    )
+    .absolute()
+    .size_full()
 }
 
 /// The part of the list that can be seen, for the scrollbar and for scrolling to

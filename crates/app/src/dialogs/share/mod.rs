@@ -3,6 +3,8 @@
 mod form;
 mod view;
 
+use std::collections::HashMap;
+
 use gpui_kit::component::Disableable as _;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -10,18 +12,35 @@ use gpui_kit::*;
 use udm_api::{CollectionId, Failure, JobState};
 
 use super::{DialogView, close_button};
+use crate::flows::file_list::FileList;
+use crate::flows::parts;
+use crate::nav::{self, ItemTab, Page};
 use crate::pages::friends::{audience_name, words};
 use crate::store::{JobWatch, StoreEvent, run_in};
 use crate::theme::dp;
 use crate::ui::{ErrorNotice, JobRow, Notice, SkeletonRows, answer_footer, dialog_footer, hint};
-use form::Form;
+use form::{Draft, Form};
+
+/// Forms that wait, by folder.
+#[derive(Default)]
+struct Drafts(HashMap<CollectionId, Draft>);
+
+impl Global for Drafts {}
 
 enum Stage {
     Loading,
     Failed(Failure),
     Editing,
-    Sharing { job: Entity<JobRow>, failed: bool, names: String },
-    Done { names: String },
+    /// The files that look private, all of them. The form waits.
+    Files(Entity<FileList>),
+    Sharing {
+        job: Entity<JobRow>,
+        failed: bool,
+        names: String,
+    },
+    Done {
+        names: String,
+    },
 }
 
 pub struct ShareDialog {
@@ -66,11 +85,14 @@ impl ShareDialog {
     fn load(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let item = self.item;
         self.stage = Stage::Loading;
-        let work = move |b: &dyn udm_api::Backend| Ok((b.preview_share(item)?, b.item(item)?.shared_with));
-        self._task = Some(run_in(window, cx, work, |dialog, result, window, cx| {
+        let work = move |b: &dyn udm_api::Backend| b.preview_share(item);
+        self._task = Some(run_in(window, cx, work, move |dialog, result, window, cx| {
             match result {
-                Ok((preview, shared_with)) => {
-                    let form = Form::new(preview, &shared_with, |d: &mut Self| d.form.as_mut(), window, cx);
+                Ok(preview) => {
+                    let mut form = Form::new(preview, |d: &mut Self| d.form.as_mut(), window, cx);
+                    if let Some(draft) = cx.default_global::<Drafts>().0.remove(&item) {
+                        form.restore(draft, window, cx);
+                    }
                     dialog.form = Some(form);
                     dialog.stage = Stage::Editing;
                 }
@@ -79,6 +101,29 @@ impl ShareDialog {
             cx.notify();
         }));
         cx.notify();
+    }
+
+    fn review_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(form) = &self.form else { return };
+        let files = cx.new(|cx| FileList::of_paths("Files that look private", &form.preview.sensitive, cx));
+        self.stage = Stage::Files(files);
+        self.primary.focus(window, cx);
+        cx.notify();
+    }
+
+    fn back_to_form(&mut self, cx: &mut Context<Self>) {
+        self.stage = Stage::Editing;
+        cx.notify();
+    }
+
+    /// Leaving files out is done on the folder's Files tab. What was typed here
+    /// is there again when sharing is opened next.
+    fn open_files_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(form) = &self.form {
+            let draft = form.draft(cx);
+            cx.default_global::<Drafts>().0.insert(self.item, draft);
+        }
+        nav::go(Page::Item { id: self.item, tab: ItemTab::Files }, window, cx);
     }
 
     fn edit(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut Form)) {
@@ -163,6 +208,17 @@ impl DialogView for ShareDialog {
                 )
             }
             Stage::Failed(_) => dialog_footer(None, [close_button("Close")]),
+            Stage::Files(_) => {
+                let tab = Button::new("open-files")
+                    .label("Open the Files tab")
+                    .on_click(cx.listener(|dialog, _, window, cx| dialog.open_files_tab(window, cx)));
+                let back = Button::new("back-to-form")
+                    .primary()
+                    .label("Back to sharing")
+                    .track_focus(&self.primary)
+                    .on_click(cx.listener(|dialog, _, _, cx| dialog.back_to_form(cx)));
+                dialog_footer(None, [tab, back])
+            }
             Stage::Sharing { failed, .. } => {
                 let back = failed.then(|| {
                     Button::new("back").label("Back").on_click(cx.listener(|dialog, _, _, cx| {
@@ -179,6 +235,7 @@ impl DialogView for ShareDialog {
     fn confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.stage {
             Stage::Done { .. } => window.close_dialog(cx),
+            Stage::Files(_) => self.back_to_form(cx),
             _ => self.share(window, cx),
         }
     }
@@ -208,6 +265,17 @@ impl Render for ShareDialog {
                 Some(form) => self.editing(form, cx).into_any_element(),
                 None => SkeletonRows::new(3).into_any_element(),
             },
+            Stage::Files(files) => div()
+                .flex()
+                .flex_col()
+                .gap(dp(12.0))
+                .child(parts::say(
+                    "private-explained",
+                    "These are part of the folder, so the people you share with receive them. To keep some of them \
+                     to yourself, leave them out on the Files tab. What you have filled in here is kept.",
+                ))
+                .child(files.clone())
+                .into_any_element(),
             Stage::Sharing { job, failed, .. } => div()
                 .flex()
                 .flex_col()

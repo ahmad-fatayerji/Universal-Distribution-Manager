@@ -2,7 +2,7 @@
 
 use udm_api::{JobInfo, JobKind, JobOutcome, JobState, LiveProgress, Phase, format};
 
-use crate::ui::{finished_news, job_title, phase_label};
+use crate::ui::{finished_news, job_title, phase_amounts, phase_label};
 
 /// What it does, did, or could not do: "Receiving Orbital Sandbox", "Received
 /// Orbital Sandbox", "Could not receive Orbital Sandbox".
@@ -25,32 +25,25 @@ pub fn title(job: &JobInfo) -> String {
     }
 }
 
-/// The step an active transfer is at, and with how many others.
+/// The step an active transfer is at, with how many others, and how much of that
+/// step is done: "Downloading from 2 devices · 2.1 GB of 6.0 GB". The amounts are
+/// of the step and not of the whole, so they stand here and not at the bar.
 pub fn step(job: &JobInfo) -> String {
-    let live = match &job.state {
-        JobState::Running(live) => live,
-        JobState::Paused(_) => return "Paused".into(),
+    let (live, paused) = match &job.state {
+        JobState::Running(live) => (live, false),
+        JobState::Paused(live) => (live, true),
         _ => return "Waiting to start".into(),
     };
     let sends = matches!(job.kind, JobKind::Upload | JobKind::Share);
     let devices = (live.peers > 0).then(|| format::plural(live.peers.into(), "device", "devices"));
-    match (live.progress.phase, sends, devices) {
+    let step = match (live.progress.phase, sends, devices) {
+        _ if paused => "Paused".into(),
         (Phase::Downloading, true, Some(devices)) => format!("Sending to {devices}"),
         (Phase::Downloading, true, None) => "Sending".into(),
         (Phase::Downloading, false, Some(devices)) => format!("Downloading from {devices}"),
         (phase, ..) => phase_label(phase).into(),
-    }
-}
-
-/// "35% · 2.1 GB of 6.0 GB"
-pub fn amounts(live: &LiveProgress) -> String {
-    let progress = &live.progress;
-    let percent = progress.fraction().map(|done| format!("{}%", (done * 100.0) as u32));
-    let bytes = progress
-        .total_bytes
-        .filter(|total| *total > 0)
-        .map(|total| format!("{} of {}", format::bytes(progress.done_bytes), format::bytes(total)));
-    percent.into_iter().chain(bytes).collect::<Vec<_>>().join(" · ")
+    };
+    [Some(step), phase_amounts(&live.progress)].into_iter().flatten().collect::<Vec<_>>().join(" · ")
 }
 
 /// "68 MB/s · 4 min left"
@@ -99,7 +92,7 @@ mod tests {
         Progress,
     };
 
-    use super::{amounts, ending, pace, saving, step, title};
+    use super::{ending, pace, saving, step, title};
 
     fn job(kind: JobKind, state: JobState) -> JobInfo {
         JobInfo {
@@ -112,6 +105,8 @@ mod tests {
             finished: None,
             can_pause: true,
             can_cancel: true,
+            can_retry: false,
+            update: None,
         }
     }
 
@@ -119,7 +114,7 @@ mod tests {
         let mut progress = Progress::new(Phase::Downloading);
         progress.done_bytes = 512 << 20;
         progress.total_bytes = Some(2 << 30);
-        LiveProgress { progress, bytes_per_second: Some(10 << 20), seconds_left: Some(154), peers }
+        LiveProgress { progress, overall: Some(0.25), bytes_per_second: Some(10 << 20), seconds_left: Some(154), peers }
     }
 
     #[test]
@@ -150,23 +145,29 @@ mod tests {
 
     #[test]
     fn sending_is_never_called_downloading() {
-        assert_eq!(step(&job(JobKind::Upload, JobState::Running(live(1)))), "Sending to 1 device");
-        assert_eq!(step(&job(JobKind::Upload, JobState::Running(live(0)))), "Sending");
-        assert_eq!(step(&job(JobKind::Download, JobState::Running(live(2)))), "Downloading from 2 devices");
-        assert_eq!(step(&job(JobKind::Download, JobState::Paused(live(2)))), "Paused");
+        let step = |kind, state| step(&job(kind, state));
+        let sent = "512 MB of 2.0 GB";
+        assert_eq!(step(JobKind::Upload, JobState::Running(live(1))), format!("Sending to 1 device · {sent}"));
+        assert_eq!(step(JobKind::Upload, JobState::Running(live(0))), format!("Sending · {sent}"));
+        assert_eq!(step(JobKind::Download, JobState::Running(live(2))), format!("Downloading from 2 devices · {sent}"));
+        assert_eq!(step(JobKind::Download, JobState::Paused(live(2))), format!("Paused · {sent}"));
+        // What is only put in place has no amounts worth telling.
+        let mut installing = live(0);
+        installing.progress.phase = Phase::Installing;
+        assert_eq!(step(JobKind::Download, JobState::Running(installing)), "Putting files in place");
     }
 
     #[test]
-    fn numbers_stand_apart_from_the_pace() {
-        assert_eq!(amounts(&live(1)), "25% · 512 MB of 2.0 GB");
+    fn a_pace_is_told_only_where_it_is_known() {
         assert_eq!(pace(&live(1)), "10 MB/s · 3 min left");
         let unknown = LiveProgress {
             progress: Progress::new(Phase::Planning),
+            overall: None,
             bytes_per_second: None,
             seconds_left: None,
             peers: 0,
         };
-        assert_eq!((amounts(&unknown), pace(&unknown)), (String::new(), String::new()));
+        assert_eq!(pace(&unknown), "");
     }
 
     #[test]

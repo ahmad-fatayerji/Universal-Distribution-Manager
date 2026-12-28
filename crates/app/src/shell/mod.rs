@@ -4,18 +4,24 @@
 mod drop_hint;
 mod sidebar;
 mod start;
+mod startup;
+
+use std::path::Path;
 
 use gpui_kit::component::live_region::LiveRegion;
 use gpui_kit::component::{TitleBar, WindowExt as _};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use udm_api::{JobInfo, JobState, Settings, TextScale, ThemeChoice};
 
 pub use start::{DIALOG_NAMES, Start};
+pub use startup::{Ready, StartupScreen};
 
+use crate::instance::Request;
 use crate::nav::{self, Destination, Dialog, ItemTab, Page};
 use crate::pages::library::LibraryPage;
 use crate::store::{AppStore, StoreEvent};
-use crate::theme::{TextRole as _, tokens};
+use crate::theme::{TextRole as _, dp, tokens};
 use crate::ui;
 
 pub struct Shell {
@@ -35,6 +41,10 @@ pub struct Shell {
     theme_override: Option<ThemeChoice>,
     scale_override: Option<TextScale>,
     applied: Option<Settings>,
+    /// What the title bar says beside the app's name.
+    is_sample: bool,
+    /// The dialog that was opened last, which may be closed by now.
+    dialog: Option<Dialog>,
     /// The latest news for screen readers.
     announcement: SharedString,
     _subscriptions: Vec<Subscription>,
@@ -66,6 +76,8 @@ impl Shell {
             theme_override: start.theme,
             scale_override: start.text_scale,
             applied: None,
+            is_sample: start.is_sample,
+            dialog: None,
             announcement: SharedString::default(),
             _subscriptions,
         };
@@ -82,6 +94,11 @@ impl Shell {
     #[cfg(test)]
     pub fn library(&self) -> &Entity<LibraryPage> {
         &self.library
+    }
+
+    #[cfg(test)]
+    pub fn dialog(&self) -> Option<&Dialog> {
+        self.dialog.as_ref()
     }
 
     #[cfg(test)]
@@ -138,6 +155,7 @@ impl Shell {
     /// Dialogs never stack: the new one replaces any open one.
     pub fn open_dialog(&mut self, dialog: Dialog, window: &mut Window, cx: &mut Context<Self>) {
         window.close_all_dialogs(cx);
+        self.dialog = Some(dialog.clone());
         crate::dialogs::open(dialog, window, cx);
     }
 
@@ -217,7 +235,35 @@ impl Shell {
         if paths.paths().len() > 1 {
             ui::toast_info(window, cx, "One at a time: only the first one was opened.");
         }
-        self.open_dialog(nav::dialog_for_path(path.clone()), window, cx);
+        self.open_path(path, window, cx);
+    }
+
+    /// A file or folder from the command line, a drop or another start. It only
+    /// ever opens the dialog that shows it first; nothing is installed here.
+    pub fn open_path(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        // A relative path means relative to where this process was started.
+        let path = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+        // What somebody is filling in is theirs to give up.
+        let typing = window.has_active_dialog(cx) && self.dialog.as_ref().is_some_and(Dialog::is_form);
+        let name = path.file_name().map(|name| name.to_string_lossy().into_owned());
+        let dialog = nav::dialog_for_path(path);
+        match name {
+            Some(name) if typing => ui::toast_open(window, cx, format!("{name} is waiting. Open it now?"), dialog),
+            _ => self.open_dialog(dialog, window, cx),
+        }
+    }
+
+    /// Another start of the app: comes to the front and opens what it was given.
+    pub fn receive(&mut self, request: Request, window: &mut Window, cx: &mut Context<Self>) {
+        window.activate_window();
+        match request {
+            Request::Show => {}
+            Request::Open(path) => self.open_path(&path, window, cx),
+            Request::Unknown => {
+                let text = "That could not be opened. UDM opens folders, patches, add-ons and file lists.";
+                ui::toast_info(window, cx, text);
+            }
+        }
     }
 }
 
@@ -253,7 +299,16 @@ impl Render for Shell {
             }))
             .group(drop_hint::GROUP)
             .on_drop(cx.listener(|s, paths: &ExternalPaths, w, cx| s.drop_paths(paths, w, cx)))
-            .child(TitleBar::new().child(div().text_badge().child("UDM")))
+            .child(
+                TitleBar::new().child(
+                    div()
+                        .flex()
+                        .gap(dp(8.0))
+                        .text_badge()
+                        .child("UDM")
+                        .when(self.is_sample, |bar| bar.child(div().text_color(t.secondary).child("Sample data"))),
+                ),
+            )
             .child(
                 div()
                     .flex_1()

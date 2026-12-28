@@ -9194,8 +9194,11 @@ dependencies = [
  "futures",
  "gpui-kit",
  "rfd",
+ "tempfile",
  "udm-api",
  "udm-core",
+ "udm-platform",
+ "windows 0.101.0",
 ]
 
 [[package]]

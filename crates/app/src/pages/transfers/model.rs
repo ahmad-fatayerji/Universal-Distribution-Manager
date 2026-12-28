@@ -6,6 +6,8 @@ use std::collections::HashMap;
 use gpui_kit::Global;
 use udm_api::{CalendarDate, InterruptedUpdate, JobId, JobInfo, JobOutcome, JobState, TransactionId, UnixTime, format};
 
+use crate::ui::day_at;
+
 /// One line of the page.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Row {
@@ -24,6 +26,16 @@ pub enum Row {
         first: bool,
         last: bool,
     },
+}
+
+impl Row {
+    /// The job it is about.
+    pub fn job(self) -> Option<JobId> {
+        match self {
+            Self::Active(job) | Self::Failed(job) | Self::Done { job, .. } => Some(job),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -126,29 +138,23 @@ fn ended(job: &JobInfo) -> UnixTime {
     job.finished.unwrap_or(job.started)
 }
 
-fn day_of(at: UnixTime) -> CalendarDate {
-    CalendarDate::from_unix(at).unwrap_or_else(|| CalendarDate::new(1970, 1, 1).expect("a valid date"))
-}
-
-/// "Today", "Yesterday" or the date.
-pub fn day_label(day: CalendarDate, now: UnixTime) -> String {
-    if day == day_of(now) {
-        "Today".into()
-    } else if day == day_of(now - 86_400) {
-        "Yesterday".into()
-    } else {
-        day.to_string()
-    }
-}
-
 /// `jobs` in the store's order; `totals` also has what was cleared earlier.
-pub fn build(jobs: &[JobInfo], interrupted: &[InterruptedUpdate], totals: Totals) -> Model {
+/// `offset` says how far the local clock is from UTC at a moment.
+pub fn build(
+    jobs: &[JobInfo],
+    interrupted: &[InterruptedUpdate],
+    totals: Totals,
+    offset: impl Fn(UnixTime) -> i32,
+) -> Model {
     let transfers = || jobs.iter().filter(|job| job.kind.is_transfer());
     let active: Vec<_> = transfers().filter(|job| job.state.is_active()).collect();
     let failed: Vec<_> = transfers().filter(|job| matches!(job.state, JobState::Failed(_))).collect();
-    let mut done: Vec<_> =
-        transfers().filter(|job| matches!(job.state, JobState::Completed(_) | JobState::Cancelled)).collect();
-    done.sort_by_key(|job| std::cmp::Reverse(ended(job)));
+    // Each with its day: Windows is asked once per job, not at every comparison.
+    let mut done: Vec<_> = transfers()
+        .filter(|job| matches!(job.state, JobState::Completed(_) | JobState::Cancelled))
+        .map(|job| (job, day_at(ended(job), &offset)))
+        .collect();
+    done.sort_by_key(|(job, _)| std::cmp::Reverse(ended(job)));
 
     let mut rows = vec![Row::Top];
     if !active.is_empty() {
@@ -165,9 +171,9 @@ pub fn build(jobs: &[JobInfo], interrupted: &[InterruptedUpdate], totals: Totals
     if saved || !done.is_empty() {
         rows.push(Row::Heading(Group::Finished));
         rows.extend(saved.then_some(Row::Totals));
-        for day in done.chunk_by(|a, b| day_of(ended(a)) == day_of(ended(b))) {
-            rows.push(Row::Day(day_of(ended(day[0]))));
-            rows.extend(day.iter().enumerate().map(|(at, job)| Row::Done {
+        for day in done.chunk_by(|(_, a), (_, b)| a == b) {
+            rows.push(Row::Day(day[0].1));
+            rows.extend(day.iter().enumerate().map(|(at, (job, _))| Row::Done {
                 job: job.id,
                 first: at == 0,
                 last: at + 1 == day.len(),
@@ -203,7 +209,7 @@ pub fn changed_range(old: &[Row], new: &[Row]) -> Option<(std::ops::Range<usize>
 mod tests {
     use udm_api::{InstallSummary, JobId, JobInfo, JobKind, JobOutcome, JobState, LiveProgress, Phase, Progress};
 
-    use super::{Group, Ledger, Row, Totals, build, changed_range, day_label};
+    use super::{Group, Ledger, Row, Totals, build, changed_range};
 
     const DAY: i64 = 86_400;
     const NOW: i64 = 1_798_459_200;
@@ -219,6 +225,8 @@ mod tests {
             finished: Some(finished),
             can_pause: false,
             can_cancel: false,
+            can_retry: false,
+            update: None,
         }
     }
 
@@ -240,7 +248,7 @@ mod tests {
         let totals = ledger.count(&Ledger::entries(&jobs));
         assert_eq!(totals, Totals { downloaded: 15, saved: 135 });
         assert_eq!(ledger.count(&Ledger::entries(&jobs[1..])), totals, "nothing counts twice or is forgotten");
-        let model = build(&jobs, &[], totals);
+        let model = build(&jobs, &[], totals, |_| 0);
         assert_eq!((model.active.len(), model.attention, model.finished), (0, 0, 3));
         assert_eq!(model.status(), "Nothing is running");
         let days = model.rows.iter().filter(|row| matches!(row, Row::Day(_))).count();
@@ -258,9 +266,9 @@ mod tests {
 
     #[test]
     fn nothing_to_show_means_no_rows() {
-        assert!(build(&[], &[], Totals::default()).rows.is_empty());
+        assert!(build(&[], &[], Totals::default(), |_| 0).rows.is_empty());
         // What was saved stays, also when the list is cleared.
-        let cleared = build(&[], &[], Totals { downloaded: 1, saved: 9 });
+        let cleared = build(&[], &[], Totals { downloaded: 1, saved: 9 }, |_| 0);
         assert_eq!(cleared.rows, [Row::Top, Row::Heading(Group::Finished), Row::Totals]);
     }
 
@@ -268,21 +276,26 @@ mod tests {
     fn a_paused_transfer_does_not_count_as_running() {
         let live = || LiveProgress {
             progress: Progress::new(Phase::Downloading),
+            overall: None,
             bytes_per_second: None,
             seconds_left: None,
             peers: 0,
         };
         let jobs =
             [job(JobKind::Download, JobState::Running(live()), 0), job(JobKind::Upload, JobState::Paused(live()), 0)];
-        assert_eq!(build(&jobs, &[], Totals::default()).status(), "1 running · 1 paused");
+        assert_eq!(build(&jobs, &[], Totals::default(), |_| 0).status(), "1 running · 1 paused");
     }
 
     #[test]
-    fn days_near_today_are_named() {
-        let day = |at| udm_api::CalendarDate::from_unix(at).expect("a date");
-        assert_eq!(day_label(day(NOW), NOW), "Today");
-        assert_eq!(day_label(day(NOW - DAY), NOW), "Yesterday");
-        assert_eq!(day_label(day(NOW - 2 * DAY), NOW), "December 26, 2026");
+    fn days_are_those_of_the_local_clock() {
+        // Noon UTC and an hour before the following midnight.
+        let jobs =
+            [job(JobKind::Download, installed(1, 2), NOW + 11 * 3_600), job(JobKind::Download, installed(1, 2), NOW)];
+        let days = |offset: i32| {
+            let model = build(&jobs, &[], Totals::default(), |_| offset);
+            model.rows.iter().filter(|row| matches!(row, Row::Day(_))).count()
+        };
+        assert_eq!((days(0), days(2 * 3_600)), (1, 2));
     }
 
     #[test]

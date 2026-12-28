@@ -4,18 +4,18 @@
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::assets::IconName as Icons;
 use gpui_kit::base::Button as BaseButton;
-use gpui_kit::component::Icon;
-use gpui_kit::component::button::Button;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::{Disableable as _, Icon};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use udm_api::{CollectionId, ErrorKind, InterruptedUpdate, JobInfo, JobKind, JobState, format};
+use udm_api::{CollectionId, ErrorKind, InterruptedUpdate, JobId, JobInfo, JobState, format};
 
 use super::TransfersPage;
 use super::model::Totals;
 use super::words;
 use crate::nav::{self, Dialog, ItemTab, Page};
 use crate::theme::{TextRole as _, Tokens, dp, tokens, window_size};
-use crate::ui::{DataBar, Segment, Tone, card, show_item};
+use crate::ui::{DataBar, Segment, Tone, card, local_offset_seconds, show_item, time_at};
 
 fn row_key(prefix: &'static str, id: u128) -> ElementId {
     (prefix, id as u64).into()
@@ -68,29 +68,24 @@ pub(super) fn day(label: String, cx: &App) -> AnyElement {
     div().pt(dp(8.0)).text_badge().text_color(tokens(cx).secondary).child(label).into_any_element()
 }
 
-/// What can be done about a failed transfer: the flow it came from.
-fn try_again(job: &JobInfo) -> Option<Button> {
-    let JobState::Failed(failure) = &job.state else { return None };
-    let folder = job.collection;
-    let dialog = match job.kind {
-        JobKind::InstallPatch => Some(Dialog::PatchOpen { file: None }),
-        JobKind::CreatePatch => Some(Dialog::PatchCreate { item: folder, file_list: None }),
-        JobKind::Share => folder.map(|item| Dialog::Share { item }),
-        _ => None,
-    };
-    // A download is started again by choosing the version on the folder's page.
-    let versions = folder.filter(|_| job.kind == JobKind::Download);
-    if !failure.can_retry || (dialog.is_none() && versions.is_none()) {
-        return None;
-    }
-    let button = Button::new(row_key("retry", job.id.0.as_u128()))
+/// Does the work again as a new job, which takes the place of this one.
+fn retry(job: &JobInfo, busy: bool, cx: &mut Context<TransfersPage>) -> Option<Button> {
+    let id = job.id;
+    let button = Button::new(row_key("retry", id.0.as_u128()))
         .label("Try again")
-        .accessibility_label(format!("Try again: {}", words::title(job)));
-    Some(button.on_click(move |_, window, cx| match (&dialog, versions) {
-        (Some(dialog), _) => nav::open_dialog(dialog.clone(), window, cx),
-        (None, Some(id)) => nav::go(Page::Item { id, tab: ItemTab::Versions }, window, cx),
-        (None, None) => {}
-    }))
+        .accessibility_label(format!("Try again: {}", words::title(job)))
+        .disabled(busy)
+        .on_click(cx.listener(move |page, _, window, cx| page.retry(id, window, cx)));
+    job.can_retry.then_some(button)
+}
+
+/// Takes one finished transfer off the list. `what` tells it from the others.
+fn dismiss(id: JobId, what: String, busy: bool, cx: &mut Context<TransfersPage>) -> Button {
+    Button::new(row_key("dismiss", id.0.as_u128()))
+        .accessibility_label(format!("Remove from list: {what}"))
+        .tooltip("Removes only this entry. Your files stay as they are.")
+        .disabled(busy)
+        .on_click(cx.listener(move |page, _, window, cx| page.dismiss(id, window, cx)))
 }
 
 /// Something that waits for a decision: what happened, what to do, the buttons
@@ -148,6 +143,7 @@ impl Attention {
 pub(super) fn failed(
     job: &JobInfo,
     details: bool,
+    busy: bool,
     item: Option<CollectionId>,
     cx: &mut Context<TransfersPage>,
 ) -> AnyElement {
@@ -164,7 +160,7 @@ pub(super) fn failed(
                 .on_click(|_, window, cx| nav::open_dialog(Dialog::cleanup(None), window, cx)),
         );
     }
-    buttons.extend(try_again(job));
+    buttons.extend(retry(job, busy, cx));
     let (toggle, chevron) = if details { ("Hide details", Icons::ChevronUp) } else { ("Details", Icons::ChevronDown) };
     buttons.push(
         Button::new(row_key("details", key))
@@ -173,6 +169,7 @@ pub(super) fn failed(
             .accessibility_label(format!("{toggle}: {title}"))
             .on_click(cx.listener(move |page, _, _, cx| page.toggle_details(id, cx))),
     );
+    buttons.push(dismiss(id, title.clone(), busy, cx).label("Remove from list"));
     let details = details
         .then(|| div().p(dp(12.0)).rounded(dp(6.0)).bg(tokens(cx).muted).text_support().child(failure.detail.clone()));
     Attention {
@@ -230,6 +227,7 @@ pub(super) fn done(
     job: &JobInfo,
     (first, last): (bool, bool),
     item: Option<CollectionId>,
+    busy: bool,
     focus: &FocusHandle,
     window: &Window,
     cx: &mut Context<TransfersPage>,
@@ -246,9 +244,13 @@ pub(super) fn done(
         .filter(|_| window_size(window).0 >= 800.0)
         .and_then(|(needed, full)| saving(needed, full, &t));
     let ring = BoxShadow::new(px(0.0), px(0.0), t.link).spread_radius(px(2.0)).inset();
-    BaseButton::new(row_key("done", job.id.0.as_u128()))
+    let at = time_at(job.finished.unwrap_or(job.started), local_offset_seconds);
+    let again = retry(job, busy, cx);
+    let remove =
+        dismiss(job.id, format!("{title}, {at}"), busy, cx).ghost().flex_none().w(dp(32.0)).h(dp(32.0)).icon(Icons::X);
+    let open = BaseButton::new(row_key("done", job.id.0.as_u128()))
         .track_focus(focus)
-        .accessibility_label(format!("{title}. {ending}"))
+        .accessibility_label(format!("{title}. {ending}. {at}"))
         .when_none(&item, |row| row.role(Role::ListItem))
         .when_some(item, |row, id| {
             row.cursor_pointer()
@@ -265,16 +267,11 @@ pub(super) fn done(
             cx.stop_propagation();
         }))
         .focus_visible(move |style| style.shadow(vec![ring]))
-        .w_full()
+        .flex_1()
+        .min_w_0()
         .gap(dp(12.0))
-        .px(dp(16.0))
+        .pl(dp(16.0))
         .py(dp(12.0))
-        .bg(t.surface)
-        .border_1()
-        .border_color(t.border)
-        .when(!last, |row| row.border_b_0())
-        .when(first, |row| row.rounded_t(dp(10.0)))
-        .when(last, |row| row.rounded_b(dp(10.0)))
         .child(Icon::new(icon).flex_none().size(dp(20.0)).text_color(tone.color(&t)))
         .child(
             div()
@@ -284,6 +281,7 @@ pub(super) fn done(
                 .child(div().text_support().text_color(t.secondary).truncate().child(ending)),
         )
         .children(saving)
+        .child(div().flex_none().text_badge().tabular().text_color(t.secondary).child(at))
         // Below the arrows of the cards. Where there is no folder to go to the
         // room stays, so that the savings stand in a column.
         .child(
@@ -293,6 +291,21 @@ pub(super) fn done(
                 .flex()
                 .justify_center()
                 .children(item.map(|_| Icon::new(Icons::ChevronRight).size(dp(16.0)).text_color(t.secondary))),
-        )
+        );
+    // Beside the row and not in it: a button cannot hold other buttons.
+    div()
+        .flex()
+        .items_center()
+        .gap(dp(8.0))
+        .pr(dp(12.0))
+        .bg(t.surface)
+        .border_1()
+        .border_color(t.border)
+        .when(!last, |row| row.border_b_0())
+        .when(first, |row| row.rounded_t(dp(10.0)))
+        .when(last, |row| row.rounded_b(dp(10.0)))
+        .child(open)
+        .children(again)
+        .child(remove)
         .into_any_element()
 }

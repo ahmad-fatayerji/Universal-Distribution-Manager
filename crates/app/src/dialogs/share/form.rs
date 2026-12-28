@@ -8,8 +8,6 @@ use gpui_kit::*;
 use udm_api::{Audience, CalendarDate, Channel, Confidence, SharePreview, ShareRequest, VersionEdit};
 use udm_core::version::Resolved;
 
-use crate::pages::friends::sharing_is_off;
-
 /// Which release date goes out with the version.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DateChoice {
@@ -23,9 +21,8 @@ pub enum DateChoice {
 
 pub struct Form {
     pub preview: SharePreview,
-    /// Who can already receive this folder. One per `preview.audiences`.
-    pub before: Vec<bool>,
-    /// Who shall receive it. One per `preview.audiences`.
+    /// Whom to add to those who have access. One per `preview.audiences`;
+    /// those who have it already are never ticked, and never taken away.
     pub chosen: Vec<bool>,
     pub consent: bool,
     pub follows: bool,
@@ -38,6 +35,19 @@ pub struct Form {
     pub number: Entity<InputState>,
     pub notes: Entity<TextareaState>,
     pub _subscriptions: Vec<Subscription>,
+}
+
+/// What was typed and chosen, kept while the person looks at the files.
+pub struct Draft {
+    chosen: Vec<Audience>,
+    consent: bool,
+    follows: bool,
+    date: DateChoice,
+    picked: Option<CalendarDate>,
+    details: bool,
+    name: String,
+    number: String,
+    notes: String,
 }
 
 /// An estimate is only a guess until somebody confirms it.
@@ -53,7 +63,6 @@ impl Form {
     /// `find` gives the form back from the view that keeps it.
     pub fn new<V: 'static>(
         preview: SharePreview,
-        shared_with: &[Audience],
         find: fn(&mut V) -> Option<&mut Form>,
         window: &mut Window,
         cx: &mut Context<V>,
@@ -80,17 +89,13 @@ impl Form {
                 cx.notify();
             }
         })];
-        let before: Vec<bool> = preview.audiences.iter().map(|audience| shared_with.contains(audience)).collect();
         let date = match &preview.suggested_date {
             Some(_) if !is_estimate(&preview) => DateChoice::Suggested,
             _ => DateChoice::Unknown,
         };
         Self {
-            chosen: before.clone(),
-            before,
-            // Agreed to when a version of this folder was first shared from here,
-            // unless sharing was turned off since.
-            consent: preview.changed_files.is_some() && !sharing_is_off(cx),
+            chosen: vec![false; preview.audiences.len()],
+            consent: preview.uploads_allowed,
             follows: false,
             date,
             picked: preview.suggested_date.as_ref().map(|date| date.value),
@@ -105,22 +110,54 @@ impl Form {
         }
     }
 
-    pub fn audiences(&self) -> Vec<Audience> {
-        let chosen = self.preview.audiences.iter().zip(&self.chosen).filter(|(_, chosen)| **chosen);
-        chosen.map(|(audience, _)| audience.clone()).collect()
+    pub fn has_access(&self, audience: &Audience) -> bool {
+        self.preview.shared_with.contains(audience)
     }
 
-    /// People who were unticked, although they can receive this folder.
-    pub fn left_out(&self) -> Vec<&Audience> {
-        let left = self.preview.audiences.iter().zip(self.before.iter().zip(&self.chosen));
-        left.filter(|(_, (before, chosen))| **before && !**chosen).map(|(audience, _)| audience).collect()
+    /// Everyone this version is shared with: those who have access already and
+    /// those who are added. Sharing never takes anyone away.
+    pub fn audiences(&self) -> Vec<Audience> {
+        let all = self.preview.audiences.iter().zip(&self.chosen);
+        let wanted = all.filter(|(audience, chosen)| **chosen || self.has_access(audience));
+        wanted.map(|(audience, _)| audience.clone()).collect()
+    }
+
+    pub fn draft(&self, cx: &App) -> Draft {
+        let chosen = self.preview.audiences.iter().zip(&self.chosen).filter(|(_, chosen)| **chosen);
+        Draft {
+            chosen: chosen.map(|(audience, _)| audience.clone()).collect(),
+            consent: self.consent,
+            follows: self.follows,
+            date: self.date,
+            picked: self.picked,
+            details: self.details,
+            name: self.name.read(cx).value().to_string(),
+            number: self.number.read(cx).value().to_string(),
+            notes: self.notes.read(cx).value().to_string(),
+        }
+    }
+
+    pub fn restore(&mut self, draft: Draft, window: &mut Window, cx: &mut App) {
+        self.chosen = self.preview.audiences.iter().map(|audience| draft.chosen.contains(audience)).collect();
+        self.consent = draft.consent || self.preview.uploads_allowed;
+        self.follows = draft.follows;
+        self.date = draft.date;
+        self.picked = draft.picked;
+        self.details = draft.details;
+        if let Some(picked) = draft.picked {
+            let date = Date::Single(picked.iso().parse().ok());
+            self.picker.update(cx, |picker, cx| picker.set_date(date, window, cx));
+        }
+        self.name.update(cx, |name, cx| name.set_value(draft.name, window, cx));
+        self.number.update(cx, |number, cx| number.set_value(draft.number, window, cx));
+        self.notes.update(cx, |notes, cx| notes.set_value(draft.notes, window, cx));
     }
 
     /// Why *Share version* cannot be pressed yet, if it cannot.
     pub fn missing(&self) -> Option<&'static str> {
         if self.preview.audiences.is_empty() {
             Some("There is nobody to share with yet")
-        } else if !self.chosen.contains(&true) {
+        } else if self.audiences().is_empty() {
             Some("Choose at least one friend or group")
         } else if !self.consent {
             Some("Allow downloads from this PC to share")

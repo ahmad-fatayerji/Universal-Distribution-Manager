@@ -1,5 +1,4 @@
-//! The short forms of the Profiles tab: a new, renamed or copied profile, and a
-//! new add-on. They open in place, stay open until the engine has agreed, and
+//! The short forms of the Profiles tab: a new, renamed or copied profile. They open in place, stay open until the engine has agreed, and
 //! say there what went wrong.
 
 use std::collections::HashSet;
@@ -10,22 +9,19 @@ use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Escape, InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use udm_api::{Backend, Failure, ImportPackage, PackageFit, PackageId, PackageSource, ProfileId};
+use udm_api::{Backend, Failure, PackageFit, PackageId, ProfileId};
 
 use super::ProfilesTab;
 use super::reveal::Reveal;
 use crate::store;
 use crate::theme::{TextRole as _, dp, tokens, window_size};
-use crate::ui::{ErrorNotice, FormField, PathField, PathKind, card, text_input, toast};
+use crate::ui::{ErrorNotice, FormField, card, text_input, toast};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum FormKind {
     NewProfile,
     Rename(ProfileId),
     Duplicate(ProfileId),
-    FromFolder,
-    FromCopy,
-    FromChanges,
 }
 
 impl FormKind {
@@ -34,23 +30,12 @@ impl FormKind {
             Self::NewProfile => "New profile",
             Self::Rename(_) => "Rename profile",
             Self::Duplicate(_) => "Duplicate profile",
-            Self::FromFolder => "Add an add-on from a folder",
-            Self::FromCopy => "Add an add-on from a modified copy",
-            Self::FromChanges => "Add an add-on from the current changes",
         }
     }
 
     fn help(self) -> Option<&'static str> {
         match self {
             Self::NewProfile => Some("A profile is a named set of add-ons. Your original files are always kept."),
-            Self::FromFolder => {
-                Some("The files in the folder are laid over your original files. Only what differs is stored.")
-            }
-            Self::FromCopy => Some(
-                "A complete copy of this folder that you changed. Only the changes are stored; files missing from the \
-                 copy count as removed.",
-            ),
-            Self::FromChanges => Some("What is different in your folder right now becomes an add-on."),
             Self::Rename(_) | Self::Duplicate(_) => None,
         }
     }
@@ -60,19 +45,13 @@ impl FormKind {
             Self::NewProfile => "Create profile",
             Self::Rename(_) => "Save name",
             Self::Duplicate(_) => "Duplicate",
-            _ => "Add add-on",
         }
-    }
-
-    pub fn is_addon(self) -> bool {
-        matches!(self, Self::FromFolder | Self::FromCopy | Self::FromChanges)
     }
 }
 
 pub(super) struct Form {
     pub kind: FormKind,
     name: Entity<InputState>,
-    path: Option<Entity<PathField>>,
     /// Add-ons of a new profile.
     picks: HashSet<PackageId>,
     /// While it is running the form cannot be sent again.
@@ -84,17 +63,12 @@ pub(super) struct Form {
 impl ProfilesTab {
     pub(super) fn open_form(&mut self, kind: FormKind, name: String, window: &mut Window, cx: &mut Context<Self>) {
         let input = cx.new(|cx| InputState::new(window, cx).default_value(name));
-        let path = matches!(kind, FormKind::FromFolder | FormKind::FromCopy)
-            .then(|| cx.new(|cx| PathField::new(PathKind::Folder, "Folder", window, cx)));
-        let mut subscriptions =
+        let subscriptions =
             vec![cx.subscribe_in(&input, window, |tab, _, event: &InputEvent, window, cx| match event {
                 InputEvent::Change => cx.notify(),
                 InputEvent::PressEnter { .. } => tab.submit_form(window, cx),
                 _ => {}
             })];
-        if let Some(path) = &path {
-            subscriptions.push(cx.observe(path, |_, _, cx| cx.notify()));
-        }
         // Deferred: a closing menu gives the focus back to its button first.
         let field = input.clone();
         window.defer(cx, move |window, cx| {
@@ -106,7 +80,6 @@ impl ProfilesTab {
         self.form = Some(Form {
             kind,
             name: input,
-            path,
             picks: HashSet::new(),
             saving: None,
             failure: None,
@@ -116,10 +89,11 @@ impl ProfilesTab {
     }
 
     fn close_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(form) = self.form.take() else { return };
+        if self.form.take().is_none() {
+            return;
+        }
         // Back to where the form came from, unless the user is elsewhere already.
-        let opener = if form.kind.is_addon() { &self.add_addon } else { &self.new_profile };
-        opener.focus(window, cx);
+        self.new_profile.focus(window, cx);
         cx.notify();
     }
 
@@ -154,9 +128,6 @@ impl ProfilesTab {
 
     /// Why the name cannot be used, if it cannot.
     fn name_problem(&self, form: &Form, cx: &App) -> Option<&'static str> {
-        if form.kind.is_addon() {
-            return None;
-        }
         let name = form.name.read(cx).value().trim().to_lowercase();
         let detail = self.detail.read(cx).ready()?;
         let taken =
@@ -165,10 +136,7 @@ impl ProfilesTab {
     }
 
     fn form_ready(&self, form: &Form, cx: &App) -> bool {
-        form.saving.is_none()
-            && !form.name.read(cx).value().trim().is_empty()
-            && self.name_problem(form, cx).is_none()
-            && form.path.as_ref().is_none_or(|path| path.read(cx).path(cx).is_some())
+        form.saving.is_none() && !form.name.read(cx).value().trim().is_empty() && self.name_problem(form, cx).is_none()
     }
 
     fn submit_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -177,7 +145,6 @@ impl ProfilesTab {
             return;
         }
         let name = form.name.read(cx).value().trim().to_string();
-        let path = form.path.as_ref().and_then(|path| path.read(cx).path(cx));
         let id = self.item;
         match form.kind {
             FormKind::NewProfile => {
@@ -211,20 +178,6 @@ impl ProfilesTab {
                     |tab, created, _, cx| tab.select(super::Selection::Profile(created), cx),
                 );
             }
-            FormKind::FromFolder | FormKind::FromCopy | FormKind::FromChanges => {
-                let from = match (form.kind, path) {
-                    (FormKind::FromFolder, Some(path)) => PackageSource::Folder(path),
-                    (FormKind::FromCopy, Some(path)) => PackageSource::ModifiedCopy(path),
-                    _ => PackageSource::CurrentChanges,
-                };
-                let request = ImportPackage { item: id, name: name.clone(), from };
-                self.send_form(
-                    window,
-                    cx,
-                    move |b| b.import_package(request),
-                    move |tab, job, window, cx| tab.follow_import(name, job, window, cx),
-                );
-            }
         }
     }
 
@@ -232,7 +185,7 @@ impl ProfilesTab {
         let t = tokens(cx);
         let kind = form.kind;
         let ready = self.form_ready(form, cx);
-        let name_label = if kind.is_addon() { "Name of the add-on" } else { "Name of the profile" };
+        let name_label = "Name of the profile";
         let picks = (kind == FormKind::NewProfile).then(|| {
             let fitting: Vec<(PackageId, String)> = self
                 .packages
@@ -282,10 +235,6 @@ impl ProfilesTab {
                     .error(self.name_problem(form, cx))
                     .child(text_input(&form.name, name_label, cx)),
             )
-            .children(form.path.clone().map(|path| {
-                let label = if kind == FormKind::FromCopy { "Modified copy" } else { "Folder with the changes" };
-                FormField::new(label).child(path)
-            }))
             .children(picks)
             .children(form.failure.clone().map(|failure| ErrorNotice::new("form-error", failure)))
             .child(

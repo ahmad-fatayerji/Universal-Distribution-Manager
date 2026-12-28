@@ -38,12 +38,19 @@ impl Backend for DemoBackend {
     fn inspect_path(&self, path: &Path) -> Result<FolderSuggestion> {
         self.read(|s| {
             let text = path.to_string_lossy().to_ascii_lowercase();
+            let already_added = s.items.iter().find(|i| i.info.path == path).map(|i| i.info.id);
+            // The sample world has no disk: the name says what would be there.
+            let name = title_of(path).to_lowercase();
+            if already_added.is_none() && (text.contains("missing") || text.contains("nowhere")) {
+                return Err(Error::new(ErrorKind::NotFound, "nothing at this path"));
+            }
             Ok(FolderSuggestion {
                 path: path.to_path_buf(),
                 name: title_of(path),
                 is_file: path.extension().is_some(),
                 origin: text.contains("steamapps").then(|| "Steam".into()),
-                already_added: s.items.iter().find(|i| i.info.path == path).map(|i| i.info.id),
+                is_empty: already_added.is_none() && (name.contains("new") || name.contains("empty")),
+                already_added,
                 suggested_exclusions: vec!["*.log".into(), "saves/**".into()],
             })
         })
@@ -81,6 +88,9 @@ impl Backend for DemoBackend {
                 following: None,
                 patterns: request.exclude,
                 last_checked: None,
+                damaged: false,
+                uploads_allowed: false,
+                blocked_by: None,
             });
             events.push(Event::LibraryChanged);
             let job = s.start(JobKind::Scan, Some(id), name, 4.0, 2 * GB, Effect::Scan(id), events);
@@ -180,12 +190,7 @@ impl Backend for DemoBackend {
 
     fn preview_update(&self, source: UpdateSource) -> Result<JobId> {
         self.change(|s, events| {
-            let item = match &source {
-                UpdateSource::Version { item, .. }
-                | UpdateSource::Profile { item, .. }
-                | UpdateSource::Restore { item } => Some(*item),
-                UpdateSource::Patch { folder, .. } => s.at_path(folder),
-            };
+            let item = s.target(&source);
             let name = item.and_then(|id| s.item_mut(id).ok()).map(|i| i.info.name.clone());
             let effect = Effect::Preview(Box::new(source));
             Ok(s.start(JobKind::Preview, item, name.unwrap_or_default(), 0.6, 0, effect, events))
@@ -202,31 +207,16 @@ impl Backend for DemoBackend {
             if !preview.conflicts.is_empty() && request.conflicts == ConflictChoice::Stop {
                 return Err(Error::new(ErrorKind::Conflict, "local files were changed"));
             }
-            if !preview.disk.is_sufficient() {
+            if !preview.disk.is_sufficient(request.keep_previous) {
                 return Err(Error::new(ErrorKind::InsufficientSpace, "not enough room on D:"));
+            }
+            if let Some(program) = preview.blocked_by.first() {
+                return Err(Error::new(ErrorKind::FileInUse, format!("{program} holds files of this folder open")));
             }
             if preview.unavailable_bytes > 0 {
                 return Err(Error::new(ErrorKind::MissingData, "no device offers the data"));
             }
-            let item = match &preview.source {
-                UpdateSource::Version { item, .. }
-                | UpdateSource::Profile { item, .. }
-                | UpdateSource::Restore { item } => Some(*item),
-                UpdateSource::Patch { folder, .. } => s.at_path(folder),
-            };
-            let kind = match preview.source {
-                UpdateSource::Patch { .. } => JobKind::InstallPatch,
-                UpdateSource::Profile { .. } => JobKind::SwitchProfile,
-                _ if preview.download_bytes > 0 => JobKind::Download,
-                _ => JobKind::SwitchVersion,
-            };
-            let name = preview.item_name.clone();
-            let bytes = preview.download_bytes.max(preview.modified.bytes);
-            if let Some(id) = item {
-                s.idle_item(id)?;
-            }
-            let effect = Effect::Install { preview: request.preview, keep_previous: request.keep_previous };
-            Ok(s.start(kind, item, name, 8.0, bytes, effect, events))
+            s.start_install(&preview, request.keep_previous, events)
         })
     }
 
@@ -258,13 +248,19 @@ impl Backend for DemoBackend {
             if path.extension().is_none_or(|e| !e.eq_ignore_ascii_case("udmpatch")) {
                 return Err(Error::new(ErrorKind::Malformed, "not a patch file"));
             }
+            // The file's name says who signed it: nobody, or a stranger.
+            let file = title_of(path).to_lowercase();
+            let publisher = (!file.contains("unsigned")).then(|| match file.contains("stranger") {
+                true => PeerRef { id: seed::device(8), name: String::new(), presence: Presence::Offline },
+                false => seed::peer(1),
+            });
             Ok(PatchInfo {
                 path: path.to_path_buf(),
                 patch_bytes: 14 * GB / 10,
                 full_size: 48 * GB,
                 label: Some("V1.4.2".into()),
                 notes: "Fixes the crash on the harbour map.".into(),
-                publisher: Some(seed::device(1)),
+                publisher,
                 from_build: seed::build(0, 0),
                 to_build: seed::build(0, 1),
                 added: 12,
@@ -371,6 +367,30 @@ impl Backend for DemoBackend {
             let effect = Effect::CleanUp(id);
             let bytes = s.cleanup(id).freed_bytes;
             Ok(s.start(JobKind::CleanUp, id, "kept versions".into(), 3.0, bytes, effect, events))
+        })
+    }
+
+    fn remove_kept_version(&self, id: CollectionId, build: BuildId) -> Result<JobId> {
+        self.change(|s, events| {
+            let item = s.idle_item(id)?;
+            let name = item.info.name.clone();
+            let version = item.versions.iter().find(|v| v.build == build).ok_or_else(not_found)?;
+            if version.is_current {
+                return Err(Error::new(ErrorKind::Busy, "the installed version cannot be removed"));
+            }
+            if version.kept_bytes == 0 {
+                return Err(Error::new(ErrorKind::NotFound, "no files of this version are kept here"));
+            }
+            let bytes = version.kept_bytes;
+            Ok(s.start(JobKind::CleanUp, Some(id), name, 1.5, bytes, Effect::RemoveKept(id, build), events))
+        })
+    }
+
+    fn preview_import(&self, item: CollectionId, from: PackageSource) -> Result<JobId> {
+        self.change(|s, events| {
+            let name = s.item_mut(item)?.info.name.clone();
+            let effect = Effect::PreviewImport(item, from);
+            Ok(s.start(JobKind::Preview, Some(item), name, 0.8, 0, effect, events))
         })
     }
 
@@ -506,8 +526,16 @@ impl Backend for DemoBackend {
         self.change(|s, events| {
             let invitation = read_invitation(text)?;
             let subject = format!("from {}", invitation.from);
+            // An invitation that starts with "lost" is accepted here and then
+            // never answered.
+            let lost = text.trim().starts_with("udm-invite:lost");
             let effect = Effect::Invitation(invitation);
-            Ok(s.start(JobKind::Invitation, None, subject, 2.0, 0, effect, events))
+            let job = s.start(JobKind::Invitation, None, subject, 2.0, 0, effect, events);
+            if lost {
+                s.jobs[0].elapsed = -s.jobs[0].duration;
+                s.jobs[0].fails = Some((ErrorKind::Network, "no answer from the other side"));
+            }
+            Ok(job)
         })
     }
 
@@ -586,6 +614,8 @@ impl Backend for DemoBackend {
                     .filter_map(|p| RelPath::parse(p).ok())
                     .collect(),
                 audiences,
+                shared_with: item.audiences.clone(),
+                uploads_allowed: item.uploads_allowed,
             })
         })
     }
@@ -606,8 +636,14 @@ impl Backend for DemoBackend {
                 s.set_sharing(true);
                 events.push(Event::SettingsChanged);
             }
+            // The design kit is where a share breaks off halfway, once.
+            let breaks = name == "Brand Design Kit" && std::mem::take(&mut s.share_breaks);
             let effect = Effect::Share(request.item, request.audience);
-            Ok(s.start(JobKind::Share, Some(request.item), name, 4.0, size, effect, events))
+            let job = s.start(JobKind::Share, Some(request.item), name, 4.0, size, effect, events);
+            if breaks {
+                s.jobs[0].fails = Some((ErrorKind::Network, "the connection was lost while sharing"));
+            }
+            Ok(job)
         })
     }
 
@@ -629,26 +665,29 @@ impl Backend for DemoBackend {
             let at = s.shared.iter().position(|i| i.collection == collection).ok_or_else(not_found)?;
             let shared = s.shared.remove(at);
             let mut versions = shared.versions;
-            // A new folder starts empty, so that every offered version is a download.
-            let (path, title, size) = match target {
-                LinkTarget::ExistingFolder(path) => (path, None, versions.first().map_or(0, |v| v.full_size)),
-                LinkTarget::NewFolder(path) => (path, Some("Empty folder"), 0),
+            // A new folder starts empty: no version, and every offered one is a
+            // download.
+            let (path, here) = match target {
+                LinkTarget::ExistingFolder(path) => {
+                    let size = versions.first().map_or(0, |v| v.full_size);
+                    let mut here = seed::version(30, 0, None, size);
+                    here.is_current = true;
+                    here.relationship = Relationship::Same;
+                    here.availability = Availability::Installed;
+                    (path, Some(here))
+                }
+                LinkTarget::NewFolder(path) => (path, None),
             };
-            let mut here = seed::version(30, 0, title, size);
-            here.file_count = if size == 0 { 0 } else { here.file_count };
-            here.is_current = true;
-            here.relationship = Relationship::Same;
-            here.availability = Availability::Installed;
-            let label = here.label();
-            let file_count = here.file_count;
-            versions.push(here);
+            let (label, size, file_count) =
+                here.as_ref().map_or((None, 0, 0), |v| (Some(v.label()), v.full_size, v.file_count));
+            versions.extend(here);
             s.items.push(Item {
                 info: LibraryItem {
                     id: collection,
                     name: shared.name,
                     path,
                     status: ItemStatus::Ready,
-                    version: Some(label),
+                    version: label,
                     size,
                     file_count,
                     history_bytes: 0,
@@ -663,10 +702,14 @@ impl Backend for DemoBackend {
                 profiles: Vec::new(),
                 packages: Vec::new(),
                 retention: s.settings.default_retention,
-                audiences: shared.via,
+                // Receiving from somebody lets nobody receive from here.
+                audiences: Vec::new(),
                 following: None,
                 patterns: Vec::new(),
                 last_checked: None,
+                damaged: false,
+                uploads_allowed: false,
+                blocked_by: None,
             });
             events.push(Event::LibraryChanged);
             events.push(Event::SharingChanged);
@@ -714,12 +757,16 @@ impl Backend for DemoBackend {
         })
     }
 
+    fn retry_job(&self, id: JobId) -> Result<JobId> {
+        self.change(|s, events| s.retry(id, events))
+    }
+
+    fn dismiss_job(&self, id: JobId) -> Result<()> {
+        self.change(|s, events| s.forget(Some(id), events))
+    }
+
     fn clear_finished_jobs(&self) -> Result<()> {
-        // Like the engine, without an event: whoever asks reloads the store.
-        self.change(|s, _| {
-            s.jobs.retain(|j| j.info.state.is_active());
-            Ok(())
-        })
+        self.change(|s, events| s.forget(None, events))
     }
 
     fn settings(&self) -> Result<Settings> {

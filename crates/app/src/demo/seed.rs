@@ -45,6 +45,12 @@ pub struct Item {
     pub following: Option<Following>,
     pub patterns: Vec<String>,
     pub last_checked: Option<UnixTime>,
+    /// Content that differs without anybody having noticed; only a check finds it.
+    pub damaged: bool,
+    /// The user has agreed to uploads of this item before.
+    pub uploads_allowed: bool,
+    /// A program that holds its files open until the next preview.
+    pub blocked_by: Option<&'static str>,
 }
 
 impl Item {
@@ -156,7 +162,9 @@ fn offered(mut v: VersionInfo, peers: &[u8], download: u64) -> VersionInfo {
     v.peers = peers.iter().map(|n| peer(*n)).collect();
     v.availability = Availability::NeedsDownload;
     v.download_bytes = Some(download);
-    v.dates.shared = Some(NOW - 3600 * i64::from(peers.len() as u8 + 2));
+    // It is known here since somebody shared it.
+    v.dates.first_seen = NOW - 3600 * i64::from(peers.len() as u8 + 2);
+    v.dates.shared = Some(v.dates.first_seen);
     v
 }
 
@@ -310,6 +318,9 @@ fn item(spec: Spec, versions: Vec<VersionInfo>) -> Item {
         following: None,
         patterns: Vec::new(),
         last_checked: Some(NOW - 5 * DAY),
+        damaged: false,
+        uploads_allowed: false,
+        blocked_by: None,
     }
 }
 
@@ -342,6 +353,7 @@ pub fn items(groups: &[GroupInfo]) -> Vec<Item> {
     meridian.refresh_addons();
     meridian.retention = RetentionPolicy::KeepLast(3);
     meridian.audiences = vec![crew.clone(), Audience::Friend { id: device(1), name: "Ahmad".into() }];
+    meridian.uploads_allowed = true;
     meridian.following = Some(Following { publisher: device(1), mode: FollowMode::Notify });
 
     let mut hollow = item(
@@ -371,13 +383,15 @@ pub fn items(groups: &[GroupInfo]) -> Vec<Item> {
         single(2, Some("Autumn delivery"), 1_240 * GB),
     );
     nebula.audiences = vec![crew.clone()];
+    nebula.uploads_allowed = true;
 
     let mut reference = single(3, Some("Final cut 3"), 14 * GB);
     reference.push(related(
         offered(version(3, 1, Some("Final cut 2"), 14 * GB), &[2], 2 * GB),
         Relationship::Older(RelationBasis::Person),
     ));
-    let single_file = item(
+    reference.iter_mut().for_each(|version| version.file_count = 1);
+    let mut single_file = item(
         Spec {
             id: 103,
             name: "studio-reference.mkv",
@@ -389,6 +403,9 @@ pub fn items(groups: &[GroupInfo]) -> Vec<Item> {
         },
         reference,
     );
+
+    single_file.damaged = true;
+    single_file.blocked_by = Some("VLC media player");
 
     let mut archive = vec![current(version(4, 0, None, 320 * GB))];
     archive.push(offered(version(4, 1, Some("Sam's colour-graded copy"), 322 * GB), &[3], 9 * GB));

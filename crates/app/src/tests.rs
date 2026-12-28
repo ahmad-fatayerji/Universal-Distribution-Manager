@@ -3,13 +3,14 @@
 use std::cell::Cell;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{AppContext as _, ExternalPaths, FileDropEvent, PlatformInput, TestAppContext, point, px};
-use udm_api::{AddFolder, Backend, JobState, ThemeChoice};
+use udm_api::{AddFolder, Backend, JobKind, JobState, ThemeChoice};
 
 use crate::cli::{DemoState, PageArg};
+use crate::instance::Request;
 use crate::nav::{Dialog, ItemTab, Page, SettingsSection};
 use crate::shell::Start;
 use crate::store::JobWatch;
@@ -332,4 +333,85 @@ async fn frame_times_with_thousands_of_folders(cx: &mut TestAppContext) {
         (frame, start.elapsed() / FRAMES)
     });
     println!("a complete frame: {frame:?}; filtering and sorting the list: {list:?}");
+}
+
+#[gpui_kit::test]
+async fn details_that_open_at_the_end_of_a_page_come_into_view(cx: &mut TestAppContext) {
+    let app = App::open(cx, 560.0).await;
+    let (id, _) = app.version("V1.3.9");
+    app.go(cx, Page::Item { id, tab: ItemTab::Versions });
+    let last = "Details: V1.3.9, Released: September 2, 2026";
+    // Down until the button is just inside the window, so that what it opens is not.
+    while !app.find(cx, last).is_some_and(|button| button.visible()) {
+        app.scroll_down(cx, 40.0);
+    }
+    let advanced = |cx: &mut TestAppContext| app.find(cx, "Advanced: V1.3.9").is_some_and(|button| button.visible());
+    assert!(!advanced(cx));
+    app.click(cx, last);
+    assert!(advanced(cx), "the last line of what has opened");
+    let button = app.find(cx, last).expect("the row");
+    assert!(button.visible(), "and the row it belongs to");
+}
+
+fn receive(app: &App, cx: &mut TestAppContext, request: Request) {
+    let shell = app.shell.clone();
+    app.act(cx, |window, cx| shell.update(cx, |shell, cx| shell.receive(request, window, cx)));
+}
+
+#[gpui_kit::test]
+async fn a_file_leads_to_the_same_place_however_it_arrives(cx: &mut TestAppContext) {
+    type Arrives = fn(&App, &mut TestAppContext, &str);
+    type Expected = fn(&Dialog) -> bool;
+    let ways: [Arrives; 2] =
+        [|app, cx, path| drop_files(app, cx, &[path]), |app, cx, path| receive(app, cx, Request::Open(path.into()))];
+    let places: [(&str, Expected); 5] = [
+        ("D:/In/a.udmpatch", |dialog| matches!(dialog, Dialog::PatchOpen { file: Some(_) })),
+        ("D:/In/A.UDMPATCH", |dialog| matches!(dialog, Dialog::PatchOpen { file: Some(_) })),
+        ("D:/In/a.udmaddon", |dialog| matches!(dialog, Dialog::ImportAddon { item: None, .. })),
+        ("D:/In/a.udmlist", |dialog| matches!(dialog, Dialog::PatchCreate { item: None, file_list: Some(_) })),
+        ("D:/In/Folder", |dialog| matches!(dialog, Dialog::AddFolder { path: Some(_) })),
+    ];
+    for (path, expected) in places {
+        let start = Start { file: Some(path.into()), ..Start::default() };
+        let mut apps = vec![started(cx, DemoState::Full, start).await];
+        for arrives in ways {
+            let app = open(cx, DemoState::Full).await;
+            arrives(&app, cx, path);
+            apps.push(app);
+        }
+        for app in apps {
+            assert!(app.has_dialog(cx), "{path}");
+            assert!(cx.read(|cx| app.shell.read(cx).dialog().is_some_and(expected)), "{path}");
+            let jobs = app.backend.jobs().expect("jobs");
+            let changes =
+                |kind| matches!(kind, JobKind::InstallPatch | JobKind::SwitchVersion | JobKind::ImportPackage);
+            assert!(jobs.iter().all(|job| !changes(job.kind) || !job.state.is_active()), "{path}: only shown");
+        }
+    }
+}
+
+#[gpui_kit::test]
+async fn another_start_without_a_file_says_what_it_can_do(cx: &mut TestAppContext) {
+    let app = open(cx, DemoState::Full).await;
+    receive(&app, cx, Request::Show);
+    assert!(!app.has_dialog(cx) && app.toasts(cx) == 0, "it only comes to the front");
+    receive(&app, cx, Request::Unknown);
+    assert!(!app.has_dialog(cx) && app.toasts(cx) == 1);
+}
+
+#[gpui_kit::test]
+async fn a_file_that_arrives_does_not_take_a_form_away(cx: &mut TestAppContext) {
+    let app = open(cx, DemoState::Full).await;
+    app.dialog(cx, Dialog::Group { id: None });
+    app.input(cx, "Weekend");
+    receive(&app, cx, Request::Open("D:/In/a.udmpatch".into()));
+    let is_form = |cx: &mut TestAppContext| cx.read(|cx| app.shell.read(cx).dialog().is_some_and(Dialog::is_form));
+    assert!(is_form(cx) && app.has_dialog(cx));
+    // Opened when the user says so, once the message has slid in.
+    cx.executor().advance_clock(Duration::from_millis(500));
+    app.click(cx, "Open");
+    assert!(!is_form(cx) && app.has_dialog(cx));
+    cx.executor().advance_clock(Duration::from_millis(500));
+    app.act(cx, |_, _| ());
+    assert_eq!(app.toasts(cx), 0);
 }

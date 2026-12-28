@@ -5,20 +5,20 @@ use udm_api::*;
 use super::DemoBackend;
 use crate::cli::DemoState;
 
-fn demo() -> DemoBackend {
+pub(super) fn demo() -> DemoBackend {
     DemoBackend::manual(DemoState::Full)
 }
 
-fn find(backend: &DemoBackend, name: &str) -> LibraryItem {
+pub(super) fn find(backend: &DemoBackend, name: &str) -> LibraryItem {
     backend.library().unwrap().into_iter().find(|i| i.name == name).unwrap()
 }
 
-fn finished(backend: &DemoBackend, id: JobId) -> JobState {
+pub(super) fn finished(backend: &DemoBackend, id: JobId) -> JobState {
     backend.advance(600.0);
     backend.jobs().unwrap().into_iter().find(|j| j.id == id).unwrap().state
 }
 
-fn preview(backend: &DemoBackend, source: UpdateSource) -> UpdatePreview {
+pub(super) fn preview(backend: &DemoBackend, source: UpdateSource) -> UpdatePreview {
     let job = backend.preview_update(source).unwrap();
     match finished(backend, job) {
         JobState::Completed(JobOutcome::Preview(preview)) => *preview,
@@ -26,7 +26,7 @@ fn preview(backend: &DemoBackend, source: UpdateSource) -> UpdatePreview {
     }
 }
 
-fn version_preview(backend: &DemoBackend, title: &str) -> UpdatePreview {
+pub(super) fn version_preview(backend: &DemoBackend, title: &str) -> UpdatePreview {
     let item = find(backend, "Project Meridian").id;
     let build = backend.versions(item).unwrap().into_iter().find(|v| v.title() == title).unwrap().build;
     preview(backend, UpdateSource::Version { item, build })
@@ -35,10 +35,10 @@ fn version_preview(backend: &DemoBackend, title: &str) -> UpdatePreview {
 #[test]
 fn previews_cover_every_situation() {
     let backend = demo();
-    assert!(version_preview(&backend, "V1.4.2").can_install());
+    assert!(version_preview(&backend, "V1.4.2").can_install(true));
     assert!(!version_preview(&backend, "December Update").conflicts.is_empty());
     assert!(version_preview(&backend, "Experimental Multiplayer Build").unavailable_bytes > 0);
-    assert!(!version_preview(&backend, "V1.3.9").disk.is_sufficient());
+    assert!(!version_preview(&backend, "V1.3.9").disk.is_sufficient(true));
     assert!(matches!(version_preview(&backend, "V1.4.0").relationship, Relationship::Older(_)));
     let same = version_preview(&backend, "V1.4.1");
     assert!(same.is_same_version());

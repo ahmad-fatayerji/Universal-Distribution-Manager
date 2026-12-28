@@ -45,19 +45,18 @@ pub fn needed_space(disk: &DiskNeeds, keep_previous: bool) -> u64 {
     disk.peak_temporary.max(growth).saturating_add(history)
 }
 
-/// Whether keeping the previous version is the user's choice. Restoring and
-/// switching profiles follow the engine's default, because what is kept there
-/// is what makes going back possible.
-pub fn can_choose_history(source: &UpdateSource) -> bool {
-    matches!(source, UpdateSource::Version { .. } | UpdateSource::Patch { .. })
+/// Whether there is a previous version to keep. A restore or a change of profile
+/// keeps none, because the original files are stored already, and an empty
+/// folder has none.
+pub fn can_choose_history(preview: &UpdatePreview) -> bool {
+    matches!(preview.source, UpdateSource::Version { .. } | UpdateSource::Patch { .. }) && preview.from.is_some()
 }
 
 /// Whether files that the user edited are lost for good. That is never just an
 /// Enter away.
 pub fn loses_edits(preview: &UpdatePreview, choices: Choices) -> bool {
-    let kept = choices.keep_previous && preview.disk.kept_history > 0;
     match preview.source {
-        UpdateSource::Restore { .. } => !kept,
+        UpdateSource::Restore { .. } => true,
         _ => !preview.conflicts.is_empty() && choices.conflicts == ConflictChoice::Overwrite,
     }
 }
@@ -72,7 +71,7 @@ pub fn space_shortage(preview: &UpdatePreview, keep_previous: bool) -> Option<St
     }
     let mut text = format!("This needs {} and the drive has {} free.", format::bytes(needed), format::bytes(available));
     let enough_without = needed_space(&preview.disk, false) <= available;
-    if keep_previous && enough_without && can_choose_history(&preview.source) {
+    if keep_previous && enough_without && can_choose_history(preview) {
         text.push_str(" Not keeping the previous version would be enough.");
     }
     Some(text)
@@ -141,6 +140,7 @@ pub fn action_label(preview: &UpdatePreview, switch: Option<&Switch>) -> String 
             None => "Switch profile".into(),
         },
         (UpdateSource::Restore { .. }, _) => "Restore my files".into(),
+        (UpdateSource::Version { .. }, _) if preview.from.is_none() => "Receive this version".into(),
         (_, Relationship::Older(_)) => with_title("Go back to", "Go back to this version"),
         (_, Relationship::Newer(_)) => with_title("Update to", "Update"),
         (UpdateSource::Patch { .. }, _) => "Apply patch".into(),
@@ -161,25 +161,16 @@ pub fn done_title(preview: &UpdatePreview, switch: Option<&Switch>) -> String {
     }
 }
 
-/// How the new version is put together. What need not be downloaded is here,
-/// except for what a patch file brings.
+/// How the new version is put together.
 pub fn plan(preview: &UpdatePreview) -> Plan {
-    let full = preview.full_size;
-    match preview.source {
-        UpdateSource::Patch { .. } => {
-            let here = preview.reused_bytes.min(full);
-            Plan { here, download: 0, from_file: full - here }
-        }
-        _ => {
-            let download = preview.download_bytes.min(full);
-            Plan { here: full - download, download, from_file: 0 }
-        }
-    }
+    Plan::of(&preview.source, preview.full_size, preview.download_bytes, preview.reused_bytes)
 }
 
 /// How the two versions relate, in words. `None` where versions are not the point.
 pub fn relationship_line(preview: &UpdatePreview) -> Option<String> {
-    if matches!(preview.source, UpdateSource::Profile { .. } | UpdateSource::Restore { .. }) {
+    let versions_change = !matches!(preview.source, UpdateSource::Profile { .. } | UpdateSource::Restore { .. });
+    // With nothing there yet there is nothing to compare with.
+    if !versions_change || preview.from.is_none() {
         return None;
     }
     let text = match preview.relationship {
@@ -298,7 +289,7 @@ mod tests {
             id: PreviewId(1),
             source: UpdateSource::Version { item: CollectionId::new(), build: BuildId([2; 32]) },
             item_name: "Meridian".into(),
-            from: label("V1.4.1"),
+            from: Some(label("V1.4.1")),
             to: label("V1.4.2"),
             relationship: Relationship::Unknown,
             notes: None,
@@ -332,7 +323,7 @@ mod tests {
     }
 
     #[test]
-    fn restoring_and_replacing_lose_edits_unless_they_are_kept() {
+    fn restoring_loses_edits_and_replacing_does_so_when_asked() {
         let mut preview = preview();
         let overwrite = Choices { keep_previous: true, conflicts: ConflictChoice::Overwrite };
         assert!(!loses_edits(&preview, overwrite), "there is nothing to replace");
@@ -345,10 +336,7 @@ mod tests {
 
         preview.conflicts.clear();
         preview.source = UpdateSource::Restore { item: CollectionId::new() };
-        assert!(!loses_edits(&preview, choices(true)));
-        assert!(loses_edits(&preview, choices(false)));
-        preview.disk.kept_history = 0;
-        assert!(loses_edits(&preview, choices(true)));
+        assert!(loses_edits(&preview, choices(true)), "a restore keeps nothing");
     }
 
     #[test]
@@ -362,6 +350,16 @@ mod tests {
         preview.source = UpdateSource::Restore { item: CollectionId::new() };
         assert!(space_shortage(&preview, true).is_some());
         assert!(!suggests(&preview));
+    }
+
+    #[test]
+    fn an_empty_folder_has_no_previous_version() {
+        let mut preview = preview();
+        assert!(can_choose_history(&preview));
+        preview.from = None;
+        assert!(!can_choose_history(&preview));
+        assert_eq!(relationship_line(&preview), None);
+        assert_eq!(action_label(&preview, None), "Receive this version");
     }
 
     #[test]

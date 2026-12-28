@@ -1,8 +1,8 @@
 //! The sentences and small decisions of the item page, apart from drawing.
 
 use udm_api::{
-    CalendarDate, ItemStatus, JobInfo, JobKind, JobOutcome, JobState, PeerRef, Presence, Relationship, UnixTime,
-    format, peer_names,
+    ItemDetail, ItemStatus, JobInfo, JobKind, JobOutcome, JobState, PeerRef, Presence, Relationship, UnixTime, format,
+    peer_names,
 };
 use udm_core::version::MetadataSource;
 
@@ -41,8 +41,15 @@ pub fn is_idle(status: &ItemStatus) -> bool {
     !matches!(status, ItemStatus::Busy | ItemStatus::Preparing | ItemStatus::Missing | ItemStatus::NeedsRecovery)
 }
 
+/// A folder that was linked to receive into, with nothing in it so far.
+pub fn is_still_empty(data: &ItemDetail) -> bool {
+    data.item.file_count == 0
+        && data.item.status != ItemStatus::Preparing
+        && !data.versions.iter().any(|version| version.is_current)
+}
+
 pub fn day(at: UnixTime) -> String {
-    CalendarDate::from_unix(at).map_or_else(|| "Unknown".into(), |date| date.to_string())
+    crate::ui::local_day(at).to_string()
 }
 
 /// The files that were last found to differ from the installed version.
@@ -167,6 +174,8 @@ mod tests {
             finished: Some(finished),
             can_pause: false,
             can_cancel: false,
+            can_retry: false,
+            update: None,
         }
     }
 

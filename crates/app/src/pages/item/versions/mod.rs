@@ -35,6 +35,8 @@ pub struct VersionsTab {
     list: ListState,
     expanded: HashSet<BuildId>,
     advanced: HashSet<BuildId>,
+    /// The row whose details have just opened and should be on screen.
+    reveal: Option<BuildId>,
     _subscriptions: [Subscription; 3],
 }
 
@@ -61,6 +63,7 @@ impl VersionsTab {
             list: ListState::new(1, ListAlignment::Top, px(200.0)),
             expanded: HashSet::new(),
             advanced: HashSet::new(),
+            reveal: None,
             _subscriptions,
         };
         tab.arrange(cx);
@@ -98,6 +101,7 @@ impl VersionsTab {
     fn toggle(&mut self, build: BuildId, cx: &mut Context<Self>) {
         if !self.expanded.remove(&build) {
             self.expanded.insert(build);
+            self.reveal = Some(build);
         }
         cx.notify();
     }

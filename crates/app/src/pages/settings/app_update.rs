@@ -7,15 +7,15 @@ use gpui_kit::component::live_region::LiveRegion;
 use gpui_kit::component::{Disableable as _, Icon};
 use gpui_kit::*;
 use udm_api::{
-    AppUpdatePolicy, AppUpdateState, AppUpdateStatus, CalendarDate, Channel, Failure, JobId, JobInfo, JobKind,
-    JobState, Settings, format,
+    AppUpdatePolicy, AppUpdateState, AppUpdateStatus, Channel, Failure, JobId, JobInfo, JobKind, JobState, Settings,
+    format,
 };
 
 use super::controls::choices;
 use super::{change, current};
 use crate::store::{JobWatch, Loadable, Loaded, StoreEvent, run_in};
 use crate::theme::{TextRole as _, dp, tokens};
-use crate::ui::{ErrorNotice, JobProgressBar, Section, SettingRow, SkeletonRows, Tone, rows};
+use crate::ui::{ErrorNotice, JobProgressBar, Section, SettingRow, SkeletonRows, Tone, local_day, rows};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Work {
@@ -38,7 +38,7 @@ pub struct AppUpdate {
 /// How far the download is.
 fn share(job: Option<&JobInfo>) -> f32 {
     match job.map(|job| &job.state) {
-        Some(JobState::Running(live) | JobState::Paused(live)) => live.progress.fraction().unwrap_or_default(),
+        Some(JobState::Running(live) | JobState::Paused(live)) => live.overall.unwrap_or_default(),
         _ => 0.0,
     }
 }
@@ -99,7 +99,7 @@ impl AppUpdate {
     fn state_row(&self, status: &AppUpdateStatus, cx: &mut Context<Self>) -> AnyElement {
         let t = tokens(cx);
         let current = &status.current;
-        let checked = match status.last_checked.and_then(CalendarDate::from_unix) {
+        let checked = match status.last_checked.map(local_day) {
             Some(date) => format!("last checked {date}"),
             None => "not checked yet".into(),
         };
@@ -116,7 +116,7 @@ impl AppUpdate {
                 Icons::CircleCheck,
                 Tone::Success,
                 format!("Version {current} is the latest"),
-                match status.last_checked.and_then(CalendarDate::from_unix) {
+                match status.last_checked.map(local_day) {
                     Some(date) => format!("Last checked {date}."),
                     None => "Not checked yet.".into(),
                 },

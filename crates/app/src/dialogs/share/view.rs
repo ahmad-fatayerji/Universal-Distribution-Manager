@@ -1,6 +1,7 @@
 //! How the share form looks. What decides whether to share at all comes first:
 //! the version, files that look private, and the people. The rest is optional.
 
+use gpui_kit::TestSupportExt as _;
 use gpui_kit::assets::IconName as Icons;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
@@ -14,7 +15,8 @@ use udm_api::{Audience, FileScope, confidence_label, format};
 
 use super::ShareDialog;
 use super::form::{DateChoice, Form, is_estimate};
-use crate::nav::{self, Dialog, ItemTab, Page};
+use crate::flows::parts;
+use crate::nav::{self, Dialog};
 use crate::pages::friends::sharing_is_off;
 use crate::pages::friends::{audience_name, words};
 use crate::theme::{TextRole as _, dp, tokens};
@@ -51,7 +53,7 @@ impl ShareDialog {
             .flex_col()
             .gap(dp(16.0))
             .child(what(form, cx))
-            .children(private_files(form))
+            .children(private_files(form, cx))
             .child(self.people(form, cx))
             .child(self.date(form, cx))
             .children(self.follows(form, cx))
@@ -59,7 +61,9 @@ impl ShareDialog {
     }
 
     fn people(&self, form: &Form, cx: &mut Context<Self>) -> Stateful<Div> {
-        let section = dialog_part("Who can receive it?", "Who can receive it?");
+        let has: Vec<&Audience> = form.preview.shared_with.iter().collect();
+        let title = if has.is_empty() { "Who can receive it?" } else { "Who can receive it" };
+        let section = dialog_part("people", title);
         if form.preview.audiences.is_empty() {
             return section.child(
                 Notice::info("nobody", "No friends or groups yet")
@@ -71,7 +75,20 @@ impl ShareDialog {
                     ),
             );
         }
-        let boxes = form.preview.audiences.iter().zip(&form.chosen).enumerate().map(|(at, (audience, chosen))| {
+        let already = (!has.is_empty()).then(|| {
+            let names = words::name_list(has.iter().map(|audience| audience_name(audience)));
+            let text = format!("{names} can receive it already.");
+            div()
+                .flex()
+                .flex_col()
+                .gap(dp(2.0))
+                .child(parts::say("has-access", text).test_support())
+                .child(hint("They keep their access. To end it, choose Stop sharing in Friends & groups.", cx))
+        });
+        let others = form.preview.audiences.iter().zip(&form.chosen).enumerate();
+        let others: Vec<_> = others.filter(|(_, (audience, _))| !form.has_access(audience)).collect();
+        let count = others.len();
+        let boxes = others.into_iter().map(|(at, (audience, chosen))| {
             let (id, label) = match audience {
                 Audience::Group { id, name } => (format!("group-{id}"), format!("{name} (group)")),
                 Audience::Friend { id, name } => (format!("friend-{id}"), name.clone()),
@@ -83,17 +100,24 @@ impl ShareDialog {
             )
         });
         let people = div().flex().flex_wrap().gap_x(dp(12.0)).children(boxes);
-        let people = if form.preview.audiences.len() > PEOPLE_SHOWN {
+        let people = if count > PEOPLE_SHOWN {
             div().h(dp(172.0)).child(div().size_full().overflow_y_scrollbar().child(people))
         } else {
             people
         };
+        const USES: &str = "Uploading uses your connection while this app is open.";
         let consent = if sharing_is_off(cx) {
-            "Sharing is off now and is turned on with this. Uploading uses your connection while this app is open."
+            format!("Sharing is off now and is turned on with this. {USES}")
         } else {
-            "Uploading uses your connection while this app is open."
+            USES.to_string()
         };
-        section.child(people).children(still_receiving(form).map(|text| hint(text, cx))).child(
+        let also = (!has.is_empty() && count > 0).then(|| div().text_body().child("Also share with"));
+        let section = section.children(already).children(also).child(people);
+        // Asked once; after that it is only said.
+        if form.preview.uploads_allowed {
+            return section.child(hint(consent, cx));
+        }
+        section.child(
             div().mt(dp(4.0)).pt(dp(4.0)).border_t_1().border_color(tokens(cx).border).child(
                 Checkbox::new("consent")
                     .label("Let them download from this PC")
@@ -212,7 +236,7 @@ fn what(form: &Form, cx: &App) -> Div {
     )
 }
 
-fn private_files(form: &Form) -> Option<Notice> {
+fn private_files(form: &Form, cx: &mut Context<ShareDialog>) -> Option<Notice> {
     let files = &form.preview.sensitive;
     if files.is_empty() {
         return None;
@@ -225,27 +249,15 @@ fn private_files(form: &Form) -> Option<Notice> {
     } else {
         format!("{} files look private", format::count(files.len() as u64))
     };
-    let item = form.preview.item;
     Some(
         Notice::warning("private", title)
             .text(format!("{shown}{more}. The people you choose receive them too, unless you leave them out."))
             .action(
                 Button::new("review-files")
                     .label("Review files")
-                    .on_click(move |_, window, cx| nav::go(Page::Item { id: item, tab: ItemTab::Files }, window, cx)),
+                    .on_click(cx.listener(|dialog, _, window, cx| dialog.review_files(window, cx))),
             ),
     )
-}
-
-/// Unticking somebody does not take anything away from them; say where that is done.
-fn still_receiving(form: &Form) -> Option<String> {
-    let left = form.left_out();
-    let names = words::name_list(left.iter().map(|audience| audience_name(audience)));
-    (!left.is_empty()).then(|| {
-        format!(
-            "{names} can still receive what you shared before. To end that, choose Stop sharing in Friends & groups."
-        )
-    })
 }
 
 #[cfg(test)]

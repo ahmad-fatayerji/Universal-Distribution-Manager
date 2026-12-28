@@ -171,7 +171,7 @@ impl AddFolderDialog {
     }
 
     fn request(&self, cx: &App) -> Option<AddFolder> {
-        let found = self.found(cx)?.as_ref().ok()?;
+        let found = self.found(cx)?.as_ref().ok().filter(|found| !is_bare(found))?;
         let name = self.name.read(cx).value().trim().to_string();
         (found.already_added.is_none() && !name.is_empty()).then(|| AddFolder {
             path: found.path.clone(),
@@ -274,6 +274,10 @@ impl AddFolderDialog {
             None => what.to_string(),
         };
         let column = div().flex().flex_col().gap(dp(16.0));
+        if is_bare(found) {
+            // Said below the field already.
+            return column;
+        }
         if let Some(existing) = found.already_added {
             return column.child(
                 Notice::info("add-already", "This is already in your library")
@@ -336,6 +340,13 @@ impl AddFolderDialog {
     }
 }
 
+const NOTHING_IN_IT: &str = "This folder is empty or does not exist yet. Choose one that has files.";
+
+/// Nothing to make a version of.
+fn is_bare(found: &FolderSuggestion) -> bool {
+    found.is_empty && found.already_added.is_none()
+}
+
 /// A pattern the way a person would say it; an unusual one stays as it is.
 fn in_words(pattern: &str) -> String {
     let plain = |text: &str| !text.is_empty() && !text.contains(['*', '?', '[', '{', '!']);
@@ -368,6 +379,7 @@ impl DialogView for AddFolderDialog {
                 let reason = match self.field.read(cx).path(cx) {
                     None => Some("Choose what to add"),
                     Some(_) if already_added => Some("Already in your library"),
+                    Some(_) if found.is_some_and(is_bare) => Some("There is nothing to add there"),
                     Some(_) => None,
                 };
                 let add = Button::new("add-folder")
@@ -429,9 +441,10 @@ impl Render for AddFolderDialog {
         }
         let found = self.found(cx).cloned();
         let empty = self.field.read(cx).path(cx).is_none();
-        let error = found.as_ref().and_then(|found| found.as_ref().err()).map(|failure| match nothing_there(failure) {
-            Some(text) => text.into(),
-            None => SharedString::from(failure.advice.clone()),
+        let error = found.as_ref().and_then(|found| match found {
+            Ok(found) if is_bare(found) => Some(SharedString::from(NOTHING_IN_IT)),
+            Ok(_) => None,
+            Err(failure) => Some(nothing_there(failure).map_or_else(|| failure.advice.clone().into(), Into::into)),
         });
         dialog_body()
             .child(say("add-promise", "Nothing is moved, copied or renamed. UDM only reads what you choose."))

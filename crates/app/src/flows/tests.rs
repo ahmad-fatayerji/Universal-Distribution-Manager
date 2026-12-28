@@ -320,10 +320,13 @@ async fn an_add_on_file_asks_which_folder_it_is_for(cx: &mut TestAppContext) {
     let before = app.backend.packages(item).expect("add-ons").len();
     let file = PathBuf::from("D:/Downloads/Night Sky.udmaddon");
     app.dialog(cx, Dialog::ImportAddon { file: file.clone(), item: None });
-    assert!(app.is_disabled(cx, "Add"), "nobody said which folder");
+    assert!(app.is_disabled(cx, "Review files"), "nobody said which folder");
 
     // Opened from the folder's own page, it is known.
     app.dialog(cx, Dialog::ImportAddon { file, item: Some(item) });
+    app.advance(cx, 2.0);
+    assert!(!app.shows(cx, "textures/clouds.dds, 24 MB, Looks private"));
+    // Enter accepts what is suggested.
     app.press(cx, "enter");
     app.advance(cx, 30.0);
     assert!(app.shows(cx, "Added Night Sky"));
@@ -333,8 +336,106 @@ async fn an_add_on_file_asks_which_folder_it_is_for(cx: &mut TestAppContext) {
     let profiles = app.backend.profiles(item).expect("profiles");
     let in_use = profiles.iter().flat_map(|profile| &profile.packages).any(|entry| entry.package == added);
     assert!(!in_use, "importing switches nothing on");
-    app.click(cx, "Show add-ons");
+
+    app.click(cx, "Add it to a profile");
+    app.click(cx, "Photo mode");
+    app.click(cx, "Add to profile");
+    let photo = app.backend.profiles(item).expect("profiles");
+    let photo = photo.iter().find(|profile| profile.name == "Photo mode").expect("kept");
+    assert!(photo.packages.iter().any(|entry| entry.package == added && !entry.enabled), "added switched off");
+    app.click(cx, "Show profiles");
     assert_eq!(app.page(cx), Page::Item { id: item, tab: ItemTab::Profiles });
+}
+
+#[gpui_kit::test]
+async fn the_files_of_a_new_add_on_are_chosen_before_it_is_made(cx: &mut TestAppContext) {
+    let app = App::open(cx, 900.0).await;
+    let item = app.meridian();
+    app.dialog(cx, Dialog::NewAddon { item, profile: None });
+    assert!(app.is_disabled(cx, "Review files"), "no folder chosen");
+    app.input(cx, "D:/Mods/Night");
+    app.press(cx, "enter");
+    app.advance(cx, 2.0);
+    // What looks private is named with the reason and left out.
+    assert!(app.shows(cx, "5 of 7 files in the add-on · 254 MB to store"));
+    assert!(app.shows(cx, "Look private · 0 of 2"));
+    let slot = "saves/slot1.sav, 2.0 MB, Added · Looks like a saved game";
+    app.click(cx, slot);
+    assert!(app.shows(cx, "Look private · 1 of 2"));
+    app.click(cx, "Replaced · 3 of 3");
+    assert!(app.shows(cx, "Replaced · 0 of 3"), "the whole group is unticked");
+    app.click(cx, "Add add-on");
+    app.advance(cx, 10.0);
+    let packages = app.backend.packages(item).expect("add-ons");
+    let made = packages.iter().find(|package| package.name == "Night").expect("made");
+    assert_eq!((made.added, made.replaced), (3, 0));
+}
+
+#[gpui_kit::test]
+async fn an_add_on_with_nothing_in_it_is_not_offered(cx: &mut TestAppContext) {
+    let app = App::open(cx, 900.0).await;
+    app.dialog(cx, Dialog::NewAddon { item: app.meridian(), profile: None });
+    app.input(cx, "D:/Mods/unchanged");
+    app.press(cx, "enter");
+    app.advance(cx, 2.0);
+    assert!(!app.shows(cx, "Add add-on"));
+    app.click(cx, "Back");
+    assert!(app.shows(cx, "Review files"), "the typed folder is still there");
+    assert!(!app.is_disabled(cx, "Review files"));
+}
+
+#[gpui_kit::test]
+async fn a_progress_opened_from_elsewhere_shows_the_version_and_retries_in_place(cx: &mut TestAppContext) {
+    let app = App::open(cx, 900.0).await;
+    let failed = app.backend.jobs().expect("jobs");
+    let failed = failed
+        .iter()
+        .find(|job| job.can_retry && job.update.is_some() && matches!(job.state, JobState::Failed(_)))
+        .expect("a sample failed update")
+        .id;
+    app.dialog(cx, Dialog::Progress(failed));
+    app.click(cx, "Try again");
+    assert!(app.has_dialog(cx));
+    assert!(app.backend.jobs().expect("jobs").iter().all(|job| job.id != failed), "replaced");
+    assert!(!app.shows(cx, "Try again"));
+}
+
+#[gpui_kit::test]
+async fn a_kept_version_is_removed_after_asking(cx: &mut TestAppContext) {
+    let app = App::open(cx, 900.0).await;
+    let item = app.meridian();
+    let kept = app.backend.versions(item).expect("versions");
+    let kept = kept.into_iter().find(|v| !v.is_current && v.kept_bytes > 0).expect("a kept one");
+    let is_kept = |app: &App| {
+        let versions = app.backend.versions(item).expect("versions");
+        versions.iter().any(|v| v.build == kept.build && v.kept_bytes > 0)
+    };
+    app.go(cx, Page::Item { id: item, tab: ItemTab::Versions });
+    app.click(cx, &format!("More actions: {}", kept.title()));
+    app.click(cx, "Remove from this PC…");
+    // Enter keeps it: Cancel has the focus.
+    app.press(cx, "enter");
+    assert!(!app.has_dialog(cx));
+    assert!(is_kept(&app));
+    app.click(cx, &format!("More actions: {}", kept.title()));
+    app.click(cx, "Remove from this PC…");
+    app.click(cx, "Remove from this PC");
+    app.advance(cx, 10.0);
+    assert!(!is_kept(&app));
+}
+
+#[gpui_kit::test]
+async fn the_close_these_programs_state_blocks(cx: &mut TestAppContext) {
+    let app = App::open(cx, 900.0).await;
+    let single = app.backend.library().expect("library")[3].id;
+    let build = app.backend.versions(single).expect("versions");
+    let build = build.iter().find(|v| !v.is_current).expect("another").build;
+    app.dialog(cx, Dialog::Preview(UpdateSource::Version { item: single, build }));
+    app.advance(cx, 1.0);
+    assert!(app.shows(cx, "Check again"), "a program holds the file open");
+    app.click(cx, "Check again");
+    app.advance(cx, 1.0);
+    assert!(!app.shows(cx, "Check again"));
 }
 
 #[gpui_kit::test]
@@ -407,4 +508,13 @@ async fn a_profile_is_switched_and_the_original_files_come_back(cx: &mut TestApp
     app.click(cx, "Go back to original files");
     app.advance(cx, 30.0);
     assert_eq!(in_use(&app), None);
+}
+
+#[gpui_kit::test]
+async fn the_space_check_follows_the_choice_to_keep(cx: &mut TestAppContext) {
+    let app = App::open(cx, 900.0).await;
+    app.preview(cx, "V1.3.9");
+    assert!(app.is_disabled(cx, "Go back to V1.3.9"), "no room while the previous version is kept");
+    app.click(cx, "Keep the previous version to go back to (4.0 GB more space)");
+    assert!(!app.is_disabled(cx, "Go back to V1.3.9"));
 }

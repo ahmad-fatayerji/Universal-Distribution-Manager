@@ -66,7 +66,7 @@ fn show<V: DialogView>(view: Entity<V>, window: &mut Window, cx: &mut App) {
             .overlay_closable(false)
             .close_button(false)
             // The library sets the title close to the text below it.
-            .child(div().pt(dp(8.0)).child(view.clone()))
+            .child(div().pt(dp(8.0)).child(crate::ui::fade_when_more(view.clone())))
             .footer(footer)
             .on_ok(move |_, window, cx| {
                 confirmed.update(cx, |view, cx| view.confirm(window, cx));
@@ -95,7 +95,11 @@ pub fn open(dialog: Dialog, window: &mut Window, cx: &mut App) {
             show!(flows::patch_create::PatchCreateDialog, item, file_list)
         }
         Dialog::PatchOpen { file } => show!(flows::patch_open::PatchOpenDialog, file),
-        Dialog::ImportAddon { file, item } => show!(flows::import_addon::ImportAddonDialog, file, item),
+        Dialog::ImportAddon { file, item } => {
+            let view = cx.new(|cx| flows::import_addon::ImportAddonDialog::opened(file, item, window, cx));
+            show(view, window, cx)
+        }
+        Dialog::NewAddon { item, profile } => show!(flows::import_addon::ImportAddonDialog, item, profile),
         Dialog::VersionInfo { item, build } => show!(version_info::VersionInfoDialog, item, build),
         Dialog::Relate { item, build } => show!(relate::RelateDialog, item, build),
         Dialog::Share { item } => show!(share::ShareDialog, item),

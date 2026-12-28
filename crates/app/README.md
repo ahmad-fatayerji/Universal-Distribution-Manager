@@ -2,7 +2,24 @@
 
 The desktop app. It knows the engine only as `udm_api::Backend`. `src/backend.rs`
 chooses the implementation; today both a normal start and `--demo` use the
-in-memory one in `src/demo/`.
+in-memory one in `src/demo/`, and the title bar says "Sample data".
+
+## Starting
+
+- `backend::create` returns `Result`. It runs in the background; a failure is
+  shown by `shell::StartupScreen` with `udm_api::explain`'s words, except where
+  those speak of folders or pages that are not there yet, *Try again* and *Save
+  details…* (without the user's own folder names).
+- `instance.rs`: one instance per data folder (`backend::data_folder`, which is
+  `%APPDATA%\UDM`). A second start hands its file to the first, which comes to the
+  front, and ends. It ends only when the first has confirmed; otherwise it says
+  after a few seconds that UDM is already running. `--demo` and `--background`
+  starts are independent of it. The mutex and pipe are for the same user only,
+  and a message is opened only if it names an existing folder or one of our
+  files; anything else is answered with what the app can open.
+- A file from the command line, dropped on the window or handed over all go
+  through `Shell::open_path`, which only opens the dialog that previews it. If a
+  dialog with something to fill in is open (`Dialog::is_form`), it asks first.
 
 ## Where things are, and who changes them
 
@@ -14,6 +31,7 @@ in-memory one in `src/demo/`.
 | `ui/` | Shared components; `--page gallery` shows all of them | everyone may add, nobody changes what others use |
 | `nav.rs`, `dialogs/mod.rs`, `pages/mod.rs`, `shell/` | `Page`, `Dialog`, routing, title bar, sidebar, drop, toasts | nobody has to: every screen is registered |
 | `store/` | Library, shared items, interrupted updates, jobs, settings | |
+| `app.rs`, `backend.rs`, `instance.rs` | Starting; see above | |
 | `theme.rs` | Design tokens; the only file with literal colours | |
 | `demo/` | The sample backend | |
 
@@ -50,13 +68,15 @@ with a `PageHeader`. Keep the `ScrollHandle` in the view: that is what brings th
 scroll position back.
 
 **A long list** must be virtualised: `v_virtual_list` as in `pages/library/` for
-rows of known height, `gpui_kit::list` for others.
+rows of known height, `gpui_kit::list` or `ui::long_page` for others. To bring
+a line that has just opened into view, lay `ui::reveal_line` over it; in a
+`page_body` use `ui::reveal_by`.
 
 **A dialog** implements `dialogs::DialogView`:
 
 - `render` is the body, in a `ui::dialog_body`. A question or titled part of it is
   a `ui::dialog_part`, supporting text a `ui::hint`. The dialog scrolls it if it
-  is too high.
+  is too high and fades its lower edge while there is more.
 - `footer` returns the button row, usually
   `ui::dialog_footer(back, [close_button("Cancel"), primary])`. With
   `ui::answer_footer(failure, reason, buttons, cx)` it also shows why the main
@@ -131,9 +151,11 @@ reports as a job needs no confirmation text: the shell says when it has finished
 - Show a job with `ui::JobRow`, an entity. Make it once and keep it. It follows
   its job by itself, so do not notify your page for `StoreEvent::Job`: a tick then
   draws the card and what is around it, but asks nothing new of your page.
-- `Progress` is per phase, so the bar starts again with each phase.
-- Nothing announces that finished jobs were cleared: call `store.reload` after
-  `clear_finished_jobs`.
+- A bar shows `LiveProgress::overall`, which never goes back, and the phase in
+  words. `Progress` itself is per phase: show its amounts only with
+  `ui::phase_amounts`.
+- The store follows `JobsRemoved`, so nothing needs a reload after
+  `dismiss_job`, `retry_job` or `clear_finished_jobs`.
 
 ## Show errors
 
@@ -147,6 +169,9 @@ a failure is a `ui::Notice`.
 
 ## Conventions
 
+- Moments are shown in local time: `ui::local_day`, `ui::day_label`,
+  `ui::time_at(at, ui::local_offset_seconds)`. Calendar dates of versions are
+  dates already and are not shifted.
 - Lengths with `theme::dp(pixels)`, so that they follow the text size; text with
   the `theme::TextRole` methods; colours from `theme::tokens(cx)`. A row under the
   pointer has `tokens.row_hover()`.
@@ -194,7 +219,7 @@ library's colours instead of ours.
 | `--tab` | item tab or settings section; with an item dialog, part of a version's name |
 | `--dialog` | see `--help` |
 | `--theme`, `--text-scale`, `--size` | `light`/`dark`, `large`/`larger`, `860x560` |
-| `--demo-state` | `empty`, `loading`, `error` (reading and every action fail) |
+| `--demo-state` | `empty`, `loading`, `error` (reading and every action fail), `unopened` (the data cannot be opened the first time) |
 
 What the sample world offers:
 
@@ -208,6 +233,18 @@ What the sample world offers:
 - `.udmpatch` files of any name lead to `V1.4.2`. On a folder that is not in the
   library they work too.
 - After some 40 seconds of work a followed friend offers something new.
+- `--item 3` (the single file): damaged although not marked as changed, and its
+  first preview is blocked by another program.
+- A version that was not kept is offered again only by who has it; otherwise its
+  preview says that data is missing.
+- Sharing Brand Design Kit fails halfway, once. An invitation starting
+  `udm-invite:lost` fails after a few seconds.
+- Paths: a name containing `missing` or `nowhere` is not there; `new` or `empty`
+  is an empty folder. A patch with `unsigned` in its name has no publisher, one
+  with `stranger` a publisher without a name.
+- Importing: a folder whose name contains `unchanged` has no difference; an
+  add-on file must end in `.udmaddon`.
+- `V1.3.9` fits on the drive only if previous files are not kept.
 
 ## Test it
 
@@ -215,5 +252,6 @@ Tests drive the real shell over `DemoBackend::manual`, where time passes only
 through `advance(seconds)`. `src/testing.rs` has the one `App` all of them use:
 `go`, `dialog`, `press`, `input`, `click` by accessible name, `shows`,
 `is_disabled`. An element is found if it is a component or calls
-`.test_support()`. Toasts slide in by the test's own clock, so advance that too. `cargo test -p udm-app -- --ignored frame_times --nocapture` prints
-how long a frame takes with 5,000 folders; add `--release` for real numbers.
+`.test_support()`. Toasts slide in by the test's own clock, so advance that too.
+`cargo test -p udm-app -- --ignored frame_times --nocapture` prints how long a
+frame takes with 5,000 folders; add `--release` for real numbers.

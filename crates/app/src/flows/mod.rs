@@ -1,8 +1,8 @@
 //! Multi-step dialogs: the flows that change files.
 
-mod file_list;
+pub mod file_list;
 mod games;
-mod parts;
+pub mod parts;
 mod request;
 mod run;
 #[cfg(test)]

@@ -8,7 +8,7 @@ use udm_api::{Backend, CollectionId, TextScale, ThemeChoice, UpdateSource};
 
 use super::Shell;
 use crate::cli::{Cli, PageArg};
-use crate::nav::{Dialog, ItemTab, Page, SettingsSection, dialog_for_path};
+use crate::nav::{Dialog, ItemTab, Page, SettingsSection};
 
 #[derive(Clone, Default)]
 pub struct Start {
@@ -22,10 +22,12 @@ pub struct Start {
     pub text_scale: Option<TextScale>,
     /// Asked instead of the app's backend, see [`crate::backend::directory`].
     pub directory: Option<Arc<dyn Backend>>,
+    /// The data is invented, see [`crate::backend::Engine::is_sample`].
+    pub is_sample: bool,
 }
 
 impl Start {
-    pub fn from_cli(cli: &Cli) -> Self {
+    pub fn new(cli: &Cli, is_sample: bool) -> Self {
         Self {
             page: cli.page,
             item: cli.item,
@@ -35,6 +37,7 @@ impl Start {
             theme: cli.theme.map(Into::into),
             text_scale: cli.text_scale.map(Into::into),
             directory: crate::backend::directory(cli),
+            is_sample,
         }
     }
 
@@ -55,7 +58,7 @@ impl Start {
             cx.defer_in(window, move |shell, window, cx| shell.go(page, window, cx));
         }
         if let Some(path) = self.file {
-            cx.defer_in(window, move |shell, window, cx| shell.open_dialog(dialog_for_path(path), window, cx));
+            cx.defer_in(window, move |shell, window, cx| shell.open_path(&path, window, cx));
             return;
         }
         let wants_item = self.page == Some(PageArg::Item);
@@ -97,6 +100,7 @@ pub const DIALOG_NAMES: &[&str] = &[
     "patch-create",
     "patch-open",
     "import-addon",
+    "new-addon",
     "version-info",
     "relate",
     "share",
@@ -134,6 +138,7 @@ fn resolve_dialog(
         "patch-create" => Dialog::PatchCreate { item, file_list: None },
         "patch-open" => Dialog::PatchOpen { file: None },
         "import-addon" => Dialog::ImportAddon { file: PathBuf::from("Better Lighting.udmaddon"), item: None },
+        "new-addon" => Dialog::NewAddon { item: item?, profile: None },
         "version-info" => {
             let (item, build) = version()?;
             Dialog::VersionInfo { item, build }

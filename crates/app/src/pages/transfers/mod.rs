@@ -15,14 +15,17 @@ use gpui_kit::assets::IconName as Icons;
 use gpui_kit::component::Disableable as _;
 use gpui_kit::component::button::Button;
 use gpui_kit::*;
-use udm_api::{CollectionId, JobId, UnixTime};
+use udm_api::{Backend, CollectionId, JobId, UnixTime};
 
 use self::card::TransferCard;
 use self::model::{Ledger, Model, Row};
 use crate::nav::{self, Destination};
 use crate::store::{Loadable, StoreEvent, run_in};
 use crate::theme::dp;
-use crate::ui::{EmptyState, ErrorNotice, PageHeader, SkeletonRows, long_page, page_body, toast_failure};
+use crate::ui::{
+    EmptyState, ErrorNotice, PageHeader, SkeletonRows, day_label, local_day, local_offset_seconds, long_page,
+    page_body, toast_failure,
+};
 
 pub struct TransfersPage {
     model: Model,
@@ -37,6 +40,11 @@ pub struct TransfersPage {
     /// One per row: the list keeps drawing the row that has the focus.
     handles: Vec<FocusHandle>,
     clearing: Option<Task<()>>,
+    /// Jobs that are being started again or removed.
+    acting: HashMap<JobId, Task<()>>,
+    /// Has taken the place of one that was tried again. The focus goes there as
+    /// soon as it is listed.
+    replacement: Option<JobId>,
     _subscription: Subscription,
 }
 
@@ -45,16 +53,19 @@ fn now() -> UnixTime {
 }
 
 impl TransfersPage {
-    pub fn new(_window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let store = crate::app::store(cx);
-        let _subscription = cx.subscribe(&store, |page, _, event: &StoreEvent, cx| match event {
+        let _subscription = cx.subscribe_in(&store, window, |page, _, event: &StoreEvent, window, cx| match event {
             StoreEvent::Library => {
                 page.read_library(cx);
                 // Interrupted updates come with the library.
                 page.rebuild(cx);
             }
             // Not `Job`: cards follow their own progress.
-            StoreEvent::Jobs => page.rebuild(cx),
+            StoreEvent::Jobs => {
+                page.rebuild(cx);
+                page.focus_replacement(window, cx);
+            }
             _ => {}
         });
         let mut page = Self {
@@ -66,6 +77,8 @@ impl TransfersPage {
             details: HashSet::new(),
             handles: Vec::new(),
             clearing: None,
+            acting: HashMap::new(),
+            replacement: None,
             _subscription,
         };
         page.read_library(cx);
@@ -85,7 +98,7 @@ impl TransfersPage {
         let totals = cx.default_global::<Ledger>().count(&finished);
         let store = store.read(cx);
         let jobs = store.jobs().ready().map_or(&[][..], Vec::as_slice);
-        let model = model::build(jobs, &store.interrupted(), totals);
+        let model = model::build(jobs, &store.interrupted(), totals, local_offset_seconds);
         if let Some((range, count)) = model::changed_range(&self.model.rows, &model.rows) {
             let added: Vec<_> = (0..count).map(|_| cx.focus_handle()).collect();
             self.list.splice_focusable(range.clone(), added.iter().map(|handle| Some(handle.clone())));
@@ -113,13 +126,68 @@ impl TransfersPage {
             |backend| backend.clear_finished_jobs(),
             |page, cleared, window, cx| {
                 page.clearing = None;
-                match cleared {
-                    Ok(()) => crate::app::store(cx).update(cx, |store, cx| store.reload(cx)),
-                    Err(failure) => toast_failure(window, cx, &failure),
+                if let Err(failure) = cleared {
+                    toast_failure(window, cx, &failure);
                 }
                 cx.notify();
             },
         ));
+        cx.notify();
+    }
+
+    fn retry(&mut self, id: JobId, window: &mut Window, cx: &mut Context<Self>) {
+        self.act(id, move |backend| backend.retry_job(id).map(Some), window, cx);
+    }
+
+    fn dismiss(&mut self, id: JobId, window: &mut Window, cx: &mut Context<Self>) {
+        // The focus goes on to a neighbour, or the keyboard would start over.
+        let rows = &self.model.rows;
+        let beside = rows.iter().position(|row| row.job() == Some(id)).and_then(|at| {
+            let alike = |beside: &Row| match rows[at] {
+                Row::Done { .. } => matches!(beside, Row::Done { .. }),
+                _ => matches!(beside, Row::Failed(_) | Row::Interrupted(_)),
+            };
+            [at + 1, at.wrapping_sub(1)].into_iter().find(|at| rows.get(*at).is_some_and(alike))
+        });
+        if let Some(handle) = beside.and_then(|at| self.handles.get(at)) {
+            handle.focus(window, cx);
+        }
+        self.act(id, move |backend| backend.dismiss_job(id).map(|()| None), window, cx);
+    }
+
+    /// Shows the job that was started instead of a failed one, which may be above
+    /// what can be seen, and lets the keyboard go on there.
+    fn focus_replacement(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.replacement else { return };
+        let Some(at) = self.model.rows.iter().position(|row| row.job() == Some(id)) else { return };
+        self.replacement = None;
+        self.list.scroll_to_reveal_item(at);
+        self.handles[at].focus(window, cx);
+    }
+
+    /// `work` returns the job that has taken the place of this one, if any.
+    fn act(
+        &mut self,
+        id: JobId,
+        work: impl FnOnce(&dyn Backend) -> udm_api::Result<Option<JobId>> + Send + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.acting.contains_key(&id) {
+            return;
+        }
+        let task = run_in(window, cx, work, move |page: &mut Self, done, window, cx| {
+            page.acting.remove(&id);
+            match done {
+                Ok(replacement) => {
+                    page.replacement = replacement;
+                    page.focus_replacement(window, cx);
+                }
+                Err(failure) => toast_failure(window, cx, &failure),
+            }
+            cx.notify();
+        });
+        self.acting.insert(id, task);
         cx.notify();
     }
 
@@ -175,13 +243,19 @@ impl TransfersPage {
                 }
             }
             Row::Failed(id) => match store.read(cx).job(id).cloned() {
-                Some(job) => rows::failed(&job, self.details.contains(&id), known(job.collection), cx),
+                Some(job) => {
+                    let (details, busy) = (self.details.contains(&id), self.acting.contains_key(&id));
+                    rows::failed(&job, details, busy, known(job.collection), cx)
+                }
                 None => Empty.into_any_element(),
             },
             Row::Totals => rows::totals(self.model.totals, cx),
-            Row::Day(day) => rows::day(model::day_label(day, now()), cx),
+            Row::Day(day) => rows::day(day_label(day, local_day(now())), cx),
             Row::Done { job, first, last } => match store.read(cx).job(job).cloned() {
-                Some(job) => rows::done(&job, (first, last), known(job.collection), &focus, window, cx),
+                Some(sent) => {
+                    let (item, busy) = (known(sent.collection), self.acting.contains_key(&job));
+                    rows::done(&sent, (first, last), item, busy, &focus, window, cx)
+                }
                 None => Empty.into_any_element(),
             },
         };

@@ -192,7 +192,9 @@ impl OverviewTab {
     fn sharing(&self, data: &ItemDetail, cx: &App) -> Section {
         let t = tokens(cx);
         let id = self.item;
-        let (line, help) = if data.shared_with.is_empty() {
+        let (line, help) = if words::is_still_empty(data) {
+            ("Not shared".to_string(), "There is nothing to share until a version is in the folder.")
+        } else if data.shared_with.is_empty() {
             ("Not shared".to_string(), "Only you have these files. Sharing lets friends receive your version.")
         } else {
             (
@@ -233,7 +235,7 @@ impl OverviewTab {
                             Button::new("share")
                                 .label("Share…")
                                 .accessibility_label("Share this folder")
-                                .disabled(!words::is_idle(&data.item.status))
+                                .disabled(!words::is_idle(&data.item.status) || words::is_still_empty(data))
                                 .on_click(move |_, window, cx| {
                                     nav::open_dialog(Dialog::Share { item: id }, window, cx)
                                 }),

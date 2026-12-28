@@ -4,7 +4,9 @@
 
 mod addons;
 mod backend;
+mod effects;
 mod history;
+mod imports;
 mod jobs;
 mod seed;
 mod state;
@@ -12,6 +14,8 @@ mod updates;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_additions;
 
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Duration;

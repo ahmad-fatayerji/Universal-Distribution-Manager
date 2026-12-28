@@ -376,14 +376,15 @@ async fn an_add_on_that_is_made_joins_the_profile_switched_off(cx: &mut TestAppC
     app.backend.create_profile(id, "Tuned", &[]).expect("created");
     cx.run_until_parked();
     app.click(cx, "Show Tuned");
+    app.click(cx, "Add add-on…");
+    app.click(cx, "What is changed in this folder now");
+    app.click(cx, "Review files");
+    app.advance(cx, 2.0);
     app.click(cx, "Add add-on");
-    app.click(cx, "From the current changes…");
-    app.input(cx, "My settings");
-    app.press(cx, "enter");
-    assert!(!app.shows(cx, "Name of the add-on"));
-    app.backend.advance(60.0);
-    cx.run_until_parked();
-    assert!(app.shows(cx, "Use My settings"));
+    app.advance(cx, 10.0);
+    // The profile that was open is the one that is offered.
+    app.click(cx, "Add it to a profile");
+    app.click(cx, "Add to profile");
     let entries = app.profile(id, 0).packages;
     assert_eq!(entries.len(), 1);
     assert!(!entries[0].enabled, "nothing is switched on by itself");
@@ -431,4 +432,19 @@ async fn removing_from_the_library_asks_first_and_says_the_files_stay(cx: &mut T
     app.click(cx, "Remove from library");
     assert!(app.backend.item(id).is_err());
     assert_eq!(app.page(cx), Page::Library);
+}
+
+#[gpui_kit::test]
+async fn an_empty_folder_says_so_and_offers_nothing_that_cannot_work(cx: &mut TestAppContext) {
+    let app = App::open(cx, 1400.0).await;
+    let offer = app.backend.shared_items().expect("offers");
+    let offer = offer.iter().find(|offer| offer.name == "Voxel Workshop").expect("offered");
+    let id = offer.collection;
+    app.backend.link_shared_item(id, udm_api::LinkTarget::NewFolder("D:/Games/new".into())).expect("linked");
+    cx.run_until_parked();
+    app.go(cx, Page::Item { id, tab: ItemTab::Overview });
+    assert!(app.is_disabled(cx, "Share this folder"));
+    app.click(cx, "See versions");
+    app.go(cx, Page::Item { id, tab: ItemTab::Profiles });
+    assert!(!app.shows(cx, "Add add-on…"));
 }

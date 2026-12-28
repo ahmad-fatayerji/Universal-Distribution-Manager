@@ -14,12 +14,12 @@ use udm_api::{
 use udm_core::version::{Field, Resolved};
 
 use super::VersionsTab;
-use super::model::{availability_words, switch_label};
+use super::model::{availability_words, removal_words, switch_label};
 use crate::nav::{self, Dialog};
 use crate::pages::item::words;
 use crate::store::perform;
 use crate::theme::{TextRole as _, dp, tokens, window_size};
-use crate::ui::{DataBar, KeyValueList, StatusBadge, VersionTitle, menu_item};
+use crate::ui::{ConfirmSpec, DataBar, KeyValueList, StatusBadge, VersionTitle, confirm, menu_item, reveal_line};
 
 /// A stable element id for a version.
 pub(super) fn key(build: BuildId) -> u64 {
@@ -80,12 +80,20 @@ impl VersionsTab {
                 },
             )
         });
+        let kept = !version.is_current && version.kept_bytes > 0;
         let facts = MenuFacts {
             item: id,
             build,
             current: version.is_current,
             pinned: version.pinned,
-            kept: !version.is_current && version.kept_bytes > 0,
+            kept,
+            removal: kept.then(|| {
+                let title = match &version.title {
+                    Some(title) => format!("Remove {title} from this PC?"),
+                    None => "Remove this version from this PC?".into(),
+                };
+                (title.into(), removal_words(version).into())
+            }),
         };
         let more = Button::new("version-more")
             .ghost()
@@ -149,8 +157,15 @@ impl VersionsTab {
                 )
         });
 
+        let reveal = (self.reveal == Some(build)).then(|| {
+            let tab = cx.weak_entity();
+            reveal_line(&self.list, move |cx| {
+                let _ = tab.update(cx, |tab, _| tab.reveal = None);
+            })
+        });
         let row = div()
             .id(("version", key(build)))
+            .relative()
             .role(Role::Group)
             .aria_label(format!("{what}, {}", version.status().label()))
             .flex()
@@ -167,7 +182,8 @@ impl VersionsTab {
             .child(head)
             .children(disagreement)
             .children(below.map(|button| div().flex().pl(dp(TEXT_START)).child(button)))
-            .when(open, |row| row.child(self.version_details(version, cx)));
+            .when(open, |row| row.child(self.version_details(version, cx)))
+            .children(reveal);
         // A rail at the side: this is not the line that the installed version is on.
         div()
             .when(edges.apart, |line| line.pl(dp(16.0)).border_l_2().border_color(t.control_border))
@@ -342,7 +358,6 @@ impl VersionsTab {
 }
 
 /// What the menu of a version needs to know.
-#[derive(Clone, Copy)]
 struct MenuFacts {
     item: CollectionId,
     build: BuildId,
@@ -350,10 +365,12 @@ struct MenuFacts {
     pinned: bool,
     /// An earlier version whose files are here and take space.
     kept: bool,
+    /// Title and text of the question before its files are removed.
+    removal: Option<(SharedString, SharedString)>,
 }
 
 fn version_menu(mut menu: PopupMenu, facts: &MenuFacts) -> PopupMenu {
-    let MenuFacts { item, build, current, pinned, kept } = *facts;
+    let MenuFacts { item, build, current, pinned, kept, .. } = *facts;
     if current {
         menu = menu.item(
             menu_item("Share my version…")
@@ -371,12 +388,19 @@ fn version_menu(mut menu: PopupMenu, facts: &MenuFacts) -> PopupMenu {
             perform(window, cx, Some(done), move |b| b.set_version_pinned(item, build, !pinned))
         }));
     }
-    if kept {
-        // One version cannot be removed by itself; this shows which would go.
-        menu = menu.item(
-            menu_item("Free up space…")
-                .on_click(move |_, window, cx| nav::open_dialog(Dialog::cleanup(Some(item)), window, cx)),
-        );
+    if let Some((title, message)) = facts.removal.clone() {
+        menu = menu.item(menu_item("Remove from this PC…").on_click(move |_, window, cx| {
+            let spec = ConfirmSpec {
+                title: title.clone(),
+                message: message.clone(),
+                action: "Remove from this PC".into(),
+                destructive: true,
+            };
+            confirm(spec, window, cx, move |window, cx| {
+                // The store says when the job has freed the space.
+                perform(window, cx, None, move |b| b.remove_kept_version(item, build).map(|_| ()));
+            });
+        }));
     }
     menu.item(
         menu_item("Edit version information…")

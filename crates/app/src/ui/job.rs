@@ -3,7 +3,9 @@ use gpui_kit::component::button::Button;
 use gpui_kit::component::{Disableable as _, Icon};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use udm_api::{CheckReport, JobId, JobInfo, JobKind, JobOutcome, JobState, LiveProgress, Phase, RelPath, format};
+use udm_api::{
+    CheckReport, JobId, JobInfo, JobKind, JobOutcome, JobState, LiveProgress, Phase, Progress, RelPath, format,
+};
 
 use crate::store::{StoreEvent, perform};
 use crate::theme::{TextRole as _, dp, tokens};
@@ -113,13 +115,30 @@ pub fn step_label(kind: JobKind, phase: Phase) -> &'static str {
     }
 }
 
+/// `35%`, of the whole job.
+pub fn percent(done: f32) -> String {
+    format!("{}%", (done * 100.0) as u32)
+}
+
+/// How much of the current phase is done, where that means something to a
+/// person: what is read, moved or written. The other phases start again at zero,
+/// which beside the overall percentage would only confuse.
+pub fn phase_amounts(progress: &Progress) -> Option<String> {
+    let counted = matches!(progress.phase, Phase::Scanning | Phase::Downloading | Phase::Compressing);
+    let total = progress.total_bytes.filter(|total| counted && *total > 0)?;
+    Some(format!("{} of {}", format::bytes(progress.done_bytes), format::bytes(total)))
+}
+
 fn live_line(kind: JobKind, live: &LiveProgress, paused: bool) -> String {
     let progress = &live.progress;
-    let mut parts = vec![if paused { "Paused" } else { step_label(kind, progress.phase) }.to_string()];
-    parts.extend(progress.fraction().map(|done| format!("{}%", (done * 100.0) as u32)));
-    if let Some(total) = progress.total_bytes.filter(|total| *total > 0) {
-        parts.push(format!("{} of {}", format::bytes(progress.done_bytes), format::bytes(total)));
-    }
+    let step = if paused { "Paused" } else { step_label(kind, progress.phase) };
+    // The percentage is of the whole job, the amounts are of the step: apart, or
+    // they seem to contradict each other.
+    let mut parts: Vec<_> = live.overall.map(percent).into_iter().collect();
+    parts.push(match phase_amounts(progress) {
+        Some(amounts) => format!("{step} {amounts}"),
+        None => step.into(),
+    });
     if !paused {
         parts.extend(live.bytes_per_second.map(format::speed));
         parts.extend(live.seconds_left.map(|s| format!("{} left", format::duration(s))));
@@ -294,8 +313,8 @@ impl Render for JobRow {
         };
         let (icon, tone, fraction) = match &job.state {
             JobState::Queued => (Icons::Hourglass, Tone::Neutral, None),
-            JobState::Running(live) => (kind_icon(job.kind), Tone::Info, live.progress.fraction()),
-            JobState::Paused(live) => (Icons::Pause, Tone::Neutral, live.progress.fraction()),
+            JobState::Running(live) => (kind_icon(job.kind), Tone::Info, live.overall),
+            JobState::Paused(live) => (Icons::Pause, Tone::Neutral, live.overall),
             JobState::Completed(_) => (Icons::CircleCheck, Tone::Success, None),
             JobState::Failed(_) => (Icons::CircleAlert, Tone::Danger, None),
             JobState::Cancelled => (Icons::Ban, Tone::Neutral, None),
@@ -351,6 +370,8 @@ mod tests {
             finished: Some(1),
             can_pause: false,
             can_cancel: false,
+            can_retry: false,
+            update: None,
         }
     }
 

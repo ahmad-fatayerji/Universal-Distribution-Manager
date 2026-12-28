@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 
 use gpui_kit::{App, Global, KeyBinding, WeakEntity, Window, actions};
-use udm_api::{BuildId, CollectionId, GroupId, JobId, TransactionId, UpdateSource};
+use udm_api::{BuildId, CollectionId, GroupId, JobId, ProfileId, TransactionId, UpdateSource};
 
 use crate::shell::Shell;
 
@@ -150,6 +150,12 @@ pub enum Dialog {
         /// The folder it is for, where that is known.
         item: Option<CollectionId>,
     },
+    /// Making an add-on for a folder, starting with where its files come from.
+    NewAddon {
+        item: CollectionId,
+        /// The profile that was open, offered first for the finished add-on.
+        profile: Option<ProfileId>,
+    },
     VersionInfo {
         item: CollectionId,
         build: BuildId,
@@ -187,6 +193,30 @@ impl Dialog {
     /// "Free up space" for one folder, or for all of them.
     pub fn cleanup(item: Option<CollectionId>) -> Self {
         Self::Cleanup { item, back_to: None }
+    }
+
+    /// Holds what somebody may have filled in, which would be lost if another
+    /// dialog took its place. In the others there is little or nothing.
+    pub fn is_form(&self) -> bool {
+        match self {
+            Self::PatchCreate { .. }
+            | Self::NewAddon { .. }
+            | Self::VersionInfo { .. }
+            | Self::Relate { .. }
+            | Self::Share { .. }
+            | Self::Invite { .. }
+            | Self::AcceptInvitation { .. }
+            | Self::Group { .. }
+            | Self::LinkItem { .. } => true,
+            Self::AddFolder { .. }
+            | Self::ImportAddon { .. }
+            | Self::Preview(_)
+            | Self::Progress(_)
+            | Self::Recovery(_)
+            | Self::PatchOpen { .. }
+            | Self::Cleanup { .. }
+            | Self::Shortcuts => false,
+        }
     }
 }
 

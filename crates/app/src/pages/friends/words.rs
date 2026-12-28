@@ -81,7 +81,7 @@ pub fn presence_icon(presence: Presence) -> (Icons, Tone) {
 
 /// The calendar day of a moment, in words.
 pub fn day(at: UnixTime) -> Option<CalendarDate> {
-    CalendarDate::from_unix(at)
+    Some(crate::ui::local_day(at))
 }
 
 /// `You`, `You and Alex`, `You, Alex and Sam`, `You, Alex, Sam and 4 others`. Never "1 others".

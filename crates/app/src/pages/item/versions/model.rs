@@ -2,7 +2,7 @@
 
 use std::ops::Range;
 
-use udm_api::{Availability, BuildId, Relationship, VersionInfo, format};
+use udm_api::{Availability, BuildId, Presence, Relationship, VersionInfo, format, peer_names};
 
 /// One line of the page below its header and tabs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -131,6 +131,34 @@ pub fn availability_words(version: &VersionInfo) -> Option<String> {
         (Availability::NeedsDownload, _) => "Nothing to download".into(),
         _ => label.into(),
     })
+}
+
+/// What has to be known before the kept files of a version are removed.
+pub fn removal_words(version: &VersionInfo) -> String {
+    let mut text = format!(
+        "{}, {}. Removing it frees {}.",
+        version.title(),
+        version.dates.headline(),
+        format::bytes(version.kept_bytes)
+    );
+    let online: Vec<_> = version.peers.iter().filter(|peer| peer.presence != Presence::Offline).cloned().collect();
+    text.push_str("\n\n");
+    text.push_str(&match (online.as_slice(), version.peers.as_slice()) {
+        ([], []) => "Nobody else offers it, so you may not be able to get it back.".to_string(),
+        ([], away) => {
+            format!("{} had it but cannot be reached now, so you may not be able to get it back.", peer_names(away))
+        }
+        (here, _) => format!(
+            "{} still {} it, so you could download it again. That is no guarantee: it may be gone when you want it.",
+            peer_names(here),
+            if here.len() == 1 { "offers" } else { "offer" }
+        ),
+    });
+    if version.pinned {
+        text.push_str("\n\nYou marked it \u{201c}Always keep on this PC\u{201d}, so it is never removed by itself.");
+    }
+    text.push_str("\n\nYour folder does not change, and the version stays listed in the history.");
+    text
 }
 
 #[cfg(test)]

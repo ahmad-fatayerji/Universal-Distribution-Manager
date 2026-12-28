@@ -7,7 +7,7 @@ use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::radio::{Radio, RadioGroup};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use udm_api::{ChangeList, ConflictChoice, UpdatePreview, UpdateSource, format};
+use udm_api::{ChangeList, ConflictChoice, UpdatePreview, UpdateSource, VersionLabel, format};
 
 use super::PreviewDialog;
 use super::model::{
@@ -66,10 +66,15 @@ impl PreviewDialog {
                 .when(loses_edits(preview, choices), |column| {
                     column.child(hint("To keep them, cancel and record them as a version first.", cx))
                 }),
-            _ => column.child(VersionArrow::new(preview.from.clone(), preview.to.clone())).children(
-                relationship_line(preview)
-                    .map(|line| say("preview-relationship", line).text_support().text_color(tokens(cx).secondary)),
-            ),
+            _ => match &preview.from {
+                Some(from) => column.child(VersionArrow::new(from.clone(), preview.to.clone())).children(
+                    relationship_line(preview)
+                        .map(|line| say("preview-relationship", line).text_support().text_color(tokens(cx).secondary)),
+                ),
+                None => column
+                    .child(from_empty(preview.to.clone(), cx))
+                    .child(say("preview-new", "The folder is empty. It will be filled with this version.")),
+            },
         }
     }
 
@@ -189,31 +194,26 @@ impl PreviewDialog {
 
     fn space(&self, preview: &UpdatePreview, choices: Choices, cx: &mut Context<Self>) -> Stateful<Div> {
         let disk = preview.disk;
-        let can_keep = can_choose_history(&preview.source);
-        let keeps_anyway = !can_keep && choices.keep_previous && disk.kept_history > 0;
-        let history = match (choices.keep_previous, disk.kept_history) {
-            (false, _) => "Not kept, so it takes no space".to_string(),
-            (true, 0) => "Takes extra space for the replaced files".to_string(),
-            (true, bytes) => format!("Takes {} more", format::bytes(bytes)),
+        let can_keep = can_choose_history(preview);
+        // The real amount, beside the choice that it belongs to.
+        let cost = match disk.kept_history {
+            0 => "no extra space".to_string(),
+            bytes => format!("{} more space", format::bytes(bytes)),
         };
         let facts = KeyValueList::new()
             .row(
                 "While updating",
                 format!(
                     "Needs {} free; {} is free",
-                    format::bytes(needed_space(&disk, false)),
+                    format::bytes(needed_space(&disk, choices.keep_previous)),
                     format::bytes(disk.available)
                 ),
             )
-            .row("Folder afterwards", size_change(disk.final_change))
-            .when(can_keep, |facts| facts.row("Previous version", history))
-            .when(keeps_anyway, |facts| {
-                facts.row("Kept for going back", format!("Takes {} more", format::bytes(disk.kept_history)))
-            });
+            .row("Folder afterwards", size_change(disk.final_change));
         dialog_part("space", "Space on this PC").child(facts).when(can_keep, |block| {
             block.child(
                 Checkbox::new("preview-keep")
-                    .label("Keep the previous version, so that you can go back to it")
+                    .label(format!("Keep the previous version to go back to ({cost})"))
                     .checked(choices.keep_previous)
                     .py(dp(6.0))
                     .on_click(cx.listener(|dialog, keep: &bool, _, cx| {
@@ -279,29 +279,37 @@ fn dropped(preview: &UpdatePreview) -> Option<Notice> {
     )))
 }
 
-/// Two names with an arrow between them, for switching profiles.
-fn names(from: String, to: String, cx: &App) -> Div {
-    let t = tokens(cx);
-    let side = |caption: &'static str, name: String| {
-        card(cx)
-            .flex_1()
-            .min_w_0()
-            .p(dp(12.0))
-            .gap(dp(4.0))
-            .child(div().text_badge().text_color(t.secondary).child(caption))
-            .child(div().text_item_name().line_clamp(2).child(name))
-    };
+/// One side of a change: what is there now, or what will be.
+fn side(caption: &'static str, what: impl IntoElement, cx: &App) -> Div {
+    card(cx)
+        .flex_1()
+        .min_w_0()
+        .p(dp(12.0))
+        .gap(dp(4.0))
+        .child(div().text_badge().text_color(tokens(cx).secondary).child(caption))
+        .child(what)
+}
+
+/// Both sides with the arrow between them.
+fn change(now: Div, after: Div, cx: &App) -> Div {
+    let arrow = Icon::new(Icons::ArrowRight).size(dp(20.0)).text_color(tokens(cx).secondary);
     div()
         .flex()
         .items_stretch()
         .gap(dp(8.0))
-        .child(side("Now", from))
-        .child(
-            div()
-                .flex()
-                .flex_none()
-                .items_center()
-                .child(Icon::new(Icons::ArrowRight).size(dp(20.0)).text_color(t.secondary)),
-        )
-        .child(side("Will become", to))
+        .child(now)
+        .child(div().flex().flex_none().items_center().child(arrow))
+        .child(after)
+}
+
+/// A new or empty folder: no version is there, so none is made up.
+fn from_empty(to: VersionLabel, cx: &App) -> Div {
+    let now = side("Now", div().text_item_name().child("Empty folder"), cx);
+    change(now, side("Will become", VersionTitle::new(to).wrap(), cx), cx)
+}
+
+/// Two names with an arrow between them, for switching profiles.
+fn names(from: String, to: String, cx: &App) -> Div {
+    let name = |name: String| div().text_item_name().line_clamp(2).child(name);
+    change(side("Now", name(from), cx), side("Will become", name(to), cx), cx)
 }

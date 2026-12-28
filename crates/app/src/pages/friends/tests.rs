@@ -319,8 +319,7 @@ async fn sharing_needs_people_and_consent(cx: &mut TestAppContext) {
     app.go(cx, Page::Friends);
     app.click(cx, "Sharing with friends and groups");
     app.dialog(cx, Dialog::Share { item: hollow });
-    assert!(app.is_disabled(cx, "Share version"), "asks again");
-    app.click(cx, "Let them download from this PC");
+    assert!(!app.shows(cx, "Let them download from this PC"), "agreed to already; that it turns sharing on is said");
     app.click(cx, "Share version");
     assert!(app.backend.settings().expect("settings").sharing_enabled);
 }
@@ -382,6 +381,45 @@ async fn a_share_that_fails_keeps_the_form(cx: &mut TestAppContext) {
     assert_eq!(app.item(hollow).shared_with.len(), 1);
 }
 
+/// Lets the dialog look at the folder that was typed.
+fn look(cx: &mut TestAppContext) {
+    cx.executor().advance_clock(std::time::Duration::from_millis(300));
+    cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+async fn who_has_access_is_said_and_only_others_can_be_added(cx: &mut TestAppContext) {
+    let app = open(cx, DemoState::Full).await;
+    let meridian = app.meridian();
+    let before = app.item(meridian).shared_with;
+    app.dialog(cx, Dialog::Share { item: meridian });
+    assert!(!app.shows(cx, "Friday Crew (group)"), "has access, so there is nothing to tick");
+    assert!(app.shows(cx, "Friday Crew and Ahmad can receive it already."));
+    assert!(!app.shows(cx, "Let them download from this PC"), "agreed to before");
+    app.click(cx, "Alex");
+    app.click(cx, "Share version");
+    app.finish_jobs(cx);
+    assert_eq!(app.item(meridian).shared_with.len(), before.len() + 1);
+}
+
+#[gpui_kit::test]
+async fn looking_at_the_files_keeps_what_was_typed(cx: &mut TestAppContext) {
+    let app = open(cx, DemoState::Full).await;
+    let hollow = app.item_id(1);
+    app.dialog(cx, Dialog::Share { item: hollow });
+    app.click(cx, "Alex");
+    app.click(cx, "Let them download from this PC");
+    app.click(cx, "Review files");
+    assert!(app.shows(cx, "Files that look private"));
+    app.click(cx, "Back to sharing");
+    assert!(!app.is_disabled(cx, "Share version"), "still filled in");
+    app.click(cx, "Review files");
+    app.click(cx, "Open the Files tab");
+    assert!(!app.has_dialog(cx));
+    app.dialog(cx, Dialog::Share { item: hollow });
+    assert!(!app.is_disabled(cx, "Share version"), "and again after the Files tab");
+}
+
 #[gpui_kit::test]
 async fn a_shared_folder_needs_a_place_and_then_shows_the_preview(cx: &mut TestAppContext) {
     let app = open(cx, DemoState::Full).await;
@@ -394,6 +432,11 @@ async fn a_shared_folder_needs_a_place_and_then_shows_the_preview(cx: &mut TestA
     assert!(app.is_disabled(cx, "Compare and continue"), "not a full path");
     app.press(cx, "ctrl-a");
     app.input(cx, "D:\\Pictures\\Sam");
+    look(cx);
+    assert!(app.is_disabled(cx, "Compare and continue"), "that folder has files");
+    app.press(cx, "ctrl-a");
+    app.input(cx, "D:\\Pictures\\new");
+    look(cx);
     app.click(cx, "Compare and continue");
     assert_eq!(app.backend.library().expect("library").len(), count + 1);
     assert!(app.has_dialog(cx), "the preview asks before anything is downloaded");
@@ -412,6 +455,7 @@ async fn a_folder_that_looks_right_is_only_used_when_somebody_says_so(cx: &mut T
     assert!(!app.is_disabled(cx, "Compare and continue"));
     app.click(cx, "Another folder I already have");
     app.input(cx, "D:\\Games\\Other");
+    look(cx);
     assert!(!app.is_disabled(cx, "Compare and continue"), "typing goes into the field");
     app.click(cx, &suggested.display().to_string());
     app.click(cx, "Tell me when Alex shares a new version");

@@ -5,7 +5,7 @@ use std::path::Path;
 
 use udm_api::*;
 
-use super::jobs::{Effect, Job};
+use super::jobs::{Again, Effect, Job};
 use super::seed::{self, DAY, GB, Item, MB, NOW, id};
 use crate::cli::DemoState;
 
@@ -27,6 +27,8 @@ pub struct State {
     pub(super) clock: i64,
     /// Seconds of work until a followed friend offers something new.
     pub(super) offer_in: Option<f32>,
+    /// The first share of the design kit breaks off halfway.
+    pub(super) share_breaks: bool,
     pub(super) mode: DemoState,
 }
 
@@ -58,6 +60,7 @@ impl State {
             temporary_bytes: if empty { 0 } else { 620 * MB },
             clock: 0,
             offer_in: None,
+            share_breaks: true,
             mode,
         };
         if !empty {
@@ -92,6 +95,16 @@ impl State {
             seconds: 214,
             kept_previous: true,
         };
+        let update = meridian.and_then(|id| {
+            let installed = self.items.iter().find(|item| item.info.id == id)?.current()?;
+            Some(Box::new(JobUpdate {
+                source: UpdateSource::Version { item: id, build: installed.build },
+                to: installed.label(),
+                download_bytes: done.downloaded_bytes,
+                reused_bytes: done.reused_bytes,
+                full_size: done.full_size,
+            }))
+        });
         self.start(
             JobKind::Download,
             meridian,
@@ -101,21 +114,20 @@ impl State {
             Effect::Summary(done),
             &mut silent,
         );
+        self.jobs[0].info.update = update;
         self.advance(2.0, &mut silent);
-        let hollow = by_name(self, "Hollow Reach").map(|(id, _)| id);
-        let failed = self.start(
-            JobKind::InstallPatch,
-            hollow,
-            "Hollow Reach".into(),
-            100.0,
-            3 * GB,
-            Effect::Nothing,
-            &mut silent,
-        );
-        if let Some(job) = self.jobs.iter_mut().find(|j| j.info.id == failed) {
-            let error = Error::new(ErrorKind::InsufficientSpace, "needs 4.2 GB more on C:");
-            job.info.state = JobState::Failed(udm_api::explain::failure(&error));
-            job.info.finished = Some(NOW - 600);
+        if let Some((item, folder)) = by_name(self, "Hollow Reach")
+            && let Ok(preview) = self.preview(UpdateSource::Patch { file: folder.join("Build 2240.udmpatch"), folder })
+        {
+            self.previews.insert(preview.id.0, preview.clone());
+            if self.start_install(&preview, true, &mut silent).is_ok() {
+                let error = Error::new(ErrorKind::InsufficientSpace, "needs 4.2 GB more on C:");
+                let job = &mut self.jobs[0];
+                job.info.state = JobState::Failed(udm_api::explain::failure(&error));
+                job.info.finished = Some(NOW - 600);
+                job.info.can_retry = true;
+                debug_assert_eq!(job.info.collection, Some(item));
+            }
         }
         let upload = self.start(
             JobKind::Upload,
@@ -129,6 +141,7 @@ impl State {
         self.advance(95.0, &mut silent);
         if let Some(job) = self.jobs.iter_mut().find(|j| j.info.id == upload) {
             job.info.state = JobState::Paused(job.progress());
+            job.again = Some(Again::Same(Box::new(Effect::Nothing)));
         }
         if let Some((id, _)) = by_name(self, "Field Recordings") {
             self.start(JobKind::Scan, Some(id), "Field Recordings".into(), 45.0, 9 * GB, Effect::Scan(id), &mut silent);
@@ -136,13 +149,22 @@ impl State {
         if let Some((id, _)) = by_name(self, "Orbital Sandbox")
             && let Ok(preview) = self.preview(UpdateSource::Version { item: id, build: seed::build(9, 1) })
         {
-            let (bytes, effect) =
-                (preview.download_bytes, Effect::Install { preview: preview.id, keep_previous: true });
-            self.previews.insert(preview.id.0, preview);
-            self.start(JobKind::Download, Some(id), "Orbital Sandbox".into(), 90.0, bytes, effect, &mut silent);
+            self.previews.insert(preview.id.0, preview.clone());
+            let _ = self.start_install(&preview, true, &mut silent);
+            self.jobs[0].duration = 90.0;
             let job = &mut self.jobs[0];
             job.elapsed = 30.0;
             job.info.state = JobState::Running(job.progress());
+        }
+    }
+
+    /// The folder in the library that a preview would change.
+    pub(super) fn target(&self, source: &UpdateSource) -> Option<CollectionId> {
+        match source {
+            UpdateSource::Version { item, .. }
+            | UpdateSource::Profile { item, .. }
+            | UpdateSource::Restore { item } => Some(*item),
+            UpdateSource::Patch { folder, .. } => self.at_path(folder),
         }
     }
 
@@ -282,6 +304,17 @@ impl State {
     pub(super) fn group_mut(&mut self, id: GroupId) -> Result<&mut GroupInfo> {
         self.groups.iter_mut().find(|g| g.id == id).ok_or_else(not_found)
     }
+}
+
+/// Its kept files are gone. Whoever offers it still does; otherwise only the
+/// description is left. Going to it needs those files from somebody again.
+pub(super) fn offered_or_gone(version: &mut VersionInfo) {
+    let gone = std::mem::take(&mut version.kept_bytes);
+    if version.download_bytes.unwrap_or(0) == 0 {
+        version.download_bytes = Some(gone.max(GB));
+    }
+    let offered = version.peers.iter().any(|peer| peer.presence != Presence::Offline);
+    version.availability = if offered { Availability::NeedsDownload } else { Availability::Unavailable };
 }
 
 /// What a cleanup may remove: never the installed version, nor a pinned one.

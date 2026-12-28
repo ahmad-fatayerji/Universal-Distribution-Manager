@@ -1,6 +1,9 @@
 //! Receiving a folder that a friend offers: which version, and where it goes.
 //! Nothing is downloaded here; the preview follows and asks.
 
+use std::path::PathBuf;
+use std::time::Duration;
+
 use gpui_kit::component::Disableable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::checkbox::Checkbox;
@@ -8,8 +11,8 @@ use gpui_kit::component::radio::{Radio, RadioGroup};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use udm_api::{
-    Backend, BuildId, CollectionId, Failure, FollowMode, Following, LinkTarget, PeerRef, SharedItem, UpdateSource,
-    VersionInfo, format, peer_names,
+    Backend, BuildId, CollectionId, ErrorKind, Failure, FolderSuggestion, FollowMode, Following, LinkTarget, PeerRef,
+    SharedItem, UpdateSource, VersionInfo, format, peer_names,
 };
 
 use super::{DialogView, close_button};
@@ -39,6 +42,9 @@ pub struct LinkItemDialog {
     existing: Entity<PathField>,
     new_folder: Entity<PathField>,
     follow: bool,
+    /// The path asked about and what is there.
+    inspected: Option<(PathBuf, udm_api::Result<FolderSuggestion>)>,
+    inspecting: Option<Task<()>>,
     linking: Option<Task<()>>,
     failure: Option<Failure>,
     primary: FocusHandle,
@@ -56,8 +62,9 @@ impl LinkItemDialog {
             }
         })];
         for field in [&existing, &new_folder] {
-            _subscriptions.push(cx.subscribe(field, |dialog: &mut Self, _, _: &PathChanged, cx| {
+            _subscriptions.push(cx.subscribe_in(field, window, |dialog: &mut Self, _, _: &PathChanged, window, cx| {
                 dialog.failure = None;
+                dialog.inspect(window, cx);
                 cx.notify();
             }));
         }
@@ -69,6 +76,8 @@ impl LinkItemDialog {
             existing,
             new_folder,
             follow: false,
+            inspected: None,
+            inspecting: None,
             linking: None,
             failure: None,
             primary: cx.focus_handle(),
@@ -101,6 +110,63 @@ impl LinkItemDialog {
         self.offer.as_ref()?.versions.iter().find(|version| Some(version.build) == self.version)
     }
 
+    /// The full path typed where the chosen place needs one.
+    fn typed(&self, cx: &App) -> Option<PathBuf> {
+        self.field()?.read(cx).path(cx).filter(|path| path.is_absolute())
+    }
+
+    /// Asks what is at the typed path, once somebody has stopped typing.
+    fn inspect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(path) = self.typed(cx) else { return };
+        if self.inspected.as_ref().is_some_and(|(asked, _)| *asked == path) {
+            return;
+        }
+        self.inspecting = Some(cx.spawn_in(window, async move |dialog, cx| {
+            cx.background_executor().timer(Duration::from_millis(250)).await;
+            let asked = path.clone();
+            let Ok(backend) = cx.update(|_, cx| crate::app::backend(cx)) else { return };
+            let found = cx.background_spawn(async move { backend.inspect_path(&path) }).await;
+            let _ = dialog.update(cx, |dialog, cx| {
+                dialog.inspected = Some((asked, found));
+                cx.notify();
+            });
+        }));
+    }
+
+    /// What is at the typed path, once that is known.
+    fn found(&self, cx: &App) -> Option<&udm_api::Result<FolderSuggestion>> {
+        let path = self.typed(cx)?;
+        self.inspected.as_ref().filter(|(asked, _)| *asked == path).map(|(_, found)| found)
+    }
+
+    /// Why the chosen folder cannot be used.
+    fn unfit(&self, cx: &App) -> Option<&'static str> {
+        let found = self.found(cx)?;
+        let missing = matches!(found, Err(error) if error.kind() == ErrorKind::NotFound);
+        if let Err(error) = found
+            && !missing
+        {
+            return Some(udm_api::explain::describe(error.kind()).1);
+        }
+        let found = found.as_ref().ok();
+        match self.place? {
+            Place::Suggested => None,
+            Place::Existing if missing || found.is_some_and(|found| found.is_empty) => {
+                Some("There are no files there. To download everything, choose A new folder.")
+            }
+            Place::NewFolder if found.is_some_and(|found| !found.is_empty) => {
+                Some("This folder is not empty. Choose an empty one, or a folder you already have.")
+            }
+            _ => None,
+        }
+    }
+
+    /// Good to know about a new folder before going on.
+    fn not_there_yet(&self, cx: &App) -> bool {
+        self.place == Some(Place::NewFolder)
+            && matches!(self.found(cx), Some(Err(error)) if error.kind() == ErrorKind::NotFound)
+    }
+
     fn target(&self, cx: &App) -> Result<LinkTarget, &'static str> {
         let typed = |field: &Entity<PathField>, empty| match field.read(cx).path(cx) {
             None => Err(empty),
@@ -122,7 +188,14 @@ impl LinkItemDialog {
 
     fn missing(&self, cx: &App) -> Option<&'static str> {
         if self.chosen().is_some() {
-            return self.target(cx).err();
+            if let Err(missing) = self.target(cx) {
+                return Some(missing);
+            }
+            // Not before the answer is here, so that nobody goes on past it.
+            if self.typed(cx).is_some() && self.found(cx).is_none() {
+                return Some("Looking at the folder");
+            }
+            return self.unfit(cx).map(|_| "Choose another folder");
         }
         let none_left = self.offer.as_ref().is_none_or(|offer| offer.versions.is_empty());
         Some(if none_left { "Nobody offers a version right now" } else { "Choose which version" })
@@ -135,6 +208,9 @@ impl LinkItemDialog {
 
     fn go_on(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.linking.is_some() {
+            return;
+        }
+        if self.missing(cx).is_some() {
             return;
         }
         let Some(build) = self.chosen().map(|version| version.build) else { return };
@@ -213,6 +289,7 @@ impl LinkItemDialog {
             .on_change(cx.listener(move |dialog, at: &usize, window, cx| {
                 dialog.place = places.get(*at).copied();
                 dialog.failure = None;
+                dialog.inspect(window, cx);
                 // With the pointer the next step is typing; the keyboard goes on with Tab.
                 if let Some(field) = dialog.field().filter(|_| !window.last_input_was_keyboard()) {
                     field.read(cx).focus_handle(cx).focus(window, cx);
@@ -221,14 +298,21 @@ impl LinkItemDialog {
             }))
             .children(radios);
         let differs = "Only what differs is downloaded, and nothing changes before you agree.";
+        let unfit = self.unfit(cx);
         let next = self.place.map(|place| match place {
             Place::Suggested => hint(differs, cx).into_any_element(),
             // The label says which of the choices above the field belongs to.
-            Place::Existing => {
-                FormField::new("Folder you already have").help(differs).child(self.existing.clone()).into_any_element()
-            }
+            Place::Existing => FormField::new("Folder you already have")
+                .help(differs)
+                .error(unfit)
+                .child(self.existing.clone())
+                .into_any_element(),
             Place::NewFolder => FormField::new("New folder")
-                .help("Choose an empty folder. Everything is downloaded into it.")
+                .help(match self.not_there_yet(cx) {
+                    true => "It does not exist yet. It is created, and everything is downloaded into it.",
+                    false => "Choose an empty folder. Everything is downloaded into it.",
+                })
+                .error(unfit)
                 .child(self.new_folder.clone())
                 .into_any_element(),
         });

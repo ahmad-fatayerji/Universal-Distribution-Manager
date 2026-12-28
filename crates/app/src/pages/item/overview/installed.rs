@@ -19,9 +19,28 @@ use crate::ui::{DataBar, Section, StatusBadge, VersionTitle, card};
 pub(super) fn section(data: &ItemDetail, window: &Window, cx: &App) -> AnyElement {
     let t = tokens(cx);
     let Some(mine) = data.versions.iter().find(|v| v.is_current) else {
-        let text = "Not recorded yet. It appears once the files are read.";
+        let empty = words::is_still_empty(data);
+        let text = if empty {
+            "The folder is empty. Receive a version to fill it."
+        } else {
+            "Not recorded yet. It appears once the files are read."
+        };
+        let id = data.item.id;
+        let versions = (empty && !data.versions.is_empty()).then(|| {
+            div().flex().child(
+                Button::new("see-versions")
+                    .label("See versions")
+                    .on_click(move |_, window, cx| nav::go(Page::Item { id, tab: ItemTab::Versions }, window, cx)),
+            )
+        });
         return Section::new("Installed version")
-            .child(card(cx).p(dp(16.0)).child(div().text_body().text_color(t.secondary).child(text)))
+            .child(
+                card(cx)
+                    .p(dp(16.0))
+                    .gap(dp(12.0))
+                    .child(div().text_body().text_color(t.secondary).child(text))
+                    .children(versions),
+            )
             .into_any_element();
     };
     if let ItemStatus::OtherVersionAvailable { version, relationship, .. } = &data.item.status

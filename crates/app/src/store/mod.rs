@@ -355,6 +355,7 @@ impl AppStore {
                 cx.emit(StoreEvent::Item(id));
             }
             Event::JobChanged(job) => self.on_job(*job, cx),
+            Event::JobsRemoved(ids) => self.on_jobs_removed(&ids, cx),
             Event::SharingChanged => {
                 self.refresh(Part::Shared, cx);
                 cx.emit(StoreEvent::Sharing);
@@ -368,6 +369,18 @@ impl AppStore {
         }
     }
 
+    fn on_jobs_removed(&mut self, ids: &[JobId], cx: &mut Context<Self>) {
+        self.jobs_during_load.retain(|job| !ids.contains(&job.id));
+        // A list that is on its way may still hold them.
+        if self.loading[Part::Jobs as usize] {
+            self.stale[Part::Jobs as usize] = true;
+        }
+        let Loadable::Ready(jobs) = &mut self.jobs else { return };
+        jobs.retain(|job| !ids.contains(&job.id));
+        cx.emit(StoreEvent::Jobs);
+        cx.notify();
+    }
+
     fn on_job(&mut self, mut job: JobInfo, cx: &mut Context<Self>) {
         if self.loading[Part::Jobs as usize] {
             self.jobs_during_load.push(job.clone());
@@ -375,6 +388,11 @@ impl AppStore {
         let Loadable::Ready(jobs) = &mut self.jobs else { return };
         let id = job.id;
         let previous = jobs.iter().position(|known| known.id == id);
+        // Trying again makes a new job, so a finished one that seems to run is
+        // news that comes late.
+        if previous.is_some_and(|at| !jobs[at].state.is_active()) && job.state.is_active() {
+            return;
+        }
         if let Some(at) = previous
             && std::mem::discriminant(&jobs[at].state) == std::mem::discriminant(&job.state)
         {
@@ -407,13 +425,14 @@ fn sort_jobs(jobs: &mut [JobInfo]) {
     jobs.sort_by_key(|job| (!job.state.is_active(), std::cmp::Reverse(job.started)));
 }
 
-/// Worker threads may report out of order. Within one phase, progress never
-/// goes backwards on screen.
+/// Worker threads may report out of order. The whole job, and the amounts within
+/// one phase, never go backwards on screen.
 fn keep_progress(shown: &JobState, new: &mut JobState) {
-    if let (JobState::Running(shown), JobState::Running(new)) = (shown, new)
-        && shown.progress.phase == new.progress.phase
-        && shown.progress.total_bytes == new.progress.total_bytes
-    {
+    let (JobState::Running(shown), JobState::Running(new)) = (shown, new) else { return };
+    if let (Some(before), Some(now)) = (shown.overall, &mut new.overall) {
+        *now = now.max(before);
+    }
+    if shown.progress.phase == new.progress.phase && shown.progress.total_bytes == new.progress.total_bytes {
         new.progress.done_bytes = new.progress.done_bytes.max(shown.progress.done_bytes);
         new.progress.done_items = new.progress.done_items.max(shown.progress.done_items);
     }

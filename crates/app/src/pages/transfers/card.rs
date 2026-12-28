@@ -13,7 +13,7 @@ use super::words;
 use crate::nav::ItemTab;
 use crate::store::{StoreEvent, run_in};
 use crate::theme::{TextRole as _, dp, tokens};
-use crate::ui::{JobProgressBar, Tone, card, show_item, toast_failure};
+use crate::ui::{JobProgressBar, Tone, card, percent, show_item, toast_failure};
 
 pub struct TransferCard {
     id: JobId,
@@ -108,9 +108,9 @@ impl Render for TransferCard {
         };
         let running = tone == Tone::Info;
         let (title, step) = (words::title(job), words::step(job));
-        let amounts = live.map(words::amounts).unwrap_or_default();
+        let done = live.and_then(|live| live.overall).map(percent).unwrap_or_default();
         let pace = live.filter(|_| running).map(words::pace).unwrap_or_default();
-        let described = [&step, &amounts, &pace].map(String::as_str).into_iter().filter(|part| !part.is_empty());
+        let described = [&step, &done, &pace].map(String::as_str).into_iter().filter(|part| !part.is_empty());
         let described = format!("{title}. {}", described.collect::<Vec<_>>().join(". "));
         let item = job.collection.filter(|item| crate::app::store(cx).read(cx).item(*item).is_some());
         let numbers = |text: String| div().text_support().tabular().text_color(t.secondary).child(text);
@@ -157,7 +157,7 @@ impl Render for TransferCard {
                                 .flex()
                                 .flex_col()
                                 .gap(dp(6.0))
-                                .child(JobProgressBar::new("progress", live.progress.fraction()).tone(tone))
+                                .child(JobProgressBar::new("progress", live.overall).tone(tone))
                                 .child(
                                     div()
                                         .flex()
@@ -165,7 +165,7 @@ impl Render for TransferCard {
                                         .justify_between()
                                         .gap_x(dp(16.0))
                                         .min_h(dp(19.0))
-                                        .child(numbers(amounts))
+                                        .child(numbers(done))
                                         .child(numbers(pace)),
                                 ),
                         )

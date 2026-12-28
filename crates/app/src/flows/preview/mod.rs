@@ -14,7 +14,9 @@ use udm_api::{
     UpdatePreview, UpdateSource,
 };
 
-use self::model::{Choices, Switch, action_label, blocker, done_title, loses_edits, nothing_to_do, plan};
+use self::model::{
+    Choices, Switch, action_label, blocker, can_choose_history, done_title, loses_edits, nothing_to_do, plan,
+};
 use super::file_list::FileList;
 use super::parts::{self, view_folder};
 use super::request::JobRequest;
@@ -193,7 +195,7 @@ impl PreviewDialog {
 
     fn choices(&self, preview: &UpdatePreview) -> Choices {
         Choices {
-            keep_previous: self.keep_previous.unwrap_or(preview.keep_previous_default),
+            keep_previous: can_choose_history(preview) && self.keep_previous.unwrap_or(preview.keep_previous_default),
             conflicts: self.conflicts,
         }
     }

@@ -28,9 +28,15 @@ struct Target {
 }
 
 /// A patch, who signed it in the words of this PC, and the folders it fits.
+struct Signer {
+    words: SharedString,
+    /// A friend or a member of a group, not just any device.
+    known: bool,
+}
+
 struct Opened {
     info: PatchInfo,
-    signer: Option<SharedString>,
+    signer: Option<Signer>,
     targets: Vec<Target>,
 }
 
@@ -39,12 +45,13 @@ impl Opened {
     /// of the app has loaded: a patch can be the first thing that is opened.
     fn read(backend: &dyn Backend, file: &Path) -> udm_api::Result<Self> {
         let info = backend.inspect_patch(file)?;
-        let signer = info.publisher.map(|device| {
-            let friend = backend.friends().ok().and_then(|friends| friends.into_iter().find(|f| f.id == device));
-            SharedString::from(match friend {
-                Some(friend) => format!("Signed by {}, one of your friends", friend.name),
-                None => "Signed by a device that is not one of your friends".into(),
-            })
+        let signer = info.publisher.as_ref().map(|publisher| {
+            let known = !publisher.name.is_empty();
+            let words = match known {
+                true => format!("Signed by {}", publisher.name),
+                false => "Signed by a device that is not one of your friends".to_string(),
+            };
+            Signer { words: words.into(), known }
         });
         let library = if info.matches.is_empty() { Vec::new() } else { backend.library()? };
         let targets = info
@@ -197,17 +204,22 @@ impl PatchOpenDialog {
                 .child(facts),
         );
         column = match &opened.signer {
+            // A signature of a stranger is no reason to feel safe.
+            Some(signer) if !signer.known => column.child(
+                Notice::info("patch-stranger", signer.words.clone())
+                    .text("Open patches only from people you trust. Nothing in it is ever run."),
+            ),
             Some(signer) => column.child(
                 div()
                     .id("patch-signer")
                     .role(Role::Label)
-                    .aria_label(signer.clone())
+                    .aria_label(signer.words.clone())
                     .flex()
                     .items_center()
                     .gap(dp(8.0))
                     .text_body()
                     .child(Icon::new(Icons::ShieldCheck).flex_none().size(dp(16.0)).text_color(t.success))
-                    .child(signer.clone()),
+                    .child(signer.words.clone()),
             ),
             None => column.child(
                 Notice::info("patch-unsigned", "Nobody has signed this patch")
@@ -324,7 +336,13 @@ mod tests {
         let first = &backend.library().expect("sample library")[0];
         assert_eq!(opened.targets.len(), 1);
         assert_eq!((opened.targets[0].name.as_ref(), &opened.targets[0].path), (first.name.as_str(), &first.path));
-        assert!(opened.signer.is_some_and(|signer| signer.starts_with("Signed by")));
+        assert!(opened.signer.is_some_and(|signer| signer.known && signer.words.starts_with("Signed by ")));
+        let stranger = Opened::read(&backend, Path::new("D:/in/stranger.udmpatch")).expect("a sample patch");
+        assert!(
+            stranger.signer.is_some_and(|signer| !signer.known && signer.words.contains("not one of your friends"))
+        );
+        let unsigned = Opened::read(&backend, Path::new("D:/in/unsigned.udmpatch")).expect("a sample patch");
+        assert!(unsigned.signer.is_none());
         assert!(Opened::read(&backend, Path::new("D:/in/notes.txt")).is_err());
     }
 }
