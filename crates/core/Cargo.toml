@@ -1,0 +1,31 @@
+[package]
+name = "udm-core"
+description = "Domain model, portable formats and shared interfaces. No I/O policy, no UI, no networking."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[features]
+# Deterministic fixtures used by the tests of every other crate.
+testkit = ["dep:tempfile"]
+
+[dependencies]
+blake3.workspace = true
+fastcdc.workspace = true
+globset.workspace = true
+postcard.workspace = true
+serde.workspace = true
+tempfile = { workspace = true, optional = true }
+thiserror.workspace = true
+unicode-normalization.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+udm-core = { path = ".", features = ["testkit"] }
+
+[lints]
+workspace = true
