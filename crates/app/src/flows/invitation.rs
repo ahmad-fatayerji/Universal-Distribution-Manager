@@ -17,6 +17,7 @@ pub struct Offered {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Into {
     Friends,
+    #[allow(dead_code)] // For the dialog that invites into a group.
     Group(GroupId, Role),
 }
 

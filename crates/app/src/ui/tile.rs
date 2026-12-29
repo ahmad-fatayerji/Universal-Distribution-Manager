@@ -16,7 +16,6 @@ pub struct Tile {
     absent: bool,
 }
 
-#[allow(dead_code)] // For the pages that are built on the folder next.
 impl Tile {
     /// As large as the page has them.
     pub fn new(glyph: IconName, room: &Room) -> Self {

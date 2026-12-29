@@ -324,7 +324,6 @@ impl AppStore {
 
     /// Sharing is on and there is somebody. Only then does a page say anything about
     /// friends; see "Who sees what" in `docs/design/MASTER.md`.
-    #[allow(dead_code)] // For the pages that name people, which are built next.
     pub fn is_social(&self) -> bool {
         let shares = self.settings.ready().is_some_and(|settings| settings.sharing_enabled);
         shares && self.people.ready().is_some_and(|people| people.is_anybody())

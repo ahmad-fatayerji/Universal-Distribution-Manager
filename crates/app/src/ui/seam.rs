@@ -30,7 +30,6 @@ pub const BREATHS_A_SECOND: f32 = 30.0;
 const STRIDE: f32 = 2.0;
 
 /// What the seam of a cut folder shows.
-#[allow(dead_code)] // For the pages that are built on the folder next.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum SeamState {
     /// A whole folder: nothing to sew.
@@ -271,13 +270,12 @@ impl SmallSeam {
     }
 
     /// Another person's PC is waited for.
-    #[allow(dead_code)] // For the pages and dialogs that are rebuilt next.
+    #[allow(dead_code)] // For the dialog that accepts an invitation.
     pub fn waiting(id: impl Into<ElementId>, name: impl Into<SharedString>) -> Self {
         Self { thread: Thread::Waiting, ..Self::new(id, None, name) }
     }
 
     /// Nine stitches, for somebody of a group.
-    #[allow(dead_code)] // For the pages and dialogs that are rebuilt next.
     pub fn short(mut self) -> Self {
         self.count = SHORT;
         self

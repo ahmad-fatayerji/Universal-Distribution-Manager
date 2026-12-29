@@ -55,7 +55,6 @@ pub fn phase_label(phase: Phase) -> &'static str {
 
 /// What a job is doing, in the words that stand beside a seam: "0.6 of 1.9 GB,
 /// 4 minutes left", "Reading files, 12 of 48 GB", or only the step.
-#[allow(dead_code)] // For the pages that are built on the folder next.
 pub fn progress_line(job: &JobInfo) -> String {
     let (live, paused) = match &job.state {
         JobState::Running(live) => (live, false),

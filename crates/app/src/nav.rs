@@ -40,7 +40,6 @@ pub enum Place {
     /// "Which two versions?", possibly with sides already chosen.
     NewPatch(PatchSides),
     /// "Who gets it?"
-    #[allow(dead_code)] // Nothing leads here until the page is built.
     Offer {
         item: CollectionId,
         /// `None` is the installed version.

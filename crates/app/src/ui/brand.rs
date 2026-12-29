@@ -51,7 +51,6 @@ pub fn ghost_logo(cx: &App) -> Div {
 
 /// Faint inside a whole folder that has nothing to say: cut off at the lower
 /// right of its parent, which must hide what overflows.
-#[allow(dead_code)] // For the pages that are built on the folder next.
 pub fn ghost_in_folder(cx: &App) -> Svg {
     drawing(760.0, tokens(cx).ghost_surface).absolute().right(dp(-190.0)).bottom(dp(-300.0))
 }

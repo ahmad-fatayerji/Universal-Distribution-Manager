@@ -49,14 +49,12 @@ pub fn quiet_button(id: impl Into<ElementId>, glyph: Option<IconName>, label: &'
 }
 
 /// 44 high: the button of a page or a piece.
-#[allow(dead_code)] // For the pages that are built on the folder next.
 pub fn big(button: Button) -> Button {
     button.h(dp(44.0)).px(dp(28.0))
 }
 
 /// A choice among several: 40 high, with a chevron, `name` saying what is chosen
 /// ("Compared with: V1.4.0"). Give it to [`crate::ui::menu::menu`].
-#[allow(dead_code)] // For the pages and dialogs that are rebuilt next.
 pub fn dropdown(id: impl Into<ElementId>, chosen: impl Into<SharedString>, name: String, cx: &App) -> Button {
     let t = tokens(cx);
     Button::new(id).rounded(px(10.0)).h(dp(40.0)).px(dp(14.0)).accessibility_label(name).child(
@@ -75,7 +73,6 @@ pub fn dropdown(id: impl Into<ElementId>, chosen: impl Into<SharedString>, name:
 
 /// The muted line of the foot as a small button, where it can be changed:
 /// `strong` in the text colour, `rest` muted.
-#[allow(dead_code)] // For the pages that are built on the folder next.
 pub fn line_button(id: impl Into<ElementId>, strong: &str, rest: &str, cx: &App) -> Button {
     let t = tokens(cx);
     let name = format!("{strong} {rest}");

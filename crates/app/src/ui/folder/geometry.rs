@@ -81,6 +81,7 @@ impl Line {
     }
 
     /// Where the line is at `x`.
+    #[cfg(test)]
     pub fn y_at(&self, x: f32) -> f32 {
         self.y - (x - self.x) * self.angle.tan()
     }

@@ -73,18 +73,16 @@ forgets the way. `Alt+Left`, the arrow, the fourth mouse button and `Escape` go
 back; `Escape` only if nothing nearer to the focus takes it, so listen for it
 with `on_key_down` and `stop_propagation`, never with a key binding.
 
-Home and the pieces of the folder (`ui/folder`, `ui/seam.rs`, `ui/page.rs`) are
-as `docs/design/MASTER.md` draws them. The folder, create, apply, friends and
-activity pages are still the former ones, standing under a bar with the arrow and
-their name (`shell/old_frame.rs`). Whoever rebuilds one takes it out of that frame
-and corrects what is said about it here. The offer page (`Place::Offer`) has its
-place but no view yet, and nothing leads to it. The friends page goes: its work is
-done by the offer page and by the section *Friends* of the settings.
+The pages stand on the folder (`ui/folder`, `ui/seam.rs`, `ui/page.rs`) as
+`docs/design/MASTER.md` draws them. Only the friends and activity pages are still
+under a bar with the arrow and their name (`shell/old_frame.rs`). The friends page
+goes: nothing leads to it but `--page people`, and its work is done by the offer page
+and by the section *Friends* of the settings.
 
 While files are dragged over the window it says that they can be dropped anywhere.
 Pages that have places of their own to drop on (`View::takes_drops`: the two patch
-pages) are not covered by that hint. What lands there beside a `DropZone` or
-`PathField` still reaches the window and may lead elsewhere, so handle `on_drop`
+pages) are not covered by that hint. What lands there beside a `DropZone`
+still reaches the window and may lead elsewhere, so handle `on_drop`
 with `cx.stop_propagation()` on the root of such a page if that is not wanted.
 
 ## Where things are
@@ -92,9 +90,13 @@ with `cx.stop_propagation()` on the root of such a page if that is not wanted.
 | Path | What |
 | --- | --- |
 | `pages/home/` | Home: a row for each folder (`model.rs` decides, `rows.rs` and `mod.rs` draw) |
-| `pages/new_patch/`, `pages/apply_patch/`, `pages/sides.rs` | The two patch pages: two sides on one page, work and result in place |
-| `flows/change/` | What a version, add-on, restore or patch change would do, then doing it. A dialog (`Dialog::Preview`) and the *Apply a patch* page show the same `Change` |
-| `pages/item/` | A folder's page: the tab's commands and its menu (`header.rs`, `keep.rs`), the folder of *Versions* (`pieces.rs`: which situation speaks; `pieces/work.rs`: getting, going back and switching on the page), the other versions below it (`versions/`). *Add-ons* and *Files* give a `Part` (what stands in the folder, and a foot) through `FolderPart`; until one has its own, its view stands in the folder under one notice (`notice.rs`) |
+| `pages/new_patch/` | *Create a patch*: `mod.rs` keeps the two sides and follows the work, `view.rs` draws, `picker.rs` chooses a version, `options.rs` speed, name and notes |
+| `pages/apply_patch/` | *Apply a patch*: the folder at the left, the patch at the right |
+| `pages/offer/` | "Who gets it?": friends, groups and *Someone new* (`people.rs`, `invite.rs`), and a file for whoever is offline (`file.rs`) |
+| `pages/friend_lines.rs` | The one line about friends that stands on Home and beside *Offer…*, by what became of an offer |
+| `flows/change/` | What a version, add-on, restore or patch change would do, then doing it. Home, the folder page and *Apply a patch* compare with `Asked` and show `Dialog::Decide` only if there is something to decide; `Dialog::Preview` is the same in one dialog |
+| `flows/on_page.rs` | The seam, the words and the buttons of a job that a page shows itself |
+| `pages/item/` | A folder's page: the tab's commands and its menu (`header.rs`, `keep.rs`), the folder of *Versions* (`pieces.rs`: which situation speaks; `pieces/work.rs`: getting, going back and switching on the page), the other versions below it (`versions/`), and `not_here/` for a folder that somebody offers and that is not on this PC. *Add-ons* and *Files* give a `Part` (what stands in the folder, and a foot) through `FolderPart`; until one has its own, its view stands in the folder under one notice (`notice.rs`) |
 | `panels/people/`, `panels/activity/` | The Friends and Activity pages |
 | `dialogs/settings/` | The settings, a popup over any page, one module per section; `rows.rs` has its layout |
 | `dialogs/`, `flows/` | One module per dialog |
@@ -107,7 +109,7 @@ with `cx.stop_propagation()` on the root of such a page if that is not wanted.
 | `ui/person.rs` | The disc of a person or group, several of them, and a line with one |
 | `ui/page.rs` | `PageFrame` (tab, folder, what is below) and `Foot` |
 | `ui/` | The other shared pieces. Nothing is kept there that no screen uses, apart from what the pages still to be rebuilt stand on |
-| `nav.rs`, `shell/`, `app.rs`, `instance.rs` | Routing, the window, starting |
+| `nav.rs`, `shell/`, `app.rs`, `instance.rs` | Routing, the window, starting. `shell/news.rs` tells of what friends offer: a toast, or a notification of Windows while the window is away |
 | `flows/people.rs`, `flows/invitation.rs` | The "…" of a friend or group with its questions, and making an invitation, wherever they are needed |
 | `store/` | Library, shared items, interrupted updates, jobs, settings; `people.rs` friends, groups, offers and invitations |
 | `theme.rs`, `motion.rs`, `system.rs` | Tokens (the only literal colours), motion, what Windows says |
@@ -119,16 +121,17 @@ which answers only when it is certain which version came before.
 
 **Friends stay out of the way.** What is about them shows only while
 `AppStore::is_social()` is true: sharing is on, and there is a friend, a group or an
-open invitation. `store.people()` has all of them. The pages that are still the former
-ones ask `panels::people::sharing_is_on` instead.
+open invitation. `store.people()` has all of them. How an offer ended is news on Home
+until its folder was opened: `store.seen()`, which `window.txt` keeps.
 
 ## Fill in a screen
 
 | Place | Constructor |
 | --- | --- |
 | New patch | `NewPatchPage::new(sides: PatchSides, window, cx)` |
-| Apply a patch | `ApplyPatchPage::new(file: Option<PathBuf>, window, cx)` |
-| A folder | `ItemPage::new(id, tab: ItemTab, window, cx)` and `show(tab, window, cx)` |
+| Apply a patch | `ApplyPatchPage::new(file: Option<PathBuf>, folder: Option<PathBuf>, window, cx)` |
+| Offer to a friend | `OfferPage::new(item, build, to: Option<OfferTo>, window, cx)` |
+| A folder | `ItemPage::new(id, tab: ItemTab, window, cx)` and `show(tab, window, cx)`; also for one that is only offered |
 | Friends, Activity | `PeoplePanel::new(window, cx)`, `ActivityPanel::new(window, cx)` |
 
 **A page on the folder** is an `ui::page::PageFrame`: it is given the title and a
@@ -144,7 +147,8 @@ commands, a list below and a `Foot`.
 - `Piece::lines(Lines::new(label, name).date(..).note(..).action([..]))` says what a
   version is. If both pieces have `Lines`, label stands beside label and button beside
   button. `Piece::filling` is for a list that scrolls in its piece, `.hollow(true)`
-  for a folder that is not there yet.
+  for a folder that is not there yet. Words in a piece that are not a button go
+  through `ui::folder::lines::said`: GPUI tells a screen reader only of what has a role.
 - `FolderSurface::apart(true)` is for a version that is on another PC, `.pose(OFFER)`
   the seam of the offer page. Its pieces are about one person at a time: name them
   with `.about(key)`, so that the seam of the next one begins anew.
@@ -161,7 +165,8 @@ commands, a list below and a `Foot`.
   handle to `PageFrame::focus`, focus it when the page opens, and `Enter` presses
   that button. What `Enter` must not do because files could be lost is a
   `Foot::button`.
-- Take the page out of `old_frame`: match its `View` in `Shell::render` as Home is.
+- `.below(content, height)` is what stands below the folder and how high it would like
+  to be: the folder gives way down to its least height, then the content scrolls.
 - If what a page shows can change, tell it with `nav::page_shows`: the key it is
   kept under and the way back follow.
 
@@ -174,7 +179,7 @@ scroll stops far from the end.
 
 **A list** is one tab stop with a cursor of its own, moved with `SelectNext`,
 `SelectPrevious` and `OpenSelected` in the key context `List`, as Home's rows
-and `ui::Row` do; a folder's versions, with an action and details in each row, have their own in
+do; a folder's versions, with an action and details in each row, have their own in
 `pages/item/versions/row.rs`. What shows only on hover must also show while the
 focus is on it, not only while it is on its row.
 
@@ -203,32 +208,28 @@ implements `dialogs::DialogView`:
   edges; it then draws its title and `close_cross()` itself.
 
 A dialog that shows a job until it ends holds a `flows::run::JobRun` and puts its
-`controls()` beside its own way out (`leave_label()`: *Hide*, *Done* or *Close*). On
-a page (`Expected::on_page`) it has its buttons in place. To choose one thing from a
+`controls()` beside its own way out (`leave_label()`: *Hide*, *Done* or *Close*). To choose one thing from a
 list there is `flows::choose::ChoiceList`, which searches, scrolls and has no frame.
 The system's file dialogs are asked with `flows::pick::pick`.
 
-**A page with two sides** is put together from `pages/sides.rs`: `sides`, a
-`SideCard` for what is chosen and a `DropZone` for what is not. `Layout::of` says
-whether they stand under each other, or are low because the window is. How it ended is
-`flows::parts::outcome`, a `headline` with the buttons beside it. When the last
-button that had the focus is gone or off, focus the page itself, or no shortcut
-works: both patch pages keep a `resting` handle for that.
+When the last button of a page that had the focus is gone or off, focus the page
+itself, or no shortcut works: the pages on the folder keep a handle for that.
 
 ## Go somewhere
 
 ```rust
 nav::new_patch(PatchSides { from, to }, window, cx);          // either side, or neither
 nav::apply_patch(Some(file), window, cx);
+nav::finish(place, window, cx);                               // from a page that has done what it was for
+nav::hand_over(asked, id, window, cx);                        // the page of the folder goes on with a comparison
 nav::open_folder(id, window, cx);                             // its page as it was left
 nav::switch_folder(id, window, cx);                           // the same page for another folder
 nav::go(Place::Folder { id, tab: ItemTab::Versions }, window, cx);
 nav::back(window, cx);
 nav::open_dialog(Dialog::Preview(source), window, cx);        // replaces any open dialog
-nav::toggle_panel(Panel::People, window, cx);
 nav::go(Place::Offer { item, build, to }, window, cx);         // whom: `OfferTo`, or left to the page
 nav::open_settings(SettingsSection::Storage, window, cx);     // over the page, which stays
-nav::page_shows(cx.entity_id(), Place::ApplyPatch { file }, window, cx); // your own page, once it shows something else
+nav::page_shows(cx.entity_id(), Place::ApplyPatch { file, folder }, window, cx); // your own page, once it shows something else
 nav::report("Renamed", window, cx);                           // a toast
 ui::confirm(ConfirmSpec { title, message, action, destructive }, window, cx, |window, cx| { .. });
 ```
@@ -317,9 +318,10 @@ a failure is a `ui::Notice`.
   Icon-only: `ui::IconButton`, which needs a name. Where a label repeats in a
   list, add the subject to its name.
 - Also: `ui::link`, `Disclosure`, `Notice` (callout), `dot`, `key_hint`,
-  `section_label`, `Tile`, `surface`/`Row`, `ui::menu`, `neutral_button`,
+  `section_label`, `Tile`, `surface`, `ui::menu` (`commands` for a "…", `name_menu` for a
+  name that can be changed), `neutral_button`,
   `Toggle`, `DropZone`, `text_input`, `text_area`,
-  `PathField`, `FormField`, `JobProgressBar`, `DataBar`.
+  `FormField`, `JobProgressBar`, `DataBar`.
 - `Home`, `End` and the `Page` keys in a list: `ui::far_step`.
 - `Segmented` is one tab stop, and the arrow keys choose. It takes `.name(..)`
   where several are on one page, and `.track_focus(..)` where a choice moves it to
@@ -359,7 +361,7 @@ library's colours instead of ours.
 | Flag | Values |
 | --- | --- |
 | `--page` | `home`, `folder`, `new-patch`, `apply-patch`, `people`, `activity`, `settings` (over Home) |
-| `--item` | 0 Project Meridian (versions, add-ons). With `--demo-state full` also 1 changed here, 2 very large, 3 single file, 4 long name, 5 missing, 6 interrupted, 7 preparing, 8 ready, 9 being updated |
+| `--item` | 0 Project Meridian (versions, add-ons). Behind the folders of the library come those that are offered and not here. With `--demo-state full` also 1 changed here, 2 very large, 3 single file, 4 long name, 5 missing, 6 interrupted, 7 preparing, 8 ready, 9 being updated |
 | `--tab` | `versions`, `add-ons`, `files`, or `general`, `storage`, `sharing`, `advanced`, `about`; with a folder dialog, part of a version's name |
 | `--dialog` | see `--help`; `progress` and `recovery` need `--demo-state full` |
 | `--theme`, `--text-scale`, `--size` | `light`/`dark`, `large`/`larger`, `760x560` |
