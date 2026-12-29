@@ -224,6 +224,7 @@ mod tests {
             kind: JobKind::Download,
             subject: "Hollow Reach".into(),
             collection: None,
+            person: None,
             state: JobState::Queued,
             started: 0,
             finished: None,
