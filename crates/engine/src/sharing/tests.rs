@@ -1100,3 +1100,29 @@ fn how_long_it_takes_to_say_what_a_large_item_offers() {
     let other = large(50_100, 20);
     time("comparing it with another one", &|| assert!(udm_manifest::similarity(&content, &other) > 0.9));
 }
+
+/// Its publisher corrects what a version is called before anybody could get it,
+/// and is then the first who has it.
+#[test]
+fn a_followed_version_that_is_released_anew_while_nobody_has_it_is_told_of_once() {
+    let sam = person("Sam");
+    let item = sam.add(&sam.folder("Game", &game(904)));
+    let (pat, build) = (absent_friend(&sam, "Pat"), BuildId([1; 32]));
+    book(sam.inner()).change(|records| _ = records.trusted_friends.insert((pat, item))).unwrap();
+    refresh(sam.inner()).unwrap();
+    let following = udm_api::Following { publisher: pat, mode: udm_api::FollowMode::Notify };
+    sam.engine.follow(item, following).unwrap();
+    let mut events = sam.engine.subscribe();
+    let mut told = || {
+        let events = std::iter::from_fn(|| events.try_recv().ok());
+        events.filter(|event| matches!(event, Event::VersionOffered { .. })).count()
+    };
+    let arrival = awaited::Arrival { collection: item, build, publisher: pat };
+    awaited::arrived(sam.inner(), arrival).unwrap();
+    awaited::look_again(sam.inner()).unwrap();
+    assert_eq!(told(), 0);
+    sam.inner().db.set_offers(item, pat, &[build], now_unix()).unwrap();
+    awaited::arrived(sam.inner(), arrival).unwrap();
+    awaited::look_again(sam.inner()).unwrap();
+    assert_eq!(told(), 1);
+}

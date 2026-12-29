@@ -35,8 +35,11 @@ impl Stored for Awaited {
 }
 
 impl Awaited {
+    /// Once, however often it is described anew until somebody has it.
     fn add(&mut self, arrival: Arrival) {
-        self.0.push(arrival);
+        if !self.0.contains(&arrival) {
+            self.0.push(arrival);
+        }
         let excess = self.0.len().saturating_sub(MAX_AWAITED);
         self.0.drain(..excess);
     }
@@ -53,22 +56,17 @@ fn awaited(engine: &Inner) -> &Book<Awaited> {
     engine.sharing.awaited.get_or_init(|| Book::new(engine.config.data_dir.join("awaited.dat")))
 }
 
-/// Call for every release that is new, after everything that came with it was
-/// stored.
-pub(super) fn arrived(engine: &Arc<Inner>, arrival: Arrival) -> Result<()> {
-    if !is_followed(engine, arrival)? {
-        return Ok(());
+/// Notes a release that is new. Call [`look_again`] after everything that came
+/// with it was stored.
+pub(super) fn arrived(engine: &Inner, arrival: Arrival) -> Result<()> {
+    if is_followed(engine, arrival)? {
+        awaited(engine).change_if_different(|awaited| awaited.add(arrival))?;
     }
-    if is_offered(engine, arrival)? {
-        return go_on(engine, arrival);
-    }
-    // Noted before it is looked at again: whoever offers it meanwhile either
-    // finds it here or is found.
-    awaited(engine).change(|awaited| awaited.add(arrival))?;
-    look_again(engine)
+    Ok(())
 }
 
-/// Call after offers changed.
+/// Tells of those that somebody has by now, or installs them. Call after
+/// releases arrived or offers changed.
 pub(super) fn look_again(engine: &Arc<Inner>) -> Result<()> {
     for arrival in awaited(engine).read(|awaited| awaited.0.clone())? {
         let is_followed = is_followed(engine, arrival)?;
