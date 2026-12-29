@@ -5,12 +5,12 @@ use gpui_kit::*;
 use udm_api::{CollectionId, JobId, JobInfo, JobState, PatchBase, PatchTarget};
 
 use crate::nav::{ItemTab, PatchSides, Place};
+use crate::pages::activity::ActivityPage;
 use crate::pages::apply_patch::ApplyPatchPage;
 use crate::pages::home::HomePage;
 use crate::pages::item::{ItemPage, is_change};
 use crate::pages::new_patch::NewPatchPage;
 use crate::pages::offer::OfferPage;
-use crate::panels::{ActivityPanel, PeoplePanel};
 
 /// How far back the way is remembered.
 const WAY_BACK: usize = 32;
@@ -24,8 +24,7 @@ pub enum View {
     NewPatch(Entity<NewPatchPage>),
     Offer(Entity<OfferPage>),
     ApplyPatch(Entity<ApplyPatchPage>),
-    Friends(Entity<PeoplePanel>),
-    Activity(Entity<ActivityPanel>),
+    Activity(Entity<ActivityPage>),
 }
 
 impl View {
@@ -36,7 +35,6 @@ impl View {
             Self::NewPatch(view) => view.clone().into(),
             Self::Offer(view) => view.clone().into(),
             Self::ApplyPatch(view) => view.clone().into(),
-            Self::Friends(view) => view.clone().into(),
             Self::Activity(view) => view.clone().into(),
         }
     }
@@ -79,8 +77,7 @@ impl View {
             Place::ApplyPatch { file, folder } => {
                 Self::ApplyPatch(cx.new(|cx| ApplyPatchPage::new(file.clone(), folder.clone(), window, cx)))
             }
-            Place::Friends { .. } => Self::Friends(cx.new(|cx| PeoplePanel::new(window, cx))),
-            Place::Activity => Self::Activity(cx.new(|cx| ActivityPanel::new(window, cx))),
+            Place::Activity => Self::Activity(cx.new(|cx| ActivityPage::new(window, cx))),
         }
     }
 }
@@ -94,7 +91,6 @@ pub enum Key {
     Create(Option<CollectionId>),
     Offer(CollectionId),
     Apply,
-    Friends,
     Activity,
 }
 
@@ -116,7 +112,6 @@ impl Key {
             Place::NewPatch(sides) => Self::Create(folder_of(sides)),
             Place::Offer { item, .. } => Self::Offer(*item),
             Place::ApplyPatch { .. } => Self::Apply,
-            Place::Friends { .. } => Self::Friends,
             Place::Activity => Self::Activity,
         }
     }
@@ -309,11 +304,6 @@ impl Pages {
             (Place::NewPatch(_) | Place::ApplyPatch { .. }, Some(at)) => self.kept[at].opened.clone(),
             _ => place.clone(),
         };
-        if let (Some(View::Friends(view)), Place::Friends { item }) =
-            (self.at(key).map(|at| &self.kept[at].view), &place)
-        {
-            view.update(cx, |view, cx| view.show_folder(*item, cx));
-        }
         self.forget_old(cx);
     }
 

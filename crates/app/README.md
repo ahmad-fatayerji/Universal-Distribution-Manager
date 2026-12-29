@@ -68,16 +68,14 @@ status bar.
 `shell/pages.rs` keeps the page shown, the way back (32 places) and the views (16
 at most), so that a page is found as it was left and its work goes on unseen.
 There is one view per folder, one create page per folder and one for folders
-outside UDM, one offer page per folder, and one each of apply, friends and activity. Going Home
-forgets the way. `Alt+Left`, the arrow, the fourth mouse button and `Escape` go
+outside UDM, one offer page per folder, and one each of apply and activity. Going Home forgets the
+way. `Alt+Left`, the arrow, the fourth mouse button and `Escape` go
 back; `Escape` only if nothing nearer to the focus takes it, so listen for it
 with `on_key_down` and `stop_propagation`, never with a key binding.
 
 The pages stand on the folder (`ui/folder`, `ui/seam.rs`, `ui/page.rs`) as
-`docs/design/MASTER.md` draws them. Only the friends and activity pages are still
-under a bar with the arrow and their name (`shell/old_frame.rs`). The friends page
-goes: nothing leads to it but `--page people`, and its work is done by the offer page
-and by the section *Friends* of the settings.
+`docs/design/MASTER.md` draws them. There is no page of friends: whom a folder goes to
+is on the offer page, and who one knows in the section *Friends* of the settings.
 
 While files are dragged over the window it says that they can be dropped anywhere.
 Pages that have places of their own to drop on (`View::takes_drops`: the two patch
@@ -97,9 +95,10 @@ with `cx.stop_propagation()` on the root of such a page if that is not wanted.
 | `flows/change/` | What a version, add-on, restore or patch change would do, then doing it. Home, the folder page and *Apply a patch* compare with `Asked` and show `Dialog::Decide` only if there is something to decide; `Dialog::Preview` is the same in one dialog |
 | `flows/on_page.rs` | The seam, the words and the buttons of a job that a page shows itself |
 | `pages/item/` | A folder's page: the tab's commands and its menu (`header.rs`, `keep.rs`), the folder of *Versions* (`pieces.rs`: which situation speaks; `pieces/work.rs`: getting, going back and switching on the page), the other versions below it (`versions/`), and `not_here/` for a folder that somebody offers and that is not on this PC. *Add-ons* (`profiles/`) and *Files* (`files.rs`) give the page a `Part` through `part(room, window, cx)`: what stands in the folder, and its foot |
-| `panels/people/`, `panels/activity/` | The former Friends page, and the Activity page: the rows of one folder |
+| `pages/activity/` | Activity: what is going on and what was done, as the rows of one folder |
 | `flows/add_folder.rs` | Every way to add a folder, also offered folders, which lead to their page, and *Paste invitation* |
 | `dialogs/accept_invitation.rs`, `dialogs/invite.rs`, `dialogs/group.rs` | Invitations, which are pasted and copied and never shown, and groups |
+| `dialogs/private_files.rs` | What the offer page asks before the first time that anybody can get a folder with files that look private |
 | `dialogs/profile.rs` | The name of a new, renamed or copied profile |
 | `dialogs/settings/` | The settings, a popup over any page, one module per section (*Friends* only while sharing is on; `kept.rs` are rows of General); `rows.rs` has its layout |
 | `dialogs/`, `flows/` | One module per dialog |
@@ -111,9 +110,9 @@ with `cx.stop_propagation()` on the root of such a page if that is not wanted.
 | `ui/seam.rs` | The seam of a cut folder and the small one in a row |
 | `ui/person.rs` | The disc of a person or group, several of them, and a line with one |
 | `ui/page.rs` | `PageFrame` (tab, folder, what is below) and `Foot` |
-| `ui/` | The other shared pieces. Nothing is kept there that no screen uses, apart from what the pages still to be rebuilt stand on |
+| `ui/` | The other shared pieces. Nothing is kept there that no screen uses |
 | `nav.rs`, `shell/`, `app.rs`, `instance.rs` | Routing, the window, starting. `shell/news.rs` tells of what friends offer: a toast, or a notification of Windows while the window is away |
-| `flows/people.rs`, `flows/invitation.rs` | The "…" of a friend or group with its questions, and making an invitation, wherever they are needed |
+| `flows/people.rs`, `flows/people/`, `flows/invitation.rs` | The "…" of a friend or group with its questions, the words for them, which folders they can get, and making an invitation, wherever they are needed |
 | `store/` | Library, shared items, interrupted updates, jobs, settings; `people.rs` friends, groups, offers and invitations |
 | `theme.rs`, `motion.rs`, `system.rs` | Tokens (the only literal colours), motion, what Windows says |
 | `backend.rs`, `demo/` | Opening the engine and ending it; the sample backend |
@@ -137,7 +136,7 @@ that there is nobody. How an offer ended is news on Home until its folder was op
 | Apply a patch | `ApplyPatchPage::new(file: Option<PathBuf>, folder: Option<PathBuf>, window, cx)` |
 | Offer to a friend | `OfferPage::new(item, build, to: Option<OfferTo>, window, cx)` |
 | A folder | `ItemPage::new(id, tab: ItemTab, window, cx)` and `show(tab, window, cx)`; also for one that is only offered |
-| Friends, Activity | `PeoplePanel::new(window, cx)`, `ActivityPanel::new(window, cx)` |
+| Activity | `ActivityPage::new(window, cx)` |
 
 **A page on the folder** is an `ui::page::PageFrame`: it is given the title and a
 closure that fills the `FolderSurface` for a `Room`, and optionally a switcher,
@@ -175,8 +174,7 @@ commands, a list below and a `Foot`.
 - If what a page shows can change, tell it with `nav::page_shows`: the key it is
   kept under and the way back follow.
 
-**Another page** fills the region it is given and scrolls itself:
-`ui::page_body(id, &self.scroll, content)`. Keep the `ScrollHandle` in the view.
+**Another page** fills the region it is given and scrolls itself.
 A long list must be virtualised: `uniform_list` as in `pages/home/`,
 `gpui_kit::list` as in `pages/item/versions/`, or `v_virtual_list`. With `gpui_kit::list`
 call `ui::assume_heights` after every change of its lines or width, or a fast
@@ -327,7 +325,7 @@ a failure is a `ui::Notice`.
   Icon-only: `ui::IconButton`, which needs a name. Where a label repeats in a
   list, add the subject to its name.
 - Also: `ui::link`, `Disclosure`, `Notice` (callout), `dot`, `key_hint`,
-  `section_label`, `Tile`, `surface`, `ui::menu` (`commands` for a "…", `name_menu` for a
+  `Tile`, `surface`, `ui::menu` (`commands` for a "…", `name_menu` for a
   name that can be changed), `neutral_button`,
   `Toggle`, `DropZone`, `text_input`, `text_area`,
   `FormField` (its fields are 40 high; `date_field`, `answer_option`),
@@ -344,7 +342,7 @@ a failure is a `ui::Notice`.
 - A control of your own needs a role, a name, `focus_visible` with
   `tokens.focus_ring_inside()`, and `.test_support()`.
 - A version's date is written with `ui::date_words` ("Released December 28, 2026"),
-  never without its word. Channels are named by `ui::CHANNELS`. Never compare dates
+  never without its word. Never compare dates
   or sizes to call something newer: only `Relationship` says so.
 - In a list of versions the date is `pages::item::date_line`, which adds the time
   where two versions would otherwise read the same.
@@ -374,7 +372,7 @@ library's colours instead of ours.
 
 | Flag | Values |
 | --- | --- |
-| `--page` | `home`, `folder`, `new-patch`, `apply-patch`, `people`, `activity`, `settings` (over Home) |
+| `--page` | `home`, `folder`, `new-patch`, `apply-patch`, `activity`, `settings` (over Home) |
 | `--item` | 0 Project Meridian (versions, add-ons). Behind the folders of the library come those that are offered and not here. With `--demo-state full` also 1 changed here, 2 very large, 3 single file, 4 long name, 5 missing, 6 interrupted, 7 preparing, 8 ready, 9 being updated |
 | `--tab` | `versions`, `add-ons`, `files`, or `general`, `storage`, `friends`, `advanced`, `about`; with a folder dialog, part of a version's name |
 | `--dialog` | see `--help`; `progress` and `recovery` need `--demo-state full` |
@@ -413,9 +411,9 @@ What the sample world offers, unless said otherwise in every state with folders:
 
 Tests drive the real shell over `DemoBackend::manual`, where time passes only through
 `advance(seconds)`, mostly with `DemoState::Full`; `edit_versions` gives a folder
-another history. `src/testing.rs` has the one `App` all of them use: `go`, `panel`,
+another history. `src/testing.rs` has the one `App` all of them use: `go`,
 `dialog`, `place`, `press`, `input`, `click` by accessible name, `shows`, `seek`
-(scrolls a long list of Friends or Activity), `is_disabled`, `tells_failure`. An element is found if it is a
+(scrolls a long list of Activity), `is_disabled`, `tells_failure`. An element is found if it is a
 component or calls `.test_support()`. Motion is reduced in tests, except for
 toasts: they slide in by the test's own clock, so advance that. `src/ui/tests.rs`
 tries the shared pieces in a window of their own, `src/shell/tests.rs` the window.

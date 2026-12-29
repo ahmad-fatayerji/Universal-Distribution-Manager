@@ -34,11 +34,10 @@ mod toggle;
 
 pub use brand::{Assets, ghost_in_folder, ghost_logo, logo};
 pub use buttons::{
-    big, dialog_footer, dropdown, explained_footer, get_button, line_button, main_button, menu_item, neutral_button,
-    quiet_button,
+    big, dialog_footer, dropdown, explained_footer, get_button, line_button, main_button, neutral_button, quiet_button,
 };
 pub use confirm::{ConfirmSpec, confirm};
-pub use controls::{ButtonExt, dot, key_hint, link, section_label};
+pub use controls::{ButtonExt, dot, key_hint, link};
 pub use data_bar::{DataBar, Segment};
 pub use dialog::{answer_footer, dialog_body, dialog_frame, dialog_part, dialog_title, hint};
 pub use disclosure::Disclosure;

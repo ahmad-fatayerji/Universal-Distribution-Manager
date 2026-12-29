@@ -10,7 +10,7 @@ use super::Shell;
 use super::session::Session;
 use crate::backend::Lifecycle;
 use crate::cli::{Cli, PageArg};
-use crate::nav::{Dialog, ItemTab, Panel, PatchSides, Place, SettingsSection};
+use crate::nav::{Dialog, ItemTab, PatchSides, Place, SettingsSection};
 
 #[derive(Clone, Default)]
 pub struct Start {
@@ -64,12 +64,7 @@ impl Start {
             Some(PageArg::ApplyPatch) if self.file.is_none() => cx.defer_in(window, |shell, window, cx| {
                 shell.go(Place::ApplyPatch { file: None, folder: None }, window, cx);
             }),
-            Some(PageArg::People) => {
-                cx.defer_in(window, |shell, window, cx| shell.open_panel(Panel::People, window, cx));
-            }
-            Some(PageArg::Activity) => {
-                cx.defer_in(window, |shell, window, cx| shell.open_panel(Panel::Activity, window, cx));
-            }
+            Some(PageArg::Activity) => cx.defer_in(window, |shell, window, cx| shell.go(Place::Activity, window, cx)),
             Some(PageArg::Settings) => {
                 let section = self.tab.as_deref().and_then(SettingsSection::parse).unwrap_or_default();
                 cx.defer_in(window, move |shell, window, cx| shell.open_dialog(Dialog::Settings(section), window, cx));
@@ -122,7 +117,6 @@ pub const DIALOG_NAMES: &[&str] = &[
     "new-addon",
     "version-info",
     "relate",
-    "share",
     "invite",
     "accept-invitation",
     "group",
@@ -163,7 +157,6 @@ fn resolve_dialog(
             let (item, build) = version()?;
             Dialog::Relate { item, build }
         }
-        "share" => Dialog::Share { item: item?, with: Vec::new() },
         "invite" => Dialog::Invite { group: None },
         "accept-invitation" => Dialog::AcceptInvitation { text: None },
         "group" => Dialog::Group { id: backend.groups().ok()?.first().map(|g| g.id) },

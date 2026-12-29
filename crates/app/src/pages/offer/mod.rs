@@ -16,17 +16,16 @@ use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::*;
 use udm_api::{
     Audience, BuildId, CollectionId, DeviceId, Failure, FriendVersion, Invitation, Offer, OfferId, OfferRequest,
-    PatchBase, PatchTarget, SharePreview, VersionEdit, VersionInfo, format,
+    PatchBase, PatchTarget, SharePreview, VersionEdit, VersionInfo,
 };
 
 use self::file::FileFor;
 use self::model::{Facts, Row, Size, Standing};
+use crate::dialogs::private_files::{Agreed, PrivateFilesDialog};
 use crate::flows::invitation::{self, Into as For, Offered, invite};
-use crate::flows::parts::join_names;
 use crate::nav::{self, OfferTo, PatchSides, Place};
 use crate::pages::item::files_here;
 use crate::store::{Loadable, Loaded, StoreEvent, run, run_in};
-use crate::ui::{ConfirmSpec, confirm};
 
 /// A line for a friend is at most this long.
 const LONGEST_LINE: usize = 140;
@@ -87,6 +86,8 @@ pub struct OfferPage {
     /// The page itself, where `Enter` presses the main button.
     resting: FocusHandle,
     _picking: Option<Task<()>>,
+    /// The question about private files, while it is open.
+    _private: Option<Subscription>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -164,6 +165,7 @@ impl OfferPage {
             rows: HashMap::new(),
             resting: cx.focus_handle(),
             _picking: None,
+            _private: None,
             _subscriptions,
         };
         page.learnt(window, cx);
@@ -263,6 +265,11 @@ impl OfferPage {
             Awaited::Gone(id) => people.offers.iter().any(|offer| offer.id == *id),
         });
         self.follow_invitation(window, cx);
+        // What was typed was the name of this version, not of the next one without one.
+        let has_name = self.asked_for(cx).is_some_and(|build| self.title(build, cx).is_some());
+        if has_name && !self.name.read(cx).value().is_empty() {
+            self.name.update(cx, |name, cx| name.set_value("", window, cx));
+        }
         let known = self.versions.read(cx).ready().is_some()
             && !matches!(self.have.read(cx).value(), Loadable::Loading)
             && !matches!(self.access.read(cx).value(), Loadable::Loading);
@@ -516,27 +523,13 @@ impl OfferPage {
         if !access.shared_with.is_empty() || access.sensitive.is_empty() {
             return go_on(self, window, cx);
         }
-        let files: Vec<String> = access.sensitive.iter().take(3).map(ToString::to_string).collect();
-        let more = access.sensitive.len() - files.len();
-        let named = match more {
-            0 => join_names(&files),
-            more => format!("{} and {}", files.join(", "), format::plural(more as u64, "other file", "other files")),
+        let (item, files) = (self.item, access.sensitive.clone());
+        let question = cx.new(|cx| PrivateFilesDialog::new(item, files, cx));
+        let agreed = move |page: &mut Self, _: &Entity<_>, _: &Agreed, window: &mut Window, cx: &mut Context<Self>| {
+            go_on(page, window, cx);
         };
-        let spec = ConfirmSpec {
-            title: "Some files look private".into(),
-            message: format!(
-                "{named} would go with this version of {}. You can leave files out under Files, on the page of the \
-                 folder.",
-                access.name
-            )
-            .into(),
-            action: "Offer them as well".into(),
-            destructive: false,
-        };
-        let page = cx.weak_entity();
-        confirm(spec, window, cx, move |window, cx| {
-            let _ = page.update(cx, |page, cx| go_on(page, window, cx));
-        });
+        self._private = Some(cx.subscribe_in(&question, window, agreed));
+        nav::open_dialog(nav::Dialog::PrivateFiles(question), window, cx);
     }
 
     fn offer(&mut self, build: BuildId, window: &mut Window, cx: &mut Context<Self>) {

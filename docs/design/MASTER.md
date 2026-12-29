@@ -4,7 +4,7 @@ Source of truth for every screen of UDM. It describes the look its owner picked 
 
 Parts marked **Drawn** were picked as drawings: build them exactly. Everything else continues the same language and was decided here.
 
-Contents: [What the app is](#what-the-app-is) · [Rules against clutter](#the-rules-against-clutter) · [Tokens](#tokens) · [Room](#room) · [The folder and its seam](#the-folder-and-its-seam) · [Pieces](#pieces) · [Motion](#motion) · [Moving around](#moving-around) · [Screens](#screens) · [Friends](#friends) · [Dialogs](#dialogs) · [Start and end](#start-and-end) · [Words](#words) · [Keyboard and accessibility](#keyboard-and-accessibility) · [What cannot be promised](#what-cannot-be-promised) · [Where everything went](#where-everything-went) · [Before calling a screen done](#before-calling-a-screen-done) · [Who builds what](#who-builds-what)
+Contents: [What the app is](#what-the-app-is) · [Rules against clutter](#the-rules-against-clutter) · [Tokens](#tokens) · [Room](#room) · [The folder and its seam](#the-folder-and-its-seam) · [Pieces](#pieces) · [Motion](#motion) · [Moving around](#moving-around) · [Screens](#screens) · [Friends](#friends) · [Dialogs](#dialogs) · [Start and end](#start-and-end) · [Words](#words) · [Keyboard and accessibility](#keyboard-and-accessibility) · [What cannot be promised](#what-cannot-be-promised) · [Where everything went](#where-everything-went) · [Before calling a screen done](#before-calling-a-screen-done)
 
 ## What the app is
 
@@ -796,7 +796,7 @@ An invitation is one line of several hundred characters beginning with `udm1`. *
 
 The section stands between *Storage* and *Advanced*, only while sharing is on. From top to bottom:
 
-1. The friends, then the groups, each at least 58 high, with a disc of 32, the name, one muted line and "…". The line of a friend names the folders that are shared, so that "who can see this?" has an answer: "Project Meridian, Orbital Sandbox and Skyline Racers", or "No folder shared". A group: "5 people". Nobody: "Nobody yet." An open invitation: "Someone new", "Invited, until January 4, 2027", with *Copy again* and *Withdraw invitation* in "…".
+1. The friends, then the groups, each at least 58 high, with a disc of 32, the name, one muted line and "…". The line of a friend names the folders that are shared with them or offered to them, so that "who can see this?" has an answer: "Project Meridian, Orbital Sandbox and Skyline Racers", or "No folder shared". A group: "5 people". Nobody: "Nobody yet." An open invitation: "Someone new", "Invited, until January 4, 2027", with *Copy again* and *Withdraw invitation* in "…".
 2. *Invite someone…*, *Paste invitation*, *New group…*, side by side.
 3. **Blocked**, only if there is somebody, each with *Unblock*.
 4. **What friends see:** *Your name* · *Tell friends which version I have*, "Only of folders you share with them."
@@ -1017,17 +1017,3 @@ Gone or different, on purpose:
 - Count: filled buttons, boxes, sentences. Remove one of each and look again.
 - Read every word aloud. Is it true in this very state? Delete what nobody would miss.
 - Go through [Where everything went](#where-everything-went) for the part that was rebuilt.
-
-## Who builds what
-
-*For the two who build the rest at the same time. Whoever joins their work at the end removes this section.*
-
-| | Lane A: the folder and its flows | Lane B: what is around it |
-| --- | --- | --- |
-| Screens | folder page: Versions, details of a version, header, "…" menu; Home; create a patch; apply a patch; get, go back, switch, restore, interrupted updates | Add-ons, Files, Activity, all dialogs, Settings, start and end |
-| Friends | offering, receiving, answering: the lines and buttons on Home and the folder page, a folder that is not here, the whole offer page with groups, *Someone new* and *A file instead*, *Offer to Robin* on the create page, *New versions from Robin*, the toast and the notification about an offer | invitations (paste, accept, connect, *Invite someone*), groups (new, members, invite, leave), blocking, removing, stopping to share, Friends in Settings, *Paste invitation* and offered folders in *Add a folder* |
-| Files | `pages/home`, `pages/item/{mod,header,keep,notice,words,versions}`, `pages/{new_patch,apply_patch}`, `pages/{actions,sides,retention}.rs`, new `pages/offer`, `flows/change`, `flows/{recovery,run,progress}.rs`, `shell/tray.rs` for the notification | `pages/item/{profiles,files}`, `pages/activity.rs`, `panels`, `dialogs`, `flows/{people,invitation,add_folder}.rs`, `flows/import_addon`, `shell/{startup,closing}.rs` |
-
-- Lane A calls `flows/people.rs` and `flows/invitation.rs` and does not change them.
-- `ui/`, `theme.rs`, `store/`, `nav.rs` and the rest of `shell/` belong to both: only small additions, and each says so when it hands its work over.
-- `panels/people` and `pages/friends.rs` stay until lane A no longer needs their words, then they go. `dialogs/share` and `dialogs/link_item.rs` go with the pages that replace them.

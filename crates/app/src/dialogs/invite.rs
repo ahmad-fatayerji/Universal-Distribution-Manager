@@ -11,7 +11,7 @@ use udm_api::{Failure, GroupId, GroupInfo, Invitation, Role};
 
 use super::{DialogView, close_button};
 use crate::flows::invitation::{self, Into as Whom};
-use crate::panels::people::words;
+use crate::flows::people::words;
 use crate::store::{Loaded, StoreEvent, run};
 use crate::theme::{dp, tokens};
 use crate::ui::{ButtonExt as _, Disclosure, ErrorNotice, answer_footer, dialog_body, dialog_part, hint};

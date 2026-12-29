@@ -1,4 +1,4 @@
-//! What the panel lists and in which order. Plain data in, plain data out, so
+//! What the page lists and in which order. Plain data in, plain data out, so
 //! that it can be tested without a window.
 
 use udm_api::{JobInfo, JobKind, JobState};

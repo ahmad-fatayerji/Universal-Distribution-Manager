@@ -5,10 +5,10 @@ pub mod accept_invitation;
 pub mod cleanup;
 pub mod group;
 pub mod invite;
+pub mod private_files;
 pub mod profile;
 pub mod relate;
 pub mod settings;
-pub mod share;
 pub mod shortcuts;
 pub mod version_info;
 
@@ -168,7 +168,7 @@ pub fn open(dialog: Dialog, window: &mut Window, cx: &mut App) -> Opened {
         Dialog::NewAddon { item, profile } => show!(flows::import_addon::ImportAddonDialog, item, profile),
         Dialog::VersionInfo { item, build } => show!(version_info::VersionInfoDialog, item, build),
         Dialog::Relate { item, build } => show!(relate::RelateDialog, item, build),
-        Dialog::Share { item, with } => show!(share::ShareDialog, item, with),
+        Dialog::PrivateFiles(view) => show(view, window, cx),
         Dialog::Invite { group } => show!(invite::InviteDialog, group),
         Dialog::AcceptInvitation { text } => show!(accept_invitation::AcceptInvitationDialog, text),
         Dialog::Group { id } => show!(group::GroupDialog, id),

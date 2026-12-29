@@ -1,7 +1,7 @@
-//! The words for people, roles and presence, shared by the panel, the settings and the dialogs
-//! so that the same thing is always called the same way.
+//! The words for people, roles and presence, shared by the pages, the settings and the
+//! dialogs so that the same thing is always called the same way.
 
-use udm_api::{CalendarDate, ConnectionState, GroupMember, Presence, Role, UnixTime};
+use udm_api::{Audience, CalendarDate, ConnectionState, GroupMember, Role, UnixTime};
 
 pub fn role_name(role: Role) -> &'static str {
     match role {
@@ -46,18 +46,6 @@ pub fn connection(state: ConnectionState) -> &'static str {
     }
 }
 
-/// `Online`, `Offline, last seen December 27, 2026`.
-pub fn presence(presence: Presence, last_seen: Option<UnixTime>) -> String {
-    match presence {
-        Presence::Direct => "Online".into(),
-        Presence::Relayed => "Online, connection may be slower".into(),
-        Presence::Offline => match last_seen.and_then(day) {
-            Some(day) => format!("Offline, last seen {day}"),
-            None => "Offline".into(),
-        },
-    }
-}
-
 /// The calendar day of a moment, in words.
 pub fn day(at: UnixTime) -> Option<CalendarDate> {
     Some(crate::ui::local_day(at))
@@ -74,6 +62,13 @@ pub fn name_list<'a>(names: impl IntoIterator<Item = &'a str>) -> String {
         [a, b, c, d] => format!("{a}, {b}, {c} and {d}"),
         [a, b, c, rest @ ..] => format!("{a}, {b}, {c} and {} others", rest.len()),
     }
+}
+
+/// "Friday Crew and Robin"
+pub fn audience_names(audiences: &[Audience]) -> String {
+    name_list(audiences.iter().map(|audience| match audience {
+        Audience::Friend { name, .. } | Audience::Group { name, .. } => name.as_str(),
+    }))
 }
 
 #[cfg(test)]

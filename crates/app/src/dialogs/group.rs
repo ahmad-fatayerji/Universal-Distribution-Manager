@@ -15,8 +15,8 @@ use gpui_kit::*;
 use udm_api::{DeviceId, Failure, GroupId, GroupInfo, GroupMember, PeerRef, Presence, Role};
 
 use super::{DialogView, close_button};
+use crate::flows::people::words;
 use crate::nav::{self, Dialog};
-use crate::panels::people::words;
 use crate::store::{Loadable, Loaded, StoreEvent, perform, run_in};
 use crate::theme::{TextRole as _, dp, tokens};
 use crate::ui::menu::{MenuItem, MenuRow, menu};

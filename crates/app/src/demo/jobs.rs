@@ -208,7 +208,7 @@ impl State {
         }
     }
 
-    /// Installs what `preview` says, and remembers it for the *Activity* panel.
+    /// Installs what `preview` says, and remembers it for *Activity*.
     pub fn start_install(
         &mut self,
         preview: &UpdatePreview,

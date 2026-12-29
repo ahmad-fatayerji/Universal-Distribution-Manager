@@ -8,7 +8,7 @@ use udm_engine::testing::{TestEngine, assert_folder, wait_for};
 use super::ends::{click_and_go, close, is_gone, start};
 use super::*;
 use crate::desktop::TrayEvent;
-use crate::nav::Panel;
+use crate::nav::SettingsSection;
 
 /// An engine that others can reach, with the name they see.
 fn person(name: &str) -> TestEngine {
@@ -61,24 +61,14 @@ fn befriend(ada: (&Real, &mut TestAppContext), ben: (&Real, &mut TestAppContext)
     accept(ben.0, ben.1, &text);
 }
 
-/// Shares the folder with Ben for the first time, or once more.
-fn share(app: &Real, cx: &mut TestAppContext, item: CollectionId, name: &str, first: bool) {
-    app.dialog(cx, Dialog::Share { item, with: Vec::new() });
-    wait_for_button(app, cx, "Version name");
-    if first {
-        app.click(cx, "Ben");
-        app.click(cx, "Let them download from this PC");
-    } else {
-        assert!(app.shows(cx, "Already shared with Ben"));
-        app.click(cx, "Details");
-        app.click(cx, "This version follows V1");
-    }
-    app.tab_to(cx, "Version name");
+/// Offers the installed version to Ben, which gets a name on the way.
+fn offer(app: &Real, cx: &mut TestAppContext, item: CollectionId, name: &str) {
+    app.go(cx, Place::Offer { item, build: None, to: None });
+    wait_for_button(app, cx, "Offer to Ben");
+    app.tab_to(cx, "Name");
     app.input(cx, name);
-    wait_for_button(app, cx, "Share version");
-    app.click(cx, "Share version");
-    wait_to_see(app, cx, "Ben can now get it while this app is open");
-    app.press(cx, "escape");
+    app.click(cx, "Offer to Ben");
+    wait_to_see(app, cx, "Offered to Ben");
 }
 
 #[gpui_kit::test]
@@ -90,14 +80,10 @@ async fn a_friend_gets_a_shared_folder_and_then_its_update(ada_cx: &mut TestAppC
     ben.add(&ben.folder("Tools", &Tree::new().file("tool.exe", random_bytes(8, 20_000))));
     let (hers, his) = (open(ada_cx, &ada).await, open(ben_cx, &ben).await);
     befriend((&hers, ada_cx), (&his, ben_cx));
-    hers.panel(ada_cx, Panel::People);
-    wait_to_see(&hers, ada_cx, "Ben, Online");
-    share(&hers, ada_cx, id, "V1", true);
-    wait_to_see(&hers, ada_cx, "Ben, Online, Gets Game from you");
+    offer(&hers, ada_cx, id, "V1");
 
-    his.panel(ben_cx, Panel::People);
-    wait_to_see(&his, ben_cx, "Get this folder: Game");
-    his.click(ben_cx, "Get this folder: Game");
+    wait_to_see(&his, ben_cx, "Get V1 from Ada");
+    his.click(ben_cx, "Get V1 from Ada");
     let copy = ben.path("Game");
     wait_to_see(&his, ben_cx, &format!("Goes to {}", copy.display()));
     wait_for_button(&his, ben_cx, "Get V1");
@@ -105,20 +91,22 @@ async fn a_friend_gets_a_shared_folder_and_then_its_update(ada_cx: &mut TestAppC
     his.click(ben_cx, "Get V1");
     wait_to_see(&his, ben_cx, "Offer V1 to a friend");
     assert_folder(&copy, &v1());
+    wait_to_see(&hers, ada_cx, "Ben has V1");
 
-    // What Ada changes reaches him once she shares it, and not before.
+    // What Ada changes reaches him once she offers it, and not before.
     ada.folder("Game", &v2());
     for gone in ["data/old.bin", "data/renamed-before.bin"] {
         std::fs::remove_file(folder.join(gone)).expect("removed");
     }
     ada.done(ada.engine.scan(id).expect("started"));
-    share(&hers, ada_cx, id, "V2", false);
+    offer(&hers, ada_cx, id, "V2");
     wait_for("the update", || matches!(ben.item(id).status, ItemStatus::OtherVersionAvailable { .. }).then_some(()));
     his.go(ben_cx, Place::Folder { id, tab: ItemTab::Versions });
     wait_to_see(&his, ben_cx, "Get V2");
     his.click(ben_cx, "Get V2");
-    wait_for_button(&his, ben_cx, "Update");
-    his.click(ben_cx, "Update");
+    // Ada never said that it is newer, so it is not called an update.
+    wait_for_button(&his, ben_cx, "Get it");
+    his.click(ben_cx, "Get it");
     // The page itself says that it is done.
     wait_to_see(&his, ben_cx, "Offer V2 to a friend");
     assert_folder(&copy, &v2());
@@ -130,30 +118,27 @@ async fn what_is_no_longer_shared_is_no_longer_offered(ada_cx: &mut TestAppConte
     let id = ada.add(&ada.folder("Game", &v1()));
     let (hers, his) = (open(ada_cx, &ada).await, open(ben_cx, &ben).await);
     befriend((&hers, ada_cx), (&his, ben_cx));
-    share(&hers, ada_cx, id, "V1", true);
-    his.panel(ben_cx, Panel::People);
-    wait_to_see(&his, ben_cx, "Get this folder: Game");
+    offer(&hers, ada_cx, id, "V1");
+    wait_to_see(&his, ben_cx, "Get V1 from Ada");
 
-    hers.go(ada_cx, Place::Folder { id, tab: ItemTab::Files });
-    hers.panel(ada_cx, Panel::People);
-    wait_to_see(&hers, ada_cx, "More actions: Game");
-    hers.click(ada_cx, "More actions: Game");
-    hers.click(ada_cx, "Stop sharing with Ben…");
-    hers.click(ada_cx, "Stop sharing");
-    wait(&his, ben_cx, "the offer to go", |app, cx| !app.shows(cx, "Get this folder: Game"));
-    wait(&hers, ada_cx, "the menu to go", |app, cx| !app.shows(cx, "More actions: Game"));
+    assert!(!hers.shows(ada_cx, "Ben, Online, not shared yet"));
+    hers.click(ada_cx, "Take it back");
+    wait(&his, ben_cx, "the offer to go", |app, cx| !app.shows(cx, "Get V1 from Ada"));
+
+    wait_for_button(&hers, ada_cx, "Offer to Ben");
 
     // Blocked people stay in the list, with the way back.
-    hers.click(ada_cx, "More actions: Ben");
-    hers.click(ada_cx, "Block…");
+    hers.go(ada_cx, Place::Home);
+    hers.dialog(ada_cx, Dialog::Settings(SettingsSection::Friends));
+    wait_for_button(&hers, ada_cx, "Invite someone…");
+    hers.click(ada_cx, "More about Ben");
+    hers.click(ada_cx, "Block Ben…");
     hers.click(ada_cx, "Block");
-    wait_to_see(&hers, ada_cx, "Ben, Blocked");
+    wait_for_button(&hers, ada_cx, "Unblock Ben");
     wait_for("the end of the connection", || {
         (ben.engine.friends().expect("friends")[0].presence == Presence::Offline).then_some(())
     });
-    hers.click(ada_cx, "More actions: Ben");
-    assert!(!hers.shows(ada_cx, "Remove friend…"), "or nobody could unblock him");
-    hers.click(ada_cx, "Unblock");
+    hers.click(ada_cx, "Unblock Ben");
     wait(&hers, ada_cx, "Ben to be a friend again", |app, _| {
         app.backend.friends().expect("friends").iter().all(|friend| !friend.blocked)
     });

@@ -4,7 +4,6 @@
 mod closing;
 mod drop_hint;
 mod news;
-mod old_frame;
 mod pages;
 pub mod session;
 mod start;
@@ -38,7 +37,7 @@ use crate::backend::Lifecycle;
 use crate::dialogs::Opened;
 use crate::flows::change::Asked;
 use crate::instance::Request;
-use crate::nav::{self, Arrival, Dialog, Panel, PatchSides, Place, SettingsSection};
+use crate::nav::{self, Arrival, Dialog, PatchSides, Place, SettingsSection};
 use crate::store::{AppStore, StoreEvent, UsedInvitation, run_in};
 use crate::theme::{TextRole as _, tokens};
 use crate::ui;
@@ -201,15 +200,6 @@ impl Shell {
     }
 
     #[cfg(test)]
-    pub fn panel(&self) -> Option<Panel> {
-        match self.pages.current() {
-            Place::Friends { .. } => Some(Panel::People),
-            Place::Activity => Some(Panel::Activity),
-            _ => None,
-        }
-    }
-
-    #[cfg(test)]
     pub fn dialog(&self) -> Option<&Dialog> {
         self.dialog.as_ref()
     }
@@ -343,14 +333,6 @@ impl Shell {
             Some(View::Offer(page)) => page.update(cx, |page, cx| page.focus(window, cx)),
             _ => self.page_focus.focus(window, cx),
         }
-    }
-
-    pub fn open_panel(&mut self, panel: Panel, window: &mut Window, cx: &mut Context<Self>) {
-        let place = match panel {
-            Panel::People => Place::Friends { item: self.pages.folder() },
-            Panel::Activity => Place::Activity,
-        };
-        self.go(place, window, cx);
     }
 
     /// Escape, once nothing nearer to the focus has taken it: a toast goes, and
@@ -662,27 +644,8 @@ impl Render for Shell {
         self.dialog_closed(window, cx);
         ui::place_toasts(window, cx);
         let view = self.pages.view().cloned();
-        let page = view.as_ref().map(|view| match view {
-            // Cached, so that the frame around the content never redraws it.
-            View::Home(home) => {
-                AnyView::from(home.clone()).cached(StyleRefinement::default().size_full()).into_any_element()
-            }
-            View::Folder(folder) => {
-                AnyView::from(folder.clone()).cached(StyleRefinement::default().size_full()).into_any_element()
-            }
-            View::NewPatch(page) => {
-                AnyView::from(page.clone()).cached(StyleRefinement::default().size_full()).into_any_element()
-            }
-            View::Offer(page) => {
-                AnyView::from(page.clone()).cached(StyleRefinement::default().size_full()).into_any_element()
-            }
-            View::ApplyPatch(page) => {
-                AnyView::from(page.clone()).cached(StyleRefinement::default().size_full()).into_any_element()
-            }
-            // Not cached: the frame inside moves.
-            View::Activity(page) => page.clone().into_any_element(),
-            _ => old_frame::old_frame(&place, name.clone(), view, window, cx).into_any_element(),
-        });
+        // Cached, so that nothing around a page redraws it.
+        let page = view.as_ref().map(|view| view.any().cached(StyleRefinement::default().size_full()));
         let hint = (!view.as_ref().is_some_and(View::takes_drops)).then(|| drop_hint::drop_hint(cx));
         let title_bar = title_bar::title_bar(self.is_sample, window, cx);
         div()
@@ -764,7 +727,6 @@ impl Shell {
             Place::NewPatch(_) => "Create a patch".into(),
             Place::Offer { .. } => "Offer to a friend".into(),
             Place::ApplyPatch { .. } => "Apply a patch".into(),
-            Place::Friends { .. } => "Friends".into(),
             Place::Activity => "Activity".into(),
         }
     }

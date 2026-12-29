@@ -33,7 +33,7 @@ use crate::ui::{
     quiet_button, time_at, toast_failure,
 };
 
-pub struct ActivityPanel {
+pub struct ActivityPage {
     /// The control of each job that the keyboard is moved to.
     handles: HashMap<JobId, FocusHandle>,
     /// Jobs that the backend has not answered about yet.
@@ -48,19 +48,19 @@ fn now() -> UnixTime {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_secs() as UnixTime)
 }
 
-impl ActivityPanel {
+impl ActivityPage {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let store = crate::app::store(cx);
-        let _subscription = cx.subscribe_in(&store, window, |panel, _, event: &StoreEvent, window, cx| {
+        let _subscription = cx.subscribe_in(&store, window, |page, _, event: &StoreEvent, window, cx| {
             if matches!(event, StoreEvent::Job(_) | StoreEvent::Jobs | StoreEvent::Library) {
-                panel.read_jobs(cx);
-                panel.focus_replacement(window, cx);
+                page.read_jobs(cx);
+                page.focus_replacement(window, cx);
             }
         });
-        let mut panel =
+        let mut page =
             Self { handles: HashMap::new(), acting: HashMap::new(), clearing: None, replacement: None, _subscription };
-        panel.read_jobs(cx);
-        panel
+        page.read_jobs(cx);
+        page
     }
 
     /// Makes a focus handle for every job listed.
@@ -93,12 +93,12 @@ impl ActivityPanel {
         if self.acting.contains_key(&id) {
             return;
         }
-        let task = run_in(window, cx, work, move |panel: &mut Self, done, window, cx| {
-            panel.acting.remove(&id);
+        let task = run_in(window, cx, work, move |page: &mut Self, done, window, cx| {
+            page.acting.remove(&id);
             match done {
                 Ok(replacement) => {
-                    panel.replacement = replacement;
-                    panel.focus_replacement(window, cx);
+                    page.replacement = replacement;
+                    page.focus_replacement(window, cx);
                 }
                 Err(failure) => toast_failure(window, cx, &failure),
             }
@@ -130,8 +130,8 @@ impl ActivityPanel {
             return;
         }
         let work = |backend: &dyn Backend| backend.clear_finished_jobs();
-        self.clearing = Some(run_in(window, cx, work, |panel: &mut Self, cleared, window, cx| {
-            panel.clearing = None;
+        self.clearing = Some(run_in(window, cx, work, |page: &mut Self, cleared, window, cx| {
+            page.clearing = None;
             if let Err(failure) = cleared {
                 toast_failure(window, cx, &failure);
             }
@@ -163,10 +163,10 @@ impl ActivityPanel {
                 .accessibility_label(format!("{label}: {}", job.subject))
                 .tooltip(label)
                 .map(|button| resting(button, busy))
-                .on_click(cx.listener(move |panel, _, window, cx| {
+                .on_click(cx.listener(move |page, _, window, cx| {
                     let work =
                         move |b: &dyn Backend| if paused { b.resume_job(id) } else { b.pause_job(id) }.map(|()| None);
-                    panel.act(id, work, window, cx);
+                    page.act(id, work, window, cx);
                 }))
         });
         let cancel = small_button("cancel", id, IconName::X)
@@ -178,8 +178,8 @@ impl ActivityPanel {
             })
             .map(|button| resting(button, busy || !job.can_cancel))
             .when_some(self.handles.get(&id), |button, handle| button.track_focus(handle))
-            .on_click(cx.listener(move |panel, _, window, cx| {
-                panel.act(id, move |b| b.cancel_job(id).map(|()| None), window, cx)
+            .on_click(cx.listener(move |page, _, window, cx| {
+                page.act(id, move |b| b.cancel_job(id).map(|()| None), window, cx)
             }));
         let name = match Self::folder(job, cx) {
             Some(item) => {
@@ -219,7 +219,7 @@ impl ActivityPanel {
             .tooltip("Remove from the list")
             .map(|button| resting(button, self.acting.contains_key(&id)))
             .when_some(self.handles.get(&id), |button, handle| button.track_focus(handle))
-            .on_click(cx.listener(move |panel, _, window, cx| panel.dismiss(id, window, cx)))
+            .on_click(cx.listener(move |page, _, window, cx| page.dismiss(id, window, cx)))
     }
 
     fn failed(&self, job: &JobInfo, room: &Room, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -234,15 +234,16 @@ impl ActivityPanel {
                 .accessibility_label(format!("Free up space: {title}"))
                 .on_click(|_, window, cx| nav::open_dialog(Dialog::cleanup(None), window, cx))
         });
-        let again = job.can_retry.then(|| {
-            Button::new(row_key("retry", id))
-                .caption("Try again")
-                .accessibility_label(format!("Try again: {title}"))
-                .off(self.acting.contains_key(&id), &t)
-                .on_click(cx.listener(move |panel, _, window, cx| {
-                    panel.act(id, move |b| b.retry_job(id).map(Some), window, cx)
-                }))
-        });
+        let again =
+            job.can_retry.then(|| {
+                Button::new(row_key("retry", id))
+                    .caption("Try again")
+                    .accessibility_label(format!("Try again: {title}"))
+                    .off(self.acting.contains_key(&id), &t)
+                    .on_click(cx.listener(move |page, _, window, cx| {
+                        page.act(id, move |b| b.retry_job(id).map(Some), window, cx)
+                    }))
+            });
         // What was decided does not hold any more, so it is compared and asked anew.
         let afresh = job.update.as_ref().filter(|_| !job.can_retry).map(|update| {
             let source = update.source.clone();
@@ -394,7 +395,7 @@ impl ActivityPanel {
             parts.push(at_text(empty.into_any_element()).into_any_element());
         }
         let clear = (!model.done.is_empty() || !model.failed.is_empty()).then(|| {
-            let clear = cx.listener(|panel, _, window, cx| panel.clear(window, cx));
+            let clear = cx.listener(|page, _, window, cx| page.clear(window, cx));
             // In line with the text above it, not with its own padding.
             div()
                 .flex()
@@ -470,7 +471,7 @@ fn open_folder_line(id: JobId, name: String, title: String, item: CollectionId, 
         .child(title)
 }
 
-impl Render for ActivityPanel {
+impl Render for ActivityPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let room = Room::of(window);
         let content = self.content(&room, window, cx);

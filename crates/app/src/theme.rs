@@ -18,8 +18,6 @@ use crate::system::{AccentPalette, System};
 /// scales text and controls together.
 const BASE_FONT: f32 = 16.0;
 
-/// Content is at most this wide, and centred from there on.
-pub const CONTENT_WIDTH: f32 = 760.0;
 pub const TITLE_BAR: f32 = 44.0;
 
 pub const FONT_UI: &str = "Segoe UI Variable Text";
@@ -289,11 +287,6 @@ fn contrast(a: Color, b: Color) -> f64 {
 }
 
 impl Tokens {
-    /// Behind a row or a flat button under the pointer.
-    pub fn row_hover(&self) -> Hsla {
-        self.surface.blend(self.hover)
-    }
-
     /// The overlay for a hovered control, `amount` of the way in.
     pub fn hover_fill(&self, amount: f32) -> Hsla {
         let hover = if self.dark { self.pressed } else { self.hover };

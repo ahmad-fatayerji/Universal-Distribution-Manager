@@ -147,7 +147,7 @@ async fn a_version_without_a_name_can_get_one_here(cx: &mut TestAppContext) {
     app.input(cx, "Harbour fix");
     app.press(cx, "enter");
     if app.has_dialog(cx) {
-        app.click(cx, "Offer them as well");
+        app.click(cx, "Offer anyway");
     }
     assert_eq!(offers_of(&app, build)[0].version.title.as_deref(), Some("Harbour fix"));
 }
@@ -188,14 +188,49 @@ async fn private_files_are_asked_about_before_anybody_can_get_a_folder(cx: &mut 
     let (item, build) = folder(&app, "Skyline Racers");
     app.go(cx, Place::Offer { item, build: None, to: None });
     app.press(cx, "enter");
-    assert!(app.has_dialog(cx), "saves and logs look private");
-    assert!(offers_of(&app, build).is_empty());
+    assert!(app.shows(cx, "2 files look private"));
+    // Enter alone shows them, and back, and offers nothing.
+    app.press(cx, "enter");
+    assert!(app.shows(cx, "Files that look private") && app.shows(cx, "Leave files out…"));
+    app.press(cx, "enter");
+    assert!(app.shows(cx, "Review files") && offers_of(&app, build).is_empty());
     app.click(cx, "Cancel");
     assert!(offers_of(&app, build).is_empty() && !app.has_dialog(cx));
     app.press(cx, "enter");
-    app.click(cx, "Offer them as well");
+    app.click(cx, "Offer anyway");
     assert_eq!(offers_of(&app, build).len(), 1);
     assert!(!app.has_dialog(cx));
+}
+
+#[gpui_kit::test]
+async fn a_look_at_the_files_leads_back_to_the_offer_as_it_was(cx: &mut TestAppContext) {
+    let app = App::open(cx, 900.0).await;
+    let (item, build) = folder(&app, "Skyline Racers");
+    app.go(cx, Place::Offer { item, build: None, to: None });
+    app.click(cx, "Add a line…");
+    app.input(cx, "Sunday?");
+    app.press(cx, "enter");
+    app.click(cx, "Review files");
+    app.click(cx, "Leave files out…");
+    assert_eq!(app.place(cx), Place::Folder { id: item, tab: ItemTab::Files });
+    app.click(cx, "Back");
+    app.press(cx, "enter");
+    app.click(cx, "Offer anyway");
+    let offers = offers_of(&app, build);
+    assert_eq!(offers.iter().map(|offer| offer.text.as_deref()).collect::<Vec<_>>(), [Some("Sunday?")]);
+}
+
+#[gpui_kit::test]
+async fn sharing_ends_from_the_menu_of_a_person(cx: &mut TestAppContext) {
+    let app = App::open(cx, 900.0).await;
+    let shared = |app: &App| app.backend.item(app.meridian()).expect("item").shared_with.len();
+    let before = shared(&app);
+    app.go(cx, page(&app, "V1.4.0"));
+    app.click(cx, "More about Robin");
+    app.click(cx, "Stop sharing this folder…");
+    assert_eq!(shared(&app), before, "asks first");
+    app.click(cx, "Stop sharing");
+    assert_eq!(shared(&app), before - 1);
 }
 
 #[gpui_kit::test]
@@ -256,7 +291,7 @@ async fn the_first_friend_ever_turns_sharing_on(cx: &mut TestAppContext) {
     assert!(app.shows(cx, "They see you as"));
     assert!(app.shows(cx, "Create a file instead"));
     app.press(cx, "enter");
-    app.click(cx, "Offer them as well");
+    app.click(cx, "Offer anyway");
     assert!(app.shows(cx, "Invitation copied"), "{:?}", app.labels(cx));
     assert!(app.backend.settings().expect("settings").sharing_enabled);
     assert_eq!(offers_of(&app, build).len(), 1);

@@ -7,18 +7,19 @@ use gpui_kit::assets::IconName as Icons;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::*;
-use udm_api::{ConnectionState, Failure, Friend, GroupInfo, IssuedInvitation, MyDevice, PeerRef, Settings};
+use udm_api::{
+    CollectionId, ConnectionState, Failure, Friend, GroupInfo, IssuedInvitation, MyDevice, PeerRef, Settings,
+};
 
 use super::choices::{choices, is_done};
 use super::model::{Unit, limit_text, parse_limit};
 use super::rows::{checked, group, row, toggle};
 use super::{change, current};
 use crate::flows::invitation;
-use crate::flows::people::{Whom, person_menu, unblock};
+use crate::flows::people::folders::{SharedFolder, load_folders};
+use crate::flows::people::{Whom, person_menu, unblock, words};
 use crate::nav::{self, Dialog};
-use crate::panels::people::model::{SharedFolder, load_folders};
-use crate::panels::people::words;
-use crate::store::{Loadable, Loaded, StoreEvent, perform_then, run};
+use crate::store::{Loadable, Loaded, People, StoreEvent, perform_then, run};
 use crate::theme::{TextRole as _, dp, tokens};
 use crate::ui::menu::{MenuRow, menu};
 use crate::ui::person::Disc;
@@ -204,13 +205,19 @@ impl FriendsSettings {
 
     /// The names of the folders that a friend can get, so that "who can see
     /// this?" has an answer.
-    fn shared_with(&self, friend: &Friend, cx: &App) -> String {
+    fn shared_with(&self, friend: &Friend, people: &People, cx: &App) -> String {
         // Until it is known nothing is said, rather than that there is none.
         let Some(folders) = self.folders.read(cx).ready() else { return String::new() };
-        let theirs = folders.iter().filter(|folder| {
-            folder.audiences.iter().any(|to| matches!(to, udm_api::Audience::Friend { id, .. } if *id == friend.id))
-        });
-        match words::name_list(theirs.map(|folder| folder.name.as_str())) {
+        let shared = folders.iter().filter(|folder| folder.is_for(friend, &people.groups));
+        // An offer lets them have one version, also of a folder that is not shared.
+        let offered = people.offers.iter().filter(|offer| offer.people.iter().any(|to| to.who.id == friend.id));
+        let mut theirs: Vec<(CollectionId, &str)> = shared.map(|folder| (folder.id, folder.name.as_str())).collect();
+        for offer in offered {
+            if !theirs.iter().any(|(id, _)| *id == offer.item) {
+                theirs.push((offer.item, &offer.name));
+            }
+        }
+        match words::name_list(theirs.into_iter().map(|(_, name)| name)) {
             names if names.is_empty() => "No folder shared".into(),
             names => names,
         }
@@ -230,7 +237,7 @@ impl FriendsSettings {
         let mut rows: Vec<AnyElement> = Vec::new();
         for friend in people.friends.iter().filter(|friend| !friend.blocked) {
             let disc = Disc::of(&peer(friend), &people).listed();
-            let line = self.shared_with(friend, cx);
+            let line = self.shared_with(friend, &people, cx);
             let id = format!("friend-{}", friend.id);
             let more = person_menu(id.clone(), Whom::Friend(friend.clone()), None, Vec::new(), window, cx);
             rows.push(person(id, disc, &friend.name, line, more.into_any_element(), cx));

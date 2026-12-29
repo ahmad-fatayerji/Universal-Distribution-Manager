@@ -2,6 +2,11 @@
 //! menu and its questions, and whose new versions of a folder to hear about. Each
 //! question says what stays.
 
+pub mod folders;
+#[cfg(test)]
+mod tests;
+pub mod words;
+
 use std::rc::Rc;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -10,7 +15,6 @@ use gpui_kit::*;
 use udm_api::{Audience, CollectionId, DeviceId, FollowMode, Following, Friend, GroupInfo, Role};
 
 use crate::nav::{self, Dialog};
-use crate::panels::people::words;
 use crate::store::{People, perform};
 use crate::theme::dp;
 use crate::ui::menu::{MenuItem, MenuRow, menu};
@@ -199,61 +203,4 @@ pub fn ask_to_install(
     confirm(spec, window, cx, move |window, cx| {
         follow(id, Following { publisher, mode: FollowMode::Install }, window, cx)
     });
-}
-
-#[cfg(test)]
-mod tests {
-    // Not `super::*`: GPUI's `test` macro would shadow Rust's.
-    use udm_api::Backend as _;
-
-    use super::{MenuItem, Whom, entries, what_removing_means};
-    use crate::cli::DemoState;
-    use crate::demo::DemoBackend;
-    use crate::store::People;
-
-    fn names(items: &[MenuItem]) -> Vec<String> {
-        let name = |item: &MenuItem| match item {
-            MenuItem::Row(row) => row.name().to_string(),
-            MenuItem::Line => "-".into(),
-        };
-        items.iter().map(name).collect()
-    }
-
-    #[test]
-    fn the_menu_has_what_makes_sense_for_whom_it_is() {
-        let backend = DemoBackend::manual(DemoState::Full);
-        let mut friend = backend.friends().expect("friends").into_iter().find(|friend| !friend.blocked).expect("one");
-        friend.name = "Robin".into();
-        let folder = (backend.library().expect("sample library")[0].id, "Project Meridian".to_string());
-        let shared = entries(&Whom::Friend(friend.clone()), Some(&folder), Vec::new());
-        assert_eq!(names(&shared), ["Stop sharing this folder…", "-", "Block Robin…", "Remove friend…"]);
-        friend.blocked = true;
-        assert_eq!(names(&entries(&Whom::Friend(friend), None, Vec::new())), ["Unblock Robin"]);
-
-        let mut group = backend.groups().expect("groups").remove(0);
-        group.my_role = udm_api::Role::Member;
-        assert_eq!(
-            names(&entries(&Whom::Group(group.clone()), None, Vec::new())),
-            ["Who is in it…", "-", "Leave group…"]
-        );
-        group.my_role = udm_api::Role::Owner;
-        assert_eq!(
-            names(&entries(&Whom::Group(group.clone()), None, Vec::new())),
-            ["Who is in it…", "Invite people…", "-", "Leave group…"]
-        );
-        // The owner of an empty group cannot hand it to anybody.
-        group.members.retain(|member| member.is_me);
-        assert_eq!(names(&entries(&Whom::Group(group), None, Vec::new())), ["Who is in it…", "Invite people…"]);
-    }
-
-    #[test]
-    fn removing_somebody_says_where_one_still_meets_them() {
-        let backend = DemoBackend::manual(DemoState::Full);
-        let groups = backend.groups().expect("groups");
-        let member = groups[0].members.iter().find(|member| !member.is_me).expect("somebody").device;
-        let people = People { groups, ..People::default() };
-        let name = &people.groups[0].name;
-        assert!(what_removing_means(&people, member).contains(&format!("You both stay in {name}")));
-        assert!(!what_removing_means(&People::default(), member).contains("both stay in"));
-    }
 }

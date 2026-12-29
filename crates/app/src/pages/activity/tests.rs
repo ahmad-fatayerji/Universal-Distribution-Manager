@@ -1,17 +1,17 @@
-//! The Activity panel through the real shell.
+//! The Activity page through the real shell.
 
 use gpui_kit::TestAppContext;
 use udm_api::{Backend, JobState};
 
 use crate::cli::DemoState;
-use crate::nav::{Panel, Place};
+use crate::nav::Place;
 use crate::shell::Start;
 use crate::testing::App;
 use crate::ui::{local_offset_seconds, time_at};
 
 async fn activity(cx: &mut TestAppContext) -> App {
     let app = App::start(cx, DemoState::Full, Start::default(), 1120.0, 1400.0).await;
-    app.panel(cx, Panel::Activity);
+    app.go(cx, Place::Activity);
     app
 }
 

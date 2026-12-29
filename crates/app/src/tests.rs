@@ -11,7 +11,7 @@ use udm_api::{AddFolder, Backend, JobKind, JobState, ThemeChoice};
 
 use crate::cli::{DemoState, PageArg};
 use crate::instance::Request;
-use crate::nav::{Dialog, ItemTab, Panel, Place, SettingsSection};
+use crate::nav::{Dialog, ItemTab, Place, SettingsSection};
 use crate::pages::home::HomePage;
 use crate::shell::session::Session;
 use crate::shell::{Start, View};
@@ -275,7 +275,6 @@ async fn every_page_and_dialog_opens_from_the_command_line(cx: &mut TestAppConte
         (PageArg::Home, None),
         (PageArg::NewPatch, None),
         (PageArg::ApplyPatch, None),
-        (PageArg::People, None),
         (PageArg::Activity, None),
         (PageArg::Settings, Some("storage")),
         (PageArg::Folder, Some("versions")),
@@ -284,16 +283,11 @@ async fn every_page_and_dialog_opens_from_the_command_line(cx: &mut TestAppConte
         let start = Start { page: Some(page), tab: tab.map(Into::into), ..Start::default() };
         let app = started(cx, DemoState::Full, start).await;
         let shown = app.place(cx);
-        let panel = cx.read(|cx| {
-            let shell = app.shell.read(cx);
-            shell.panel()
-        });
         let right = match page {
             PageArg::Home => shown == Place::Home,
             PageArg::NewPatch => matches!(shown, Place::NewPatch(_)),
             PageArg::ApplyPatch => matches!(shown, Place::ApplyPatch { file: None, .. }),
-            PageArg::People => panel == Some(Panel::People),
-            PageArg::Activity => panel == Some(Panel::Activity),
+            PageArg::Activity => shown == Place::Activity,
             PageArg::Settings => {
                 shown == Place::Home && app.open_dialog(cx) == Some(Dialog::Settings(SettingsSection::Storage))
             }

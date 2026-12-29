@@ -10,8 +10,8 @@ use udm_api::{
 };
 
 use super::{DialogView, close_button};
+use crate::flows::people::words;
 use crate::nav;
-use crate::panels::people::words;
 use crate::store::{JobWatch, perform, run, run_in};
 use crate::theme::{dp, tokens};
 use crate::ui::seam::SmallSeam;

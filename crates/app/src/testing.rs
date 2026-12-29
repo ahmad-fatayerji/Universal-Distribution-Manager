@@ -16,7 +16,7 @@ use udm_api::Backend as _;
 use crate::cli::DemoState;
 use crate::demo::DemoBackend;
 use crate::desktop::{Autostart, Desktop, StandInAutostart, StandInTray};
-use crate::nav::{Dialog, Panel, Place};
+use crate::nav::{Dialog, Place};
 use crate::shell::{Shell, Start};
 use crate::system::System;
 
@@ -118,18 +118,18 @@ impl<B: udm_api::Backend> App<B> {
         self.click(cx, &label.unwrap_or_else(|| panic!("nothing says {words:?}")));
     }
 
-    /// Like [`Self::find`], but goes through a long list of Friends or Activity, which
+    /// Like [`Self::find`], but goes through a long list of Activity, which
     /// only draws what is near, from its top.
     pub fn seek(&self, cx: &mut TestAppContext, label: &str) -> Option<ElementSnapshot> {
         let found = self.find(cx, label);
-        if found.is_some() || self.has_dialog(cx) || cx.read(|cx| self.shell.read(cx).panel().is_none()) {
+        if found.is_some() || self.has_dialog(cx) || self.place(cx) != Place::Activity {
             return found;
         }
-        self.wheel_panel(cx, -100_000.0);
+        self.wheel_page(cx, -100_000.0);
         (0..16).find_map(|_| {
             let found = self.find(cx, label);
             if found.is_none() {
-                self.wheel_panel(cx, 300.0);
+                self.wheel_page(cx, 300.0);
             }
             found
         })
@@ -202,7 +202,7 @@ impl<B: udm_api::Backend> App<B> {
         assert!(reached, "Tab never reaches {label:?}");
     }
 
-    fn wheel_panel(&self, cx: &mut TestAppContext, distance: f32) {
+    fn wheel_page(&self, cx: &mut TestAppContext, distance: f32) {
         let event = ScrollEvent {
             position: point(px(560.0), px(400.0)),
             delta: ScrollDelta::Pixels(point(px(0.0), px(-distance))),
@@ -228,10 +228,6 @@ impl<B: udm_api::Backend> App<B> {
     /// What the page shown is.
     pub fn place(&self, cx: &mut TestAppContext) -> Place {
         cx.read(|cx| self.shell.read(cx).place())
-    }
-
-    pub fn panel(&self, cx: &mut TestAppContext, panel: Panel) {
-        self.act(cx, |window, cx| crate::nav::open_panel(panel, window, cx));
     }
 
     pub fn dialog(&self, cx: &mut TestAppContext, dialog: Dialog) {

@@ -369,7 +369,7 @@ fn offered(room: &Room, cx: &App) -> Vec<AnyElement> {
         .filter(|offer| store.item(offer.collection).is_none())
         .map(|offer| {
             let id = offer.collection;
-            let from = crate::panels::people::audience_names(&offer.via);
+            let from = crate::flows::people::words::audience_names(&offer.via);
             // With several, none of them is known to be the one that counts.
             let line = match offer.versions.as_slice() {
                 [one] => format!("{}, {from} offers it", one.label().title()),

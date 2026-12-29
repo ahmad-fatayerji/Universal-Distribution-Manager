@@ -5,10 +5,11 @@ use std::path::PathBuf;
 
 use gpui_kit::{App, Entity, EntityId, Global, KeyBinding, SharedString, WeakEntity, Window, actions};
 use udm_api::{
-    Audience, BuildId, CollectionId, DeviceId, GroupId, InvitationId, JobId, PatchBase, PatchTarget, ProfileId,
-    TransactionId, UpdateSource,
+    BuildId, CollectionId, DeviceId, GroupId, InvitationId, JobId, PatchBase, PatchTarget, ProfileId, TransactionId,
+    UpdateSource,
 };
 
+use crate::dialogs::private_files::PrivateFilesDialog;
 use crate::flows::change::{Asked, Change};
 use crate::shell::Shell;
 
@@ -53,10 +54,6 @@ pub enum Place {
         /// Where it is meant to go. `None` leaves that to the page.
         folder: Option<PathBuf>,
     },
-    /// `item` is the folder the page was opened for, which it begins with.
-    Friends {
-        item: Option<CollectionId>,
-    },
     Activity,
 }
 
@@ -76,13 +73,6 @@ pub enum OfferTo {
 pub struct PatchSides {
     pub from: Option<PatchBase>,
     pub to: Option<PatchTarget>,
-}
-
-/// The two pages that were side panels, for those who still ask by that name.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Panel {
-    People,
-    Activity,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -187,11 +177,8 @@ pub enum Dialog {
         item: CollectionId,
         build: BuildId,
     },
-    Share {
-        item: CollectionId,
-        /// Friends and groups that are ticked already.
-        with: Vec<Audience>,
-    },
+    /// The question about files that look private, which the offer page asks.
+    PrivateFiles(Entity<PrivateFilesDialog>),
     Invite {
         group: Option<GroupId>,
     },
@@ -364,11 +351,6 @@ pub fn settings_show(section: SettingsSection, window: &mut Window, cx: &mut App
 /// settings, they come back once it is answered.
 pub fn keep_settings(window: &mut Window, cx: &mut App) {
     with_shell(window, cx, |shell, _, _| shell.keep_settings());
-}
-
-#[cfg(test)]
-pub fn open_panel(panel: Panel, window: &mut Window, cx: &mut App) {
-    with_shell(window, cx, move |shell, window, cx| shell.open_panel(panel, window, cx));
 }
 
 /// *Quit UDM*, which asks first where work would be lost.

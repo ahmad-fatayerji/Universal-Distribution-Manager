@@ -94,9 +94,3 @@ pub fn key_hint(keys: impl Into<SharedString>, t: &Tokens) -> Div {
         .text_support()
         .child(keys.into())
 }
-
-/// The label above a part of a page: "Folders".
-pub fn section_label(text: impl Into<SharedString>) -> impl IntoElement {
-    let text: SharedString = text.into();
-    div().id(text.clone()).role(Role::Heading).aria_level(2).aria_label(text.clone()).text_section_title().child(text)
-}

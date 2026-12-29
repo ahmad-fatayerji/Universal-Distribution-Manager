@@ -7,16 +7,12 @@ use udm_api::{Backend as _, JobState, PatchBase, PatchTarget};
 
 use super::{Shell, Start};
 use crate::cli::DemoState;
-use crate::nav::{Dialog, ItemTab, Panel, PatchSides, Place, SettingsSection};
+use crate::nav::{Dialog, ItemTab, PatchSides, Place, SettingsSection};
 use crate::store::{StoreEvent, UsedInvitation};
 use crate::testing::App;
 
 fn places(app: &App, cx: &mut TestAppContext) -> Vec<Place> {
     cx.read(|cx| app.shell.read(cx).places())
-}
-
-fn panel(app: &App, cx: &mut TestAppContext) -> Option<Panel> {
-    cx.read(|cx| app.shell.read(cx).panel())
 }
 
 fn folder(id: udm_api::CollectionId) -> Place {
@@ -162,13 +158,10 @@ async fn the_create_page_of_a_removed_folder_goes_with_it(cx: &mut TestAppContex
 }
 
 #[gpui_kit::test]
-async fn friends_and_activity_are_pages_that_close_again(cx: &mut TestAppContext) {
+async fn activity_is_a_page_that_closes_again(cx: &mut TestAppContext) {
     let app = App::open(cx, 760.0).await;
-    app.panel(cx, Panel::People);
-    assert_eq!(panel(&app, cx), Some(Panel::People));
     app.press(cx, "ctrl-j");
-    assert_eq!(panel(&app, cx), Some(Panel::Activity));
-    app.click(cx, "Back");
+    assert_eq!(app.place(cx), Place::Activity);
     app.click(cx, "Back");
     assert_eq!(app.place(cx), Place::Home);
 }
@@ -203,7 +196,7 @@ async fn work_that_fails_is_told_and_leads_to_activity(cx: &mut TestAppContext) 
     let failed = app.backend.jobs().expect("jobs");
     let failed = failed.iter().filter(|job| matches!(job.state, JobState::Failed(_))).count();
     app.click(cx, &udm_api::format::plural(failed as u64, "task failed", "tasks failed"));
-    assert_eq!(panel(&app, cx), Some(Panel::Activity));
+    assert_eq!(app.place(cx), Place::Activity);
 }
 
 #[gpui_kit::test]

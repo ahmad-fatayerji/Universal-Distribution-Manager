@@ -167,6 +167,11 @@ impl<'a> Facts<'a> {
         people.offers.iter().filter(move |offer| offer.item == item)
     }
 
+    /// Some version of the folder, on their own or with a group.
+    fn was_offered(&self, who: DeviceId) -> bool {
+        self.offers().any(|offer| entry(offer, who).is_some())
+    }
+
     pub fn standing(&self, to: OfferTo) -> Standing<'a> {
         let build = self.build;
         let of_this = || self.offers().filter(|offer| offer.version.build == build);
@@ -257,7 +262,7 @@ impl<'a> Facts<'a> {
                         Some(title) => format!(", has {title}"),
                         None => ", has an unknown version".into(),
                     },
-                    None if self.shares_with(row.to()) => String::new(),
+                    None if self.shares_with(row.to()) || self.was_offered(friend.id) => String::new(),
                     None => ", not shared yet".into(),
                 };
                 format!("{is}{has}")

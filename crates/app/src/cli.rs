@@ -32,7 +32,7 @@ pub struct Cli {
     /// a USB drive or to try something out.
     #[arg(long, value_name = "FOLDER", conflicts_with = "demo")]
     pub data: Option<PathBuf>,
-    /// home, folder, new-patch, apply-patch, people, activity, settings
+    /// home, folder, new-patch, apply-patch, activity, settings
     #[arg(long)]
     pub page: Option<PageArg>,
     /// Which folder `--page folder` and folder dialogs refer to.
@@ -67,7 +67,6 @@ pub enum PageArg {
     Folder,
     NewPatch,
     ApplyPatch,
-    People,
     Activity,
     Settings,
 }

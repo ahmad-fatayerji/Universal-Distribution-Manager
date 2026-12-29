@@ -14,7 +14,6 @@ mod instance;
 mod motion;
 mod nav;
 mod pages;
-mod panels;
 mod setup;
 mod shell;
 mod store;

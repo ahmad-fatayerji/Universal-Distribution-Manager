@@ -3,7 +3,6 @@
 use gpui_kit::assets::IconName;
 use gpui_kit::component::Icon;
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
-use gpui_kit::component::menu::PopupMenuItem;
 use gpui_kit::*;
 
 use crate::theme::{TextRole as _, dp, tokens};
@@ -138,15 +137,4 @@ pub fn explained_footer(
         .child(div().flex_1().min_w(dp(120.0)).children(reason))
         .children(buttons.into_iter().map(answer))
         .into_any_element()
-}
-
-/// A menu entry as high as every other control; the library's own are lower.
-/// Add `.on_click(..)`, or `.action(..)` for one that has a shortcut to show.
-pub fn menu_item(label: impl Into<SharedString>) -> PopupMenuItem {
-    let label = label.into();
-    let name = label.clone();
-    PopupMenuItem::element(move |_, _| {
-        div().h(dp(36.0)).min_w(dp(132.0)).flex().items_center().text_body().child(label.clone())
-    })
-    .accessibility_label(name)
 }
