@@ -627,7 +627,8 @@ fn switched_off(data: &ItemDetail, packages: Option<&std::sync::Arc<Vec<udm_api:
     }
 }
 
-/// *Share*, in the installed piece, while there is somebody to share with.
+/// *Share*, in the installed piece, while there is somebody to share with; else
+/// the size of the folder.
 fn share_button(item: &LibraryItem, installed: Option<&VersionInfo>, cx: &App) -> Vec<AnyElement> {
     let id = item.id;
     let off = installed.is_none() || !words::is_idle(&item.status);
@@ -638,5 +639,7 @@ fn share_button(item: &LibraryItem, installed: Option<&VersionInfo>, cx: &App) -
             .on_click(move |_, window, cx| nav::open_dialog(Dialog::Share { item: id, with: Vec::new() }, window, cx))
             .into_any_element()
     });
-    button.into_iter().collect()
+    // Alone, the line says how much the folder takes.
+    let size = installed.map(|_| words_beside(format!("{} on this PC", format::bytes(item.size)), cx));
+    button.or(size).into_iter().collect()
 }

@@ -610,3 +610,17 @@ async fn an_empty_folder_says_so_and_offers_nothing_that_cannot_work(cx: &mut Te
     app.go(cx, Place::Folder { id, tab: ItemTab::Profiles });
     assert!(!app.shows(cx, "Add add-on…"));
 }
+
+#[gpui_kit::test]
+async fn an_interrupted_update_offers_both_ways_on_in_the_folder(cx: &mut TestAppContext) {
+    let app = App::open(cx, 1400.0).await;
+    let library = app.backend.library().expect("sample library");
+    let item = library.iter().find(|item| item.status == udm_api::ItemStatus::NeedsRecovery).expect("one");
+    app.go(cx, Place::Folder { id: item.id, tab: ItemTab::Versions });
+    assert!(app.shows(cx, "Put everything back"));
+    assert!(app.is_disabled(cx, "Create patch"));
+    app.click(cx, "Finish the update");
+    app.backend.advance(120.0);
+    cx.run_until_parked();
+    assert!(!app.shows(cx, "Finish the update"));
+}
