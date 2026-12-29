@@ -11,6 +11,7 @@ use udm_api::{PeerRef, Presence};
 
 use crate::store::People;
 use crate::theme::{Tokens, dp, tokens};
+use crate::ui::folder::lines::said;
 use crate::ui::icon;
 
 /// In a row of discs the last one says how many more there are.
@@ -129,7 +130,10 @@ pub fn discs(mut people: Vec<Disc>, ground: Hsla) -> Div {
 
 /// "Robin offers" with their disc: what a piece of the folder is called.
 pub fn person_label(disc: impl IntoElement, words: impl Into<SharedString>) -> Div {
-    let words: SharedString = words.into();
+    after_disc(disc, said(words))
+}
+
+fn after_disc(disc: impl IntoElement, words: impl IntoElement) -> Div {
     div().flex().min_w_0().items_center().gap(dp(10.0)).child(disc).child(div().min_w_0().truncate().child(words))
 }
 
@@ -145,7 +149,7 @@ pub fn person_line(
     let group = SharedString::from(id.to_string());
     let button = Button::new(id).ghost().rounded(px(10.0)).h(dp(36.0)).px(dp(10.0)).ml(dp(-8.0)).max_w_full();
     button.accessibility_label(words.clone()).group(group.clone()).child(
-        person_label(disc, words)
+        after_disc(disc, words)
             .text_size(dp(15.0))
             .line_height(dp(22.0))
             .font_weight(FontWeight::NORMAL)

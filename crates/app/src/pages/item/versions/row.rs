@@ -9,6 +9,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use udm_api::{Availability, BuildId, PatchBase, PatchTarget, Relationship, UpdateSource, VersionInfo};
 
+use super::super::words::is_idle;
 use super::VersionsTab;
 use super::model::{action_label, date_line, dispute, files_here, value_words};
 use crate::nav::{self, PatchSides, Place};
@@ -100,7 +101,12 @@ impl VersionsTab {
         };
 
         let installed = all.iter().find(|version| version.is_current);
-        let patch = files_here(version).then(|| {
+        let (social, idle) = {
+            let store = crate::app::store(cx).read(cx);
+            (store.is_social(), store.item(item).is_some_and(|item| is_idle(&item.status)))
+        };
+        let is_here = idle && files_here(version);
+        let patch = is_here.then(|| {
             let sides = patch_from(item, version, installed);
             quiet_button("patch-row", None, "Create patch", cx)
                 .accessibility_label(format!("Create patch: {title}"))
@@ -108,8 +114,7 @@ impl VersionsTab {
                 .on_click(move |_, window, cx| nav::new_patch(sides.clone(), window, cx))
         });
         // Only what is complete here can go from here to somebody else.
-        let social = crate::app::store(cx).read(cx).is_social();
-        let offer = (social && files_here(version)).then(|| {
+        let offer = (social && is_here).then(|| {
             quiet_button("offer-row", None, "Offer…", cx)
                 .accessibility_label(format!("Offer {title} to a friend"))
                 .tab_stop(cursor)
@@ -117,7 +122,7 @@ impl VersionsTab {
                     nav::go(Place::Offer { item, build: Some(build), to: None }, window, cx);
                 })
         });
-        let action = action_label(version).map(|label| {
+        let action = action_label(version).filter(|_| idle).map(|label| {
             let page = self.page.clone();
             Button::new(("switch", key(build)))
                 .caption(label)

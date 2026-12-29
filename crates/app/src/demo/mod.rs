@@ -96,6 +96,15 @@ impl DemoBackend {
         self.state().jobs[0].fails = Some((ErrorKind::Io, "the drive was unplugged"));
     }
 
+    /// Whoever offered a version of the folder does not any more.
+    #[cfg(test)]
+    pub fn take_back(&self, item: CollectionId) {
+        self.apply(|state, events| {
+            state.incoming.retain(|offer| offer.item != item);
+            events.push(Event::OffersChanged);
+        });
+    }
+
     /// Gives a folder another history, for lists that the sample world does not have.
     #[cfg(test)]
     pub fn edit_versions(&self, id: CollectionId, edit: impl FnOnce(&mut Vec<VersionInfo>)) {

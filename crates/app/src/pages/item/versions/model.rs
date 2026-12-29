@@ -99,10 +99,10 @@ pub fn names_in_short<'a>(versions: impl Iterator<Item = &'a VersionInfo>) -> St
     crate::flows::parts::join_names(&parts)
 }
 
-/// What the action of a row says. `None` for the installed one. *Go back* only
-/// for what is known to be older.
+/// What the action of a row says. `None` for the installed one, and for one that
+/// nobody can send now. *Go back* only for what is known to be older.
 pub fn action_label(version: &VersionInfo) -> Option<&'static str> {
-    if version.is_current {
+    if version.is_current || version.availability == Availability::Unavailable {
         return None;
     }
     let here = matches!(version.availability, Availability::Offline | Availability::Installed);
@@ -378,6 +378,8 @@ mod tests {
         assert_eq!(action_label(&newer), Some("Update"));
         let beside = VersionInfo { availability: Availability::Offline, ..version(None, None, Relationship::Unknown) };
         assert_eq!(action_label(&beside), Some("Switch"));
+        let nobody = VersionInfo { availability: Availability::Unavailable, ..older };
+        assert_eq!(action_label(&nobody), None, "nobody can send it now");
     }
 
     #[test]

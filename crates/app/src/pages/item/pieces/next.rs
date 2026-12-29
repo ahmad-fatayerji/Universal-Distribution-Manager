@@ -16,6 +16,7 @@ use crate::nav;
 use crate::store::perform_then;
 use crate::theme::dp;
 use crate::ui::folder::Lines;
+use crate::ui::folder::lines::said;
 use crate::ui::person::{Disc, person_label};
 use crate::ui::{big, main_button, neutral_button, quiet_button};
 
@@ -135,7 +136,7 @@ impl ItemPage {
                 };
                 person_label(Disc::of(&offer.from, &scene.people), words).into_any_element()
             }
-            None => "Available".into_any_element(),
+            None => said("Available"),
         };
         let date = div().flex().flex_col().child(muted(date_line(version, &scene.data.versions), cx));
         let date =

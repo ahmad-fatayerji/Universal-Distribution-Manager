@@ -18,6 +18,7 @@ use crate::flows::change::{Asked, Next};
 use crate::flows::on_page;
 use crate::store::perform;
 use crate::theme::{dp, tokens};
+use crate::ui::folder::lines::said;
 use crate::ui::folder::{Lines, Piece};
 use crate::ui::person::{Disc, discs, person_label};
 use crate::ui::seam::SeamState;
@@ -247,14 +248,14 @@ impl ItemPage {
             let words = div().flex_1().min_w(dp(132.0)).flex().flex_wrap().gap_x(dp(4.0));
             words.child(muted(done, cx)).children(left.map(|left| muted(left, cx)))
         };
-        let said = on_page::costs(job);
+        let costs = on_page::costs(job);
 
         if matches!(doing, Doing::Restoring | Doing::AddOns) {
             let what = if doing == Doing::Restoring { "Restoring" } else { "Changing the add-ons" };
             let seam = small_work(job, "restoring-seam", false, cx).into_any_element();
             let lines = scene.installed_lines(label(what), cx).action([seam].into_iter().chain(controls));
-            let lines = match said {
-                Some(said) => lines.note_plain(said),
+            let lines = match costs {
+                Some(costs) => lines.note_plain(costs),
                 None => lines,
             };
             return scene.one(lines, what);
@@ -278,7 +279,7 @@ impl ItemPage {
                     _ => Vec::new(),
                 };
                 match from.is_empty() || paused {
-                    true => label("Getting it").into_any_element(),
+                    true => said(label("Getting it")),
                     false => {
                         let words = format!("Getting it from {}", peer_names(&from));
                         let faces = from.iter().map(|who| Disc::of(who, &scene.people)).collect();
@@ -286,15 +287,15 @@ impl ItemPage {
                     }
                 }
             }
-            Doing::GoingBack => label("Going back").into_any_element(),
-            _ => label("Changing to it").into_any_element(),
+            Doing::GoingBack => said(label("Going back")),
+            _ => said(label("Changing to it")),
         };
         let mut lines = Lines::new(what, name);
         if let Some(version) = coming {
             lines = lines.date(scene.date(version, cx));
         }
-        if let Some(said) = said {
-            lines = lines.note_plain(said);
+        if let Some(costs) = costs {
+            lines = lines.note_plain(costs);
         }
         let lines = lines.action(controls.into_iter().chain([words().into_any_element()]));
         let installed = scene.installed_lines("Installed", cx).action([size_words(scene, cx)]);
@@ -380,7 +381,7 @@ impl ItemPage {
                 .gap(dp(10.0))
                 .min_w_0()
                 .child(icon(IconName::CircleAlert, 16.0, t.danger))
-                .child(div().min_w_0().truncate().text_color(t.fg).child(words))
+                .child(div().min_w_0().truncate().text_color(t.fg).child(said(words)))
         };
         let name = |cx: &App| match (version, &failed.name) {
             (Some(version), _) => Some(named(version, &scene.room, &scene.page, cx)),

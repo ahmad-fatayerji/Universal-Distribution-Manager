@@ -306,11 +306,11 @@ fn offered_page(host: &Entity<Host>, state: &Host, cx: &gpui_kit::App) -> AnyEle
     };
     let (details, robin) = (pressed("details"), pressed("robin"));
     let about = person_line("about-robin", Disc::group(), "3 of 5 have it", cx).on_click(move |_, _, cx| robin(cx));
-    let installed = Lines::new(line("label-old", "Installed"), version_name("V1.4.1", &room))
+    let installed = Lines::new(line("label-old", "Installed").into_any_element(), version_name("V1.4.1", &room))
         .date(line("date-old", "Released November 30, 2026"))
         .action([neutral_button("offer", "Offer…").into_any_element(), about.into_any_element()]);
     let mut offered = Lines::new(
-        div().id("label-new").test_support().child(person_label(Disc::new_person(), "Alex offers")),
+        div().id("label-new").test_support().child(person_label(Disc::new_person(), "Alex offers")).into_any_element(),
         version_name("A name of more than seventeen letters", &room),
     )
     .date(line("date-new", "Released December 28, 2026"))
@@ -376,7 +376,7 @@ fn offer_page(_: &Entity<Host>, _: &Host, cx: &gpui_kit::App) -> AnyElement {
     let rows = (0..40).map(|at| div().flex_none().h(gpui_kit::px(68.0)).child(format!("Person {at}")));
     let list = div().id("people").min_h_0().overflow_y_scroll().children(rows).test_support();
     let faces = discs((0..5).map(|_| Disc::new_person().listed()).collect(), crate::theme::tokens(cx).piece_old);
-    let version = Lines::new(faces.id("faces").test_support(), version_name("V1.4.1", &room))
+    let version = Lines::new(faces.id("faces").test_support().into_any_element(), version_name("V1.4.1", &room))
         .action([SmallSeam::waiting("asked", "Waiting for Alex").short().into_any_element()]);
     FolderSurface::new("folder", room)
         .pose(OFFER)

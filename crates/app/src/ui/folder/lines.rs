@@ -3,6 +3,7 @@
 //! such as what a friend wrote with their offer, the other leaves its place empty,
 //! and both are centred together.
 
+use gpui_kit::TestSupportExt as _;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -22,6 +23,40 @@ const NOTE_LINES: usize = 3;
 /// Columns that the two pieces share out: the seam lies on a tenth of the width.
 const COLUMNS: i16 = 10;
 
+/// Words that a screen reader finds too: it is told only of what has a role. Those
+/// beside each other must differ.
+pub fn said(words: impl Into<SharedString>) -> AnyElement {
+    let words: SharedString = words.into();
+    let text = div().id(ElementId::Name(words.clone())).role(Role::Label).aria_label(words.clone());
+    text.min_w_0().max_w_full().child(words).test_support().into_any_element()
+}
+
+/// What a piece is called: words, or words with a disc or a glyph.
+pub struct Caption(AnyElement);
+
+macro_rules! caption_from {
+    ($($words:ty),*) => {
+        $(impl From<$words> for Caption {
+            fn from(words: $words) -> Self {
+                Self(said(words))
+            }
+        })*
+    };
+}
+caption_from!(&'static str, String, SharedString);
+
+impl From<Div> for Caption {
+    fn from(caption: Div) -> Self {
+        Self(caption.into_any_element())
+    }
+}
+
+impl From<AnyElement> for Caption {
+    fn from(caption: AnyElement) -> Self {
+        Self(caption)
+    }
+}
+
 pub struct Lines {
     label: AnyElement,
     name: AnyElement,
@@ -33,8 +68,8 @@ pub struct Lines {
 impl Lines {
     /// `label` says what it is ("Installed", or a person with [`crate::ui::person`]),
     /// `name` is a [`version_name`] or a button with one.
-    pub fn new(label: impl IntoElement, name: impl IntoElement) -> Self {
-        Self { label: label.into_any_element(), name: name.into_any_element(), date: None, note: None, action: None }
+    pub fn new(label: impl Into<Caption>, name: impl IntoElement) -> Self {
+        Self { label: label.into().0, name: name.into_any_element(), date: None, note: None, action: None }
     }
 
     /// A date with its word, or another muted line or two.
@@ -71,7 +106,7 @@ impl Lines {
     }
 
     /// Each line with its number, from 1.
-    fn numbered(self, room: &Room, t: &Tokens) -> Vec<(i16, Div)> {
+    fn numbered(self, room: &Room, t: &Tokens) -> Vec<(i16, Stateful<Div>)> {
         let line = |above: f32| div().min_w_0().max_w_full().pt(dp(above)).text_color(t.fg_muted);
         let label = line(0.0).flex().items_center().min_h(dp(26.0)).child(self.label);
         let name = line(4.0).flex().text_color(t.fg).child(div().flex_1().min_w_0().max_w_full().child(self.name));
@@ -79,7 +114,7 @@ impl Lines {
         let note = self.note.map(|words| line(10.0).text_color(t.fg).child(note(words)));
         let action = self.action.map(|action| line(if room.tight() { 18.0 } else { 26.0 }).child(action));
         let lines = [Some(label), Some(name), date, note, action];
-        (1..).zip(lines).filter_map(|(at, line)| Some((at, line?))).collect()
+        (1..).zip(lines).filter_map(|(at, line)| Some((at, line?.id(("line", at as usize))))).collect()
     }
 
     /// One below the other, in a folder that is in one piece.
@@ -100,6 +135,8 @@ fn note(words: SharedString) -> impl IntoElement {
     let whole = words.clone();
     div()
         .id("note")
+        .role(Role::Label)
+        .aria_label(words.clone())
         .max_w(dp(WIDEST))
         .line_clamp(NOTE_LINES)
         .text_ellipsis()
@@ -131,7 +168,8 @@ pub(super) fn beside(pieces: Vec<(usize, f32, Lines)>, room: &Room, t: &Tokens) 
         let (first, last) = if at == 0 { (1, seam) } else { (seam, COLUMNS + 1) };
         let (left, right) = if at == 0 { (room.text, clear) } else { (past, room.pad) };
         lines.numbered(room, t).into_iter().map(move |(row, line)| {
-            div().col_start(first).col_end(last).row_start(row).min_w_0().pl(dp(left)).pr(dp(right)).child(line)
+            let cell = div().id(("piece", at)).col_start(first).col_end(last).row_start(row);
+            cell.min_w_0().pl(dp(left)).pr(dp(right)).child(line)
         })
     });
     let grid = div().grid().grid_cols(COLUMNS as u16).w_full().children(cells.collect::<Vec<_>>());

@@ -5,6 +5,8 @@
 
 mod installed;
 mod next;
+#[cfg(test)]
+mod tests;
 mod work;
 
 use std::sync::Arc;
@@ -28,7 +30,7 @@ use crate::nav::{self, PatchSides};
 use crate::pages::actions::{locate, remove_from_library};
 use crate::store::{People, perform};
 use crate::theme::{TextRole as _, dp, tokens};
-use crate::ui::folder::lines::version_name;
+use crate::ui::folder::lines::{Caption, said, version_name};
 use crate::ui::folder::{FolderSurface, Lines, Piece, Pose};
 use crate::ui::room::Room;
 use crate::ui::seam::{SeamState, SmallSeam};
@@ -61,7 +63,7 @@ impl<'a> Scene<'a> {
     }
 
     /// The installed version below that label.
-    fn installed_lines(&self, label: impl IntoElement, cx: &App) -> Lines {
+    fn installed_lines(&self, label: impl Into<Caption>, cx: &App) -> Lines {
         match self.installed {
             Some(version) => Lines::new(label, named(version, &self.room, &self.page, cx)).date(self.date(version, cx)),
             None => {
@@ -130,7 +132,7 @@ fn named(version: &VersionInfo, room: &Room, page: &WeakEntity<ItemPage>, cx: &A
 
 /// A line of muted text.
 fn muted(text: impl Into<SharedString>, cx: &App) -> Div {
-    div().text_color(tokens(cx).fg_muted).child(text.into())
+    div().text_color(tokens(cx).fg_muted).child(said(text))
 }
 
 /// The name of a version that is only named.
@@ -142,7 +144,7 @@ fn plain_name(text: impl Into<SharedString>, room: &Room, cx: &App, quiet: bool)
 /// A label with a dot, for what needs attention.
 fn warned(text: &'static str, cx: &App) -> Div {
     let t = tokens(cx);
-    div().flex().items_center().gap(dp(10.0)).child(dot(t.warning)).child(text)
+    div().flex().items_center().gap(dp(10.0)).child(dot(t.warning)).child(said(text))
 }
 
 /// The running work of a folder that has no large seam: its seam, the step, and
