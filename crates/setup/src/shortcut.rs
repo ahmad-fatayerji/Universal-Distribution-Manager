@@ -2,6 +2,7 @@
 
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use udm_core::{Error, ErrorKind, Result};
 use windows::Win32::System::Com::{
@@ -11,20 +12,30 @@ use windows::Win32::System::Com::{
 use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
 use windows::core::{Interface, PCWSTR};
 
+/// One at a time: where many threads make shortcuts at the same moment, the
+/// shell of Windows 11 fails inside `SetPath` and takes the program with it.
+static SHELL: Mutex<()> = Mutex::new(());
+
 /// The shell needs COM on the thread that asks it.
-struct Com(bool);
+struct Com {
+    entered: bool,
+    _turn: MutexGuard<'static, ()>,
+}
 
 impl Com {
     fn enter() -> Self {
+        // It guards no data that a panic could leave half done.
+        let turn = SHELL.lock().unwrap_or_else(PoisonError::into_inner);
         // SAFETY: paired with the uninitialisation below when it succeeded; a
         // thread that already uses COM in another way is left as it is.
-        Self(unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok())
+        let entered = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok();
+        Self { entered, _turn: turn }
     }
 }
 
 impl Drop for Com {
     fn drop(&mut self) {
-        if self.0 {
+        if self.entered {
             // SAFETY: initialised by `enter` on this thread.
             unsafe { CoUninitialize() };
         }
