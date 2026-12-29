@@ -5,6 +5,7 @@
 //! was not shown. A failed install can be tried again: it is then previewed
 //! afresh and goes on only if it would do what was shown the first time.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
@@ -13,8 +14,8 @@ use udm_api::{
     ConflictChoice, InstallRequest, InstallSummary, JobId, JobKind, JobOutcome, JobUpdate, PreviewId, UpdateSource,
 };
 use udm_core::{
-    BlobRef, BlobSource, BuildId, CollectionId, Error, ErrorKind, Manifest, PackageId, Phase, ProfileId, RelPath,
-    Result, TransactionId,
+    BlobRef, BlobSource, BuildId, CollectionId, Error, ErrorKind, FilePlan, Manifest, PackageId, Phase, ProfileId,
+    RelPath, Result, Segment, TransactionId,
 };
 use udm_storage::{ChunkStore, Owner, chunk_set};
 use udm_transactions::{Apply, ConflictPolicy, Preflight, apply, managed_base};
@@ -277,6 +278,43 @@ fn give_up_other_downloads(engine: &Inner, id: CollectionId, kept: TransactionId
     }
 }
 
+/// Damage in the store only shows when it is read, and an update stops at the
+/// first it meets. If it met any, this reads the rest of what it needs, so that
+/// the next preview names all that is gone and not one more with each attempt.
+fn find_all_damage(engine: &Inner, prepared: &Prepared, job: &JobContext) {
+    let patch = prepared.target.patch.as_ref();
+    let from_store = |blob: &BlobRef| patch.is_none_or(|patch| !patch.contains(blob));
+    let mut needed = prepared.plan.needed_blobs();
+    needed.retain(from_store);
+    let Ok(store) = engine.store() else { return };
+    if !store.missing(needed).is_ok_and(|gone| !gone.is_empty()) {
+        return;
+    }
+    let Ok(_disk) = job.disk() else { return };
+    // By file, which is about how they lie on the disk.
+    let mut read = HashSet::new();
+    for file in &prepared.plan.files {
+        let (segments, delta) = match file {
+            FilePlan::Assemble { segments, .. } => (segments.as_slice(), None),
+            FilePlan::Delta { delta, .. } => (&[][..], Some(delta)),
+            FilePlan::CopyOf { .. } => continue,
+        };
+        let blobs = segments.iter().filter_map(|segment| match segment {
+            Segment::Blob(blob) => Some(blob),
+            Segment::Local { .. } => None,
+        });
+        for blob in blobs.chain(delta).filter(|blob| from_store(blob)) {
+            if job.ctx.check().is_err() {
+                return;
+            }
+            if read.insert(blob.hash) {
+                // The store itself takes note of what is damaged.
+                let _ = store.read(blob);
+            }
+        }
+    }
+}
+
 /// Leaves behind what a failed or cancelled update needs: everything if the
 /// folder could not be put back, otherwise the downloaded data.
 fn abandon(engine: &Inner, prepared: &Prepared, transaction: TransactionId, intent: &Intent) {
@@ -331,6 +369,7 @@ pub(super) fn run(
     let applied = match update.apply(folder, &needs, &downloads, &mut intent) {
         Ok(applied) => applied,
         Err(error) => {
+            find_all_damage(engine, prepared, job);
             abandon(engine, prepared, transaction, &intent);
             return Err(error);
         }
