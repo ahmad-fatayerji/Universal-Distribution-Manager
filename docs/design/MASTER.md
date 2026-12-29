@@ -212,7 +212,7 @@ Four stitches lie across the line at a right angle, centred, at −1.5, −0.5, 
 
 ### The chain of versions
 
-**Drawn.** On Home, a piece of 12 × 12 with corners of 3.5 for each version, oldest at the left, joined by two small stitches (a line of 20 × 2 and two bars of 2.5 × 10). Kept versions are in `thread`, the installed one in `fg`, one that is not here is a hollow piece with 1.5 px in `fg_faint` after a plain 1 px line. At most five pieces: the last older kept ones, the installed one, the one on offer. Versions whose order is not known are not in it. It says nothing that the page does not say, so it has the row's name for screen readers and no tooltip of its own.
+**Drawn.** On Home, a piece of 12 × 12 with corners of 3.5 for each version, oldest at the left, joined by two small stitches (a line of 20 × 2 and two bars of 2.5 × 10). Kept versions are in `thread`, the installed one in `fg`, one that is not here is a hollow piece with 1.5 px in `fg_faint` after a plain 1 px line. At most five pieces: the last older kept ones, the installed one, the one on offer. Versions whose order is not known are not in it. **One version alone is no chain** and nothing is drawn: the owner asked what the single square was. Its column stays, so the rows line up. It says nothing that the page does not say, so it has the row's name for screen readers and no tooltip of its own.
 
 ## Pieces
 
@@ -358,7 +358,7 @@ Folders                                   [Apply a patch] [Create patch]
 | --- | --- | --- |
 | A version of it on offer that is not older | "V1.4.1" | disc, name, *Update to V1.4.2*, or *Get V1.4.2* while the order is not known. More than 14 characters: *Update* or *Get it*, with the full name for screen readers and as tooltip |
 | The same, but the folder only **looks like** the offered one | "V1.4.1" | disc, name, *Get V1.4.2…*, which opens [the page](#a-folder-that-is-not-here) that says where it goes |
-| Offered, and not on this PC | "Season 3, not on this PC yet", dashed tile, one hollow piece as its chain | disc, name, *Get it…* |
+| Offered, and not on this PC | "Season 3, not on this PC yet", dashed tile, no chain | disc, name, *Get it…* |
 | Whoever has it is offline | unchanged | hollow disc and "Robin is offline", no button |
 | Files changed | "V1.4.1, files changed"; "V1.4.1, updated by Steam" where the launcher itself says so; only "V1.4.1" where a program has [saved its own files](#a-programs-own-files), and while it is not known yet what has changed | – |
 | Interrupted | dot, "Update interrupted" | *Resume or restore…* |
