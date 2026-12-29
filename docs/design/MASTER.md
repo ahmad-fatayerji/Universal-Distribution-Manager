@@ -360,7 +360,7 @@ Folders                                   [Apply a patch] [Create patch]
 | The same, but the folder only **looks like** the offered one | "V1.4.1" | disc, name, *Get V1.4.2…*, which opens [the page](#a-folder-that-is-not-here) that says where it goes |
 | Offered, and not on this PC | "Season 3, not on this PC yet", dashed tile, one hollow piece as its chain | disc, name, *Get it…* |
 | Whoever has it is offline | unchanged | hollow disc and "Robin is offline", no button |
-| Files changed | "V1.4.1, files changed"; in a folder of a launcher "V1.4.1, probably updated by Steam" | – |
+| Files changed | "V1.4.1, files changed"; in a folder of a launcher "V1.4.1, probably updated by Steam", and "V1.4.1, updated by Steam" where the launcher itself says so | – |
 | Interrupted | dot, "Update interrupted" | *Resume or restore…* |
 | Not found | dot, "Not found" | *Find folder…* |
 | First reading | "Reading files" | small seam |
@@ -448,7 +448,8 @@ What the two pieces say. Where the left one is not named it is "Installed", name
 - **The friend's line** is at most three lines high here and 330 wide; a longer one ends in "…" and is whole in the tooltip. It is plain text: no links, no formatting, no line breaks.
 - ***Not now*** asks nothing. The version stays and can still be got. A toast says what happened: "Robin is told: not now", "You can still get it here." It has no *Undo*: getting it is the way back, and the engine has no other.
 - **Several offers for one folder:** the newest one that is not older than what is installed stands in the piece, the others are rows of *Other versions*.
-- **A folder of a launcher** (`LibraryItem::origin`) whose files have changed was most likely updated by it, and making a patch of that has to be effortless. The label is "Probably updated by Steam", **Keep as a new version** the main button, *Restore…* only if the version is kept here. Afterwards *Create patch* is filled in with the version before and the one now: its description is enough, the old files may be gone. If they are gone, "Before" stays without *Go back* and says "Steam has replaced its files, so you cannot go back to it."
+- **A folder of a launcher** (`LibraryItem::origin`) whose files have changed was most likely updated by it, and making a patch of that has to be effortless. While that is only likely the label is "Probably updated by Steam", with **Keep as a new version** and *Restore…*.
+- **Where the launcher says so** (`LocalChanges::updated_by`) the folder is cut: "Before" with the version and *Go back*, beside it "Installed by Steam", "Unknown version", "Not kept as a version yet", **Keep as a new version**, which records in one click, and the size. Nothing is recorded by itself. *Go back* is there if a copy or the version is kept, and asks first. Without either, "Before" says "Steam replaced its files. You can’t go back to it.", and after recording it offers *Create patch*, filled in with the version before and the one now: its description is enough, the old files may be gone. A toast says once "Steam has updated Skyline Racers", with "Season 3 is still on this PC" or with *Keep a copy next time…*. It goes away by itself; the menu offers the same.
 - **No longer offered** is said if the work failed and that offer is not among those that arrived here any more (`incoming_offers`). Whether it was taken back or the version is gone from that PC is not told, so the sentence names both.
 
 "Before" stays until the page is left. Apart from a folder that a launcher has updated it is there only if that version was kept: otherwise the folder is whole. Of several situations the most urgent one speaks, in this order: interrupted, not found, first reading, changed, damaged, add-ons switched off by an update ("Better Lighting was switched off by an update", *Review*, in the action line of the left piece), another version on offer.
@@ -468,6 +469,16 @@ Alone its action line is "48 GB on this PC". While [there is somebody](#who-sees
 9. nobody to name: "48 GB on this PC", plain text
 
 A click on the line opens the offer page at that person or group. In a tight window it goes below the button. While the folder is working both make room for "48 GB on this PC". Where the piece has something of its own to settle (files changed, damaged, interrupted, not found), only those buttons stand there. Versions is the only part with something about friends; Add-ons and Files have nothing.
+
+#### The safety copy
+
+A launcher replaces files without asking. *Keep a copy before Steam updates…* in the menu is the way to be able to go back: off at the start, and only for a folder that a launcher updates, that already has a copy, or whose files another program has changed, where it says "before another program changes it". "On" or "Off" stands at the right of the row.
+
+- Switching on asks with what it needs and what is free; without room the question is about *Free up space…*. Switching off says that going back after the next update is lost, and that the copy stays until space is freed up.
+- While copying, the line below the folder says "Copying Season 3", the small seam, the amount and ✕. Where something is in the way it says "Waiting to copy". Cancelling a first copy switches it off.
+- Complete: "64 GB on this PC, and a copy", and a toast says that one can go back.
+- Behind: one plain sentence for the reason (changed again, the launcher is updating, a file is open, the drive is not connected, no room, not made, failed). It stands after the size, or as a line of its own where a line about friends stands in the size's place, never both.
+- Before going back, *Restore* and *Switch* say "Steam may update it again the next time it runs."
 
 #### Amounts and other versions
 
@@ -493,7 +504,7 @@ A click on the line opens the offer page at that person or group. In a tight win
 
 #### The "…" menu of a folder
 
-*Open in Explorer* · *Rename…* (in place: the name in the tab becomes a field with *Save name* and *Cancel*) · line · *Check files* · *Keep as a new version…* · *Save a version file…* · line · *Offer to a friend…* · *New versions from Robin* ▸ · *Keep previous versions* ▸ · *Free up space…* · line · *Apply a patch…* `Ctrl+O` · *Settings* `Ctrl+,` · line · *Remove from library…*
+*Open in Explorer* · *Rename…* (in place: the name in the tab becomes a field with *Save name* and *Cancel*) · line · *Check files* · *Keep as a new version…* · *Save a version file…* · line · *Keep a copy before Steam updates…* (only where it can, see [The safety copy](#the-safety-copy)) · line · *Offer to a friend…* · *New versions from Robin* ▸ · *Keep previous versions* ▸ · *Free up space…* · line · *Apply a patch…* `Ctrl+O` · *Settings* `Ctrl+,` · line · *Remove from library…*
 
 Its rows are 40 high, as nobody chooses between them, so there is no search field either. What ▸ leads to takes the place of the menu, with the way back on top; `Left` and `Right` do the same.
 
@@ -641,7 +652,7 @@ A click beside it, `Escape`, ✕ and `Ctrl+,` close it, and one is exactly where
 | Part | Rows |
 | --- | --- |
 | **General** | Theme: *Windows, Dark, Light* · Accent colour: first *Like Windows* by name with a dot of its colour, then a dot of 22 in a target of 34 for each other, named by its tooltip; the chosen one with a ring of 2 in `fg` and its name as the line of the row ("Your Windows colour" for the first) · Text size: *Normal, Large, Larger* · Reduce motion · 24 of space · Kept versions, for new folders, with the meaning of the choice as its line, and *How many* or *Space limit per folder* below it where the choice needs it · Patches are saved in, with the folder · Sharing, "Friends get what you offer them, and nothing else." or, when off, "Nothing is sent or received." · **Window:** *When I close the window: Keep running in the tray* (at the start), *Quit UDM* · *When I minimise the window: To the taskbar* (at the start), *To the tray* · *Start with Windows*, off at the start, "Starts quietly in the tray."; off as well where the Task Manager turned it off, and turning it on here undoes that |
-| **Storage** | the data bar of the disk · "4.6 GB can be freed", *Free up space…* · *By folder*, closed · *Where kept versions are stored*, *Choose folder…*, *Use the default*, or that they are being moved |
+| **Storage** | the data bar of the disk · "4.6 GB can be freed", *Free up space…* · *By folder*, closed, with a copy’s size named ("64 GB copy") · *Where kept versions are stored*, *Choose folder…*, *Use the default*, or that they are being moved |
 | **Friends**, only while sharing is on | the friends and groups themselves, then what they see and the connection: see [Friends in Settings](#friends-in-settings) |
 | **Advanced** | *Speed or size* · *Block size* · *Find friends on this network* · *Connect through a server when needed* · *A server of your own* · *File for somebody who helps you*, *Export diagnostics…* · *ID of this PC* |
 | **About** | the version with its state and *Check now* or *Download and install* · *When there is an update* · *Channel* · *Keyboard shortcuts* · *Activity* |
@@ -852,7 +863,7 @@ The focus starts in the first field, otherwise on the main button, and on the wa
 | **Newer or older** | *Compared with*, then "V1.4.2 is": *Newer, Older, An alternative, On a separate line, Not known*. A contradiction is explained and not saved |
 | **Invite someone**, **Accept invitation** | see [Invitations](#invitations) |
 | **Group**, **New group** | see [Rare things](#rare-things): members with role and presence, *Invite people…*, *Leave group…*, remove, change role, make owner, each with its question in the same dialog |
-| **Free up space** | "You cannot go back to these afterwards:" and the versions by folder; what is left over from downloads; a warning if the wanted version is among them; *Free up 4.6 GB*, never by `Enter` |
+| **Free up space** | "You cannot go back to these afterwards:" and the versions by folder, with "The copy for going back after updates" where a copy goes ("You switched these copies off:" if there is nothing else); what is left over from downloads; a warning if the wanted version is among them; *Free up 4.6 GB*, never by `Enter` |
 | **Keyboard shortcuts** | the list; no buttons |
 | **Confirmations** | a question as title, what will be gone and what stays as text, the verb as button. In `danger` if something is lost |
 

@@ -94,7 +94,7 @@ with `cx.stop_propagation()` on the root of such a page if that is not wanted.
 | `pages/friend_lines.rs` | The one line about friends that stands on Home and beside *Offer…*, by what became of an offer |
 | `flows/change/` | What a version, add-on, restore or patch change would do, then doing it. Home, the folder page and *Apply a patch* compare with `Asked` and show `Dialog::Decide` only if there is something to decide; `Dialog::Preview` is the same in one dialog |
 | `flows/on_page.rs` | The seam, the words and the buttons of a job that a page shows itself |
-| `pages/item/` | A folder's page: the tab's commands and its menu (`header.rs`, `keep.rs`), the folder of *Versions* (`pieces.rs`: which situation speaks; `pieces/work.rs`: getting, going back and switching on the page), the other versions below it (`versions/`), and `not_here/` for a folder that somebody offers and that is not on this PC. *Add-ons* (`profiles/`) and *Files* (`files.rs`) give the page a `Part` through `part(room, window, cx)`: what stands in the folder, and its foot |
+| `pages/item/` | A folder's page: the tab's commands and its menu (`header.rs`; `keep.rs`: what is kept, and the safety copy with its questions and its words), the folder of *Versions* (`pieces.rs`: which situation speaks; `pieces/work.rs`: getting, going back and switching on the page; `pieces/launcher.rs`: after a launcher says that it has updated the folder), the other versions below it (`versions/`), and `not_here/` for a folder that somebody offers and that is not on this PC. *Add-ons* (`profiles/`) and *Files* (`files.rs`) give the page a `Part` through `part(room, window, cx)`: what stands in the folder, and its foot |
 | `pages/activity/` | Activity: what is going on and what was done, as the rows of one folder |
 | `flows/add_folder.rs` | Every way to add a folder, also offered folders, which lead to their page, and *Paste invitation* |
 | `dialogs/accept_invitation.rs`, `dialogs/invite.rs`, `dialogs/group.rs` | Invitations, which are pasted and copied and never shown, and groups |
@@ -387,6 +387,12 @@ What the sample world offers, unless said otherwise in every state with folders:
 - Nebula Cinematic Asset Library (`--item 3`, or 2 with `full`) has a hundred versions.
 - Add-ons of Project Meridian: two that overlap, `Old HUD` no longer fits, `Unlocker` touches
   protected files. Profiles: `HD textures` (active), `Photo mode`.
+- Skyline Racers (`--item 2` in `calm`) is a Steam folder. A copy of it takes
+  12 s, and 25 s later the sample's Steam updates the folder, once
+  (`demo/copies.rs`).
+- With `full`, Hollow Reach (`--item 1`) was updated by Steam without a copy, and
+  the copies of Nebula, the single file and the long-named folder wait: no room,
+  a file open, the drive not connected.
 - With `alone` nobody is known, nothing is offered and no invitation is open.
 - Invitations: `udm1-friend`, `udm1-group`, `udm1-expired`;
   anything else is not an invitation.
