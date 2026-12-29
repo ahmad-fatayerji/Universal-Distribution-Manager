@@ -57,7 +57,7 @@ fn adding_a_folder_records_its_version_and_leaves_it_alone() {
     let detail = t.engine.item(id).unwrap();
     assert_eq!(detail.versions.len(), 1);
     assert!(detail.versions[0].is_current);
-    assert_eq!(detail.versions[0].download_bytes, Some(0));
+    assert_eq!(t.compared(id)[0].download_bytes, Some(0));
 }
 
 #[test]
@@ -683,7 +683,7 @@ fn losing_the_folder_with_kept_versions_costs_only_those() {
 
     t.inner().start_store_over(&t.config.cache_dir.join("history")).unwrap();
     let old = game().manifest(TEST_CHUNKING).build_id();
-    let version = t.engine.versions(id).unwrap().into_iter().find(|version| version.build == old).unwrap();
+    let version = t.compared(id).into_iter().find(|version| version.build == old).unwrap();
     assert_eq!(version.availability, udm_api::Availability::Unavailable, "and says so");
     let state = switch(&t, id, Switch::to(&game()));
     assert!(matches!(state, JobState::Completed(_)), "it works again: {state:?}");

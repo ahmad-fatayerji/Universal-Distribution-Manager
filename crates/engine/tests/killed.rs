@@ -60,9 +60,9 @@ fn at_work() -> Option<(TestEngine, PathBuf)> {
     Some((t, folder))
 }
 
-/// Starts a test in a process of its own, kills it soon after it says that it
-/// has started, and gives what it said by then.
-fn kill(test: &str, data: &Path, within: u32) -> Vec<String> {
+/// Starts a test in a process of its own, kills it soon after it has said
+/// `until`, and gives everything that it said.
+fn kill(test: &str, data: &Path, until: &str, within: u32) -> Vec<String> {
     let mut app = Command::new(std::env::current_exe().unwrap())
         .args(["--ignored", "--exact", test, "--nocapture"])
         .env(FOLDER, data)
@@ -70,11 +70,15 @@ fn kill(test: &str, data: &Path, within: u32) -> Vec<String> {
         .spawn()
         .unwrap();
     let mut lines = BufReader::new(app.stdout.take().unwrap()).lines().map_while(Result::ok);
-    assert!(lines.any(|line| line.contains(STARTED)), "it did not start");
+    let mut said = Vec::new();
+    while !said.last().is_some_and(|line: &String| line.contains(until)) {
+        said.push(lines.next().expect("it goes on until it is killed"));
+    }
     std::thread::sleep(Duration::from_micros(chance(within).into()));
     app.kill().unwrap();
     app.wait().unwrap();
-    lines.collect()
+    said.extend(lines);
+    said
 }
 
 /// Goes from version to version and switches the add-on on and off, until it is
@@ -112,7 +116,7 @@ fn killing_the_app_leaves_one_version_whole_and_all_others_within_reach() {
     let mut interrupted = 0;
     for round in 0..12 {
         t.engine.close();
-        kill("the_app_that_is_killed", t.temp.path(), 400_000);
+        kill("the_app_that_is_killed", t.temp.path(), STARTED, 400_000);
         t.reopen();
         wait_for("what the start found to do", || {
             t.engine.jobs().unwrap().iter().all(|job| !job.state.is_active()).then_some(())
@@ -125,10 +129,7 @@ fn killing_the_app_leaves_one_version_whole_and_all_others_within_reach() {
         // Whatever was not written down yet is, before the item is used again.
         preview(&t, UpdateSource::Restore { item: id });
         assert_folder(&t.path("App"), &recorded(&t, id));
-        let versions = wait_for("the sizes of the versions", || {
-            let versions = t.engine.versions(id).unwrap();
-            versions.iter().all(|version| version.download_bytes.is_some()).then_some(versions)
-        });
+        let versions = t.compared(id);
         assert_eq!(versions.len() as u64, VERSIONS);
         for version in versions.iter().filter(|version| !version.is_current) {
             assert_eq!(version.availability, Availability::Offline, "{}", version.build);
@@ -212,7 +213,7 @@ fn killing_the_app_while_it_switches_add_ons_costs_nothing_that_the_game_wrote()
     let mut interrupted = 0;
     for round in 0..12 {
         t.engine.close();
-        for line in kill("the_app_that_is_killed_while_a_game_is_played", t.temp.path(), 400_000) {
+        for line in kill("the_app_that_is_killed_while_a_game_is_played", t.temp.path(), STARTED, 400_000) {
             if let Some(count) = line.strip_prefix(WRITTEN) {
                 let count: u64 = count.parse().unwrap();
                 counts[(count % SAVES) as usize] = count;
@@ -300,7 +301,9 @@ fn killing_the_app_costs_no_version_that_a_safety_copy_had_in_full() {
     let (mut safe, mut finished) = (BTreeSet::new(), 0);
     for round in 0..12 {
         t.engine.close();
-        for line in kill("the_app_that_is_killed_while_it_copies", t.temp.path(), 1_500_000) {
+        // Now and then a copy has to be finished first, however long that takes.
+        let until = if round % 4 == 0 { SAFE } else { STARTED };
+        for line in kill("the_app_that_is_killed_while_it_copies", t.temp.path(), until, 1_500_000) {
             if let Some(number) = line.strip_prefix(SAFE) {
                 safe.insert(number.parse::<u64>().unwrap());
                 finished += 1;
@@ -320,14 +323,14 @@ fn killing_the_app_costs_no_version_that_a_safety_copy_had_in_full() {
             let CopyState::Complete(version) = t.engine.item(id).unwrap().copy else { return None };
             (version.build == build(&other)).then_some(())
         });
-        let versions = t.engine.versions(id).unwrap();
+        let versions = t.compared(id);
         for number in &safe {
             let shown = versions.iter().find(|version| version.build == build(&large(*number))).unwrap();
             assert_eq!(shown.availability, Availability::Offline, "round {round}: version {number} of {safe:?}");
         }
     }
     println!("{finished} copies were finished in 12 rounds");
-    assert!(finished > 0);
+    assert!(finished >= 3);
     for number in safe {
         install(&t, &preview(&t, UpdateSource::Version { item: id, build: build(&large(number)) }));
         assert_folder(&folder, &large(number));

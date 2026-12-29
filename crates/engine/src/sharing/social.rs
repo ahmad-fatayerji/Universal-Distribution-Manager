@@ -31,7 +31,7 @@ use crate::{Inner, items, jobs, now_unix, versions};
 
 /// Messages taken from one device in a while; what is said beyond that is asked
 /// for again later.
-const MESSAGES: (u32, Duration) = (30, Duration::from_secs(10));
+pub(super) const MESSAGES: (u32, Duration) = (30, Duration::from_secs(10));
 /// How often one device may have the user told that an offer arrived. Others
 /// are only listed.
 const NOTES: (u32, Duration) = (8, Duration::from_secs(600));
@@ -48,6 +48,13 @@ const MEMBER_OFFERS: usize = 32;
 const ALL_MEMBER_OFFERS: usize = 1024;
 /// Installed versions kept of everybody who is no friend.
 const ALL_MEMBER_VERSIONS: usize = 16_384;
+/// How long it is remembered what the user said to an offer that its sender does
+/// not mention any more. It is not shown meanwhile. If it comes back this soon
+/// it was left out or taken back by mistake, and is no news to anybody; later it
+/// is an offer like any other.
+const MISSING_FOR: Duration = Duration::from_secs(600);
+/// Offers remembered like that at once; the oldest give way.
+const MAX_MISSING: usize = 256;
 
 /// Counts what each device does in a while.
 #[derive(Default)]
@@ -65,6 +72,21 @@ impl Rate {
     }
 }
 
+/// What a device was told last.
+#[derive(Debug, Clone, Copy)]
+struct Told {
+    /// The number of the message.
+    number: u64,
+    digest: ContentHash,
+    at: Instant,
+}
+
+/// An offer that its sender does not mention any more.
+struct Missing {
+    offer: Received,
+    until: Instant,
+}
+
 pub(super) struct State {
     /// Tells the messages of this run from those of others.
     run: u64,
@@ -76,8 +98,9 @@ pub(super) struct State {
     /// Devices whose app did not understand any of this when they were last
     /// here, and whether that is the present connection.
     old: Mutex<HashMap<DeviceId, bool>>,
-    /// What each connected device was told last, and when.
-    told: Mutex<HashMap<DeviceId, (ContentHash, Instant)>>,
+    told: Mutex<HashMap<DeviceId, Told>>,
+    /// Oldest first. Not kept on disk: it is only about the next few minutes.
+    missing: Mutex<Vec<Missing>>,
     /// How much of the offers made from here each device said it has fetched.
     progress: Mutex<HashMap<DeviceId, HashMap<OfferId, u64>>>,
     /// Something that others are told may be different now.
@@ -101,6 +124,7 @@ impl Default for State {
             notes: Rate::default(),
             old: Mutex::default(),
             told: Mutex::default(),
+            missing: Mutex::default(),
             progress: Mutex::default(),
             dirty: AtomicBool::new(false),
             waiting: Mutex::default(),
@@ -132,6 +156,52 @@ impl State {
     /// How much of an offer made from here the device said it has.
     pub(super) fn progress(&self, device: DeviceId, offer: OfferId) -> u64 {
         self.progress.lock().get(&device).and_then(|offers| offers.get(&offer)).copied().unwrap_or(0)
+    }
+
+    /// Notes what the message with this number says. The other device goes by
+    /// the message with the greatest number, whichever is ready last.
+    fn says(&self, device: DeviceId, number: u64, digest: ContentHash) {
+        let mut told = self.told.lock();
+        if told.get(&device).is_none_or(|last| last.number < number) {
+            told.insert(device, Told { number, digest, at: Instant::now() });
+        }
+    }
+
+    /// Remembers offers that are not mentioned any more, as far as the user knew
+    /// of them.
+    fn miss(&self, offers: Vec<Received>) {
+        let mut missing = self.missing.lock();
+        for offer in offers.into_iter().filter(|offer| offer.announced) {
+            missing.retain(|past| past.offer.id != offer.id);
+            missing.push(Missing { offer, until: Instant::now() + MISSING_FOR });
+        }
+        let excess = missing.len().saturating_sub(MAX_MISSING);
+        missing.drain(..excess);
+    }
+
+    /// One of them that is mentioned again soon enough.
+    fn is_back(&self, is_it: impl Fn(&Received) -> bool) -> Option<Received> {
+        let mut missing = self.missing.lock();
+        missing.retain(|past| Instant::now() < past.until);
+        let at = missing.iter().position(|past| is_it(&past.offer))?;
+        Some(missing.remove(at).offer)
+    }
+
+    /// As if those that are missing had been for long.
+    #[cfg(test)]
+    pub(super) fn time_is_up(&self) {
+        self.missing.lock().iter_mut().for_each(|past| past.until = Instant::now());
+    }
+
+    /// The messages that were begun.
+    #[cfg(test)]
+    pub(super) fn begun(&self) -> u64 {
+        self.count.load(Ordering::Relaxed)
+    }
+
+    #[cfg(test)]
+    pub(super) fn missing(&self) -> usize {
+        self.missing.lock().len()
     }
 
     /// Whether this message is newer than all before it, of which it is then
@@ -318,21 +388,19 @@ impl<'a> Here<'a> {
         if !current.is_known(device) || !current.enabled {
             return Ok(None);
         }
-        let (offers, received) = ledger(engine).read(|ledger| {
-            let open = |sent: &&super::ledger::Sent| {
-                current.by_offer.get(&(device, sent.collection)).is_some_and(|offered| offered.id == sent.id)
-            };
-            let sent = ledger.sent.iter().rev().filter(open).take(wire::MAX_OFFERS).map(|sent| WireOffer {
-                id: sent.id,
-                collection: sent.collection,
-                build: sent.build,
-                text: sent.text.clone(),
-                gone: false,
-            });
+        let offered = current.offered_to(device).into_iter().take(wire::MAX_OFFERS);
+        let offered = offered.map(|(collection, offered)| WireOffer {
+            id: offered.id,
+            collection,
+            build: offered.build,
+            text: offered.text.to_string(),
+            gone: false,
+        });
+        let mut offers: Vec<WireOffer> = offered.collect();
+        let received = ledger(engine).read(|ledger| {
             let received = ledger.received.iter().rev().filter(|offer| offer.from == device);
-            (sent.collect::<Vec<_>>(), received.take(wire::MAX_OFFERS).cloned().collect::<Vec<_>>())
+            received.take(wire::MAX_OFFERS).cloned().collect::<Vec<_>>()
         })?;
-        let mut offers = offers;
         // Only while the engine is open; closing, nothing is prepared any more.
         if let Some(shared) = engine.sharing.engine() {
             for offer in &mut offers {
@@ -363,14 +431,17 @@ fn digest(social: &Social) -> Result<ContentHash> {
 }
 
 /// The snapshot for a message that is about to be sent, noted as told.
-fn outgoing(engine: &Inner, device: DeviceId) -> Result<Option<Social>> {
+pub(super) fn outgoing(engine: &Inner, device: DeviceId) -> Result<Option<Social>> {
+    let state = &engine.sharing.social;
+    // Numbered before anything is looked up. Several messages can be prepared
+    // at once, and one that says what was true before a change must not count
+    // for more than one that was begun after it.
+    let number = state.count.fetch_add(1, Ordering::Relaxed) + 1;
     let here = Here::new(engine)?;
     here.keep_up()?;
     let Some(mut social) = here.snapshot(device)? else { return Ok(None) };
-    let state = &engine.sharing.social;
-    state.told.lock().insert(device, (digest(&social)?, Instant::now()));
-    social.run = state.run;
-    social.number = state.count.fetch_add(1, Ordering::Relaxed) + 1;
+    state.says(device, number, digest(&social)?);
+    (social.run, social.number) = (state.run, number);
     Ok(Some(social))
 }
 
@@ -378,24 +449,32 @@ fn outgoing(engine: &Inner, device: DeviceId) -> Result<Option<Social>> {
 /// item, offered and said.
 pub(super) fn forget_strangers(engine: &Inner) -> Result<()> {
     let current = facts(engine)?;
-    let forgotten = ledger(engine).change_if_different(|ledger| {
-        let before = ledger.received.len() + ledger.versions.len();
-        ledger.received.retain(|offer| current.concerns(offer.from, offer.collection));
+    let state = &engine.sharing.social;
+    let (over, forgotten) = ledger(engine).change_if_different(|ledger| {
+        let before = ledger.versions.len();
+        let received = std::mem::take(&mut ledger.received).into_iter();
+        let (kept, over): (Vec<_>, Vec<_>) = received.partition(|offer| current.concerns(offer.from, offer.collection));
+        ledger.received = kept;
         ledger.versions.retain(|(device, collection), _| current.concerns(*device, *collection));
         for sent in &mut ledger.sent {
             sent.answers.retain(|device, _| current.is_known(*device));
         }
-        before != ledger.received.len() + ledger.versions.len()
+        let forgotten = !over.is_empty() || before != ledger.versions.len();
+        (over, forgotten)
     })?;
-    engine.sharing.social.progress.lock().retain(|device, _| current.is_known(*device));
+    // An item that is not in the list of a group any more may be again soon.
+    state.miss(over);
+    state.missing.lock().retain(|past| current.is_known(past.offer.from));
+    state.progress.lock().retain(|device, _| current.is_known(*device));
     if forgotten {
         notify(engine, false);
     }
     Ok(())
 }
 
-/// Takes in what a device says. Returns whether it offers something new.
-fn apply(engine: &Inner, device: DeviceId, social: Social) -> Result<bool> {
+/// Takes in what a device says. Returns whether there is an offer it has not
+/// been answered yet.
+pub(super) fn apply(engine: &Inner, device: DeviceId, social: Social) -> Result<bool> {
     let state = &engine.sharing.social;
     if state.old.lock().remove(&device).is_some() {
         notify(engine, false);
@@ -441,29 +520,33 @@ fn apply(engine: &Inner, device: DeviceId, social: Social) -> Result<bool> {
         for offer in wanted.iter().rev() {
             // What is remembered belongs to the version: offering it once more
             // is no news.
-            let same = |seen: &Received| (seen.collection, seen.build) == (offer.collection, offer.build);
-            let text = wire::clean_text(&offer.text);
-            mine.push(match kept.iter().position(same) {
-                Some(at) => Received { theirs: offer.id, text, gone: offer.gone, ..kept.swap_remove(at) },
-                None => {
-                    new = true;
-                    Received {
-                        id: OfferId::new(),
-                        theirs: offer.id,
-                        from: device,
-                        collection: offer.collection,
-                        build: offer.build,
-                        text,
-                        received: now,
-                        gone: offer.gone,
-                        had: false,
-                        fetched: false,
-                        not_now: false,
-                        announced: false,
-                    }
-                }
+            let same =
+                |seen: &Received| (seen.from, seen.collection, seen.build) == (device, offer.collection, offer.build);
+            let known = match kept.iter().position(same) {
+                Some(at) => Some(kept.swap_remove(at)),
+                None => state.is_back(same),
+            };
+            new |= known.as_ref().is_none_or(|known| known.theirs != offer.id);
+            let known = known.unwrap_or_else(|| Received {
+                id: OfferId::new(),
+                theirs: offer.id,
+                from: device,
+                collection: offer.collection,
+                build: offer.build,
+                text: String::new(),
+                received: now,
+                gone: false,
+                had: false,
+                fetched: false,
+                not_now: false,
+                announced: false,
             });
+            mine.push(Received { theirs: offer.id, text: wire::clean_text(&offer.text), gone: offer.gone, ..known });
         }
+        // Another version in its place is a new word about the item. Without
+        // one it may be back in a moment.
+        kept.retain(|seen| wanted.iter().all(|offer| offer.collection != seen.collection));
+        state.miss(kept);
         mine.sort_by_key(|offer| offer.received);
         let mut different = mine != before;
         ledger.received = others;
@@ -557,7 +640,8 @@ pub(super) fn send(engine: &Inner, running: &Running, device: DeviceId) -> Resul
     let failed = match answered {
         Ok(Some(Reply::Social(theirs))) => {
             if apply(engine, device, theirs)? {
-                // They do not know yet that it arrived.
+                // They do not know yet that it arrived, or what was said to it
+                // when it was offered before.
                 engine.sharing.queue.push(Task::Social(device));
             }
             return Ok(());
@@ -663,13 +747,31 @@ fn catch_up(engine: &Inner, running: &Running) -> Result<()> {
             continue;
         }
         let told = state.told.lock().get(&device).copied();
-        if told.is_some_and(|(_, at)| at.elapsed() < BETWEEN) {
+        if told.is_some_and(|told| told.at.elapsed() < BETWEEN) {
             state.waiting.lock().insert(device);
         } else if let Some(social) = here.snapshot(device)?
-            && told.map(|(hash, _)| hash) != Some(digest(&social)?)
+            && told.map(|told| told.digest) != Some(digest(&social)?)
         {
             engine.sharing.queue.push(Task::Social(device));
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_device_was_told_what_the_message_with_the_greatest_number_says() {
+        let state = State::default();
+        let (device, hash) = (DeviceId([1; 32]), |n: u8| ContentHash([n; 32]));
+        let told = || state.told.lock().get(&device).map(|told| told.digest);
+        state.says(device, 5, hash(5));
+        // Begun before, but ready after the other one, which will replace it.
+        state.says(device, 4, hash(4));
+        assert_eq!(told(), Some(hash(5)));
+        state.says(device, 6, hash(6));
+        assert_eq!(told(), Some(hash(6)));
+    }
 }

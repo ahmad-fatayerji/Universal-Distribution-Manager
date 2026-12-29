@@ -15,7 +15,7 @@ use crate::{Event, Host, Node, Relays, Settings, address};
 
 /// Knows everybody, or only those who presented an invitation.
 #[derive(Default)]
-struct TestHost {
+pub(crate) struct TestHost {
     invited: Option<Mutex<Vec<DeviceId>>>,
     events: Mutex<Vec<Event>>,
 }
@@ -33,21 +33,23 @@ impl Host for TestHost {
     }
 }
 
-fn node_with(host: Arc<TestHost>) -> Node {
-    let settings = Settings {
+/// The loopback interface only, with the usual patience: how busy the computer
+/// is must not matter.
+pub(crate) fn settings() -> Settings {
+    Settings {
         relays: Relays::Disabled,
         public_discovery: false,
         bind: Some("127.0.0.1:0".parse().unwrap()),
-        connect_timeout: Duration::from_secs(3),
-        request_timeout: Duration::from_secs(2),
-        stall_timeout: Duration::from_secs(3),
         ..Settings::default()
-    };
+    }
+}
+
+pub(crate) fn node_with(settings: Settings, host: Arc<TestHost>) -> Node {
     Node::start([1; 32], settings, host).unwrap()
 }
 
 fn node() -> Node {
-    node_with(Arc::default())
+    node_with(settings(), Arc::default())
 }
 
 /// A bare endpoint. The same `seed` is the same device.
@@ -140,7 +142,7 @@ fn versions_are_negotiated_and_the_greeting_is_required() {
 #[test]
 fn strangers_cannot_take_all_places_and_leave_theirs_when_invited() {
     let host = Arc::new(TestHost { invited: Some(Mutex::default()), ..TestHost::default() });
-    let node = node_with(host);
+    let node = node_with(settings(), host);
     runtime().block_on(async {
         let mut guests = Vec::new();
         for seed in 10..26 {
@@ -209,17 +211,7 @@ fn made_up_devices_do_not_fill_the_memory() {
 #[test]
 fn additional_connections_close_with_the_last_download() {
     let (node, host) = (node(), Arc::new(TestHost::default()));
-    let other = Node::start(
-        [5; 32],
-        Settings {
-            relays: Relays::Disabled,
-            public_discovery: false,
-            bind: Some("127.0.0.1:0".parse().unwrap()),
-            ..Settings::default()
-        },
-        host.clone(),
-    )
-    .unwrap();
+    let other = Node::start([5; 32], settings(), host.clone()).unwrap();
     node.add_address(other.id(), &other.address_hints()).unwrap();
     node.connect(other.id()).unwrap();
     let live = || node.core().live(&other.id()).len();
@@ -273,7 +265,7 @@ async fn dishonest(endpoint: Endpoint, answer: Vec<u8>) {
 /// of error and how often the device can do that before it is refused.
 fn against<T>(answer: Vec<u8>, ask: impl Fn(&Node, DeviceId) -> udm_core::Result<T>) -> (ErrorKind, usize) {
     let host = Arc::new(TestHost::default());
-    let node = node_with(host.clone());
+    let node = node_with(settings(), host.clone());
     let runtime = runtime();
     let endpoint = runtime.block_on(endpoint(7));
     let device = DeviceId(*endpoint.id().as_bytes());

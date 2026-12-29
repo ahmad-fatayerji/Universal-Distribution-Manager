@@ -195,6 +195,9 @@ pub(crate) fn still_changed(engine: &Inner, id: CollectionId, now: Manifest) -> 
 pub(super) fn set_on_disk(engine: &Inner, item: &ItemRecord, now: OnDisk) {
     let before = on_disk(engine, item);
     if before == now {
+        if now == OnDisk::Installed {
+            keeping::copy::found_unchanged(engine, item.id());
+        }
         return;
     }
     engine.items.with(item.id(), |memory| memory.on_disk = Some(now));

@@ -11,7 +11,7 @@ use super::*;
 use crate::items::record::{Cause, NewState, record_state};
 use crate::items::{notes, scan};
 use crate::jobs::{self, JobSpec};
-use crate::testing::{TestEngine, assert_folder};
+use crate::testing::{TestEngine, assert_folder, wait_for};
 use crate::{now_unix, update};
 
 /// An update as [`switch`] makes it.
@@ -754,9 +754,12 @@ fn the_folder_for_kept_versions_moves_with_its_content_or_not_at_all() {
     // Back to the default, but it is taken: nothing changes.
     let taken = t.path("taken");
     fs::create_dir_all(&taken).unwrap();
-    let pack = fs::read_dir(&target).unwrap().flatten().find(|e| e.path().extension().is_some_and(|x| x == "udmpack"));
-    let pack = pack.unwrap();
-    fs::copy(pack.path(), taken.join(pack.file_name())).unwrap();
+    // Tidying up after the update can replace one between looking and copying.
+    wait_for("a pack to copy", || {
+        let mut found = fs::read_dir(&target).unwrap().flatten().map(|entry| entry.path());
+        let pack = found.find(|path| path.extension().is_some_and(|x| x == "udmpack"))?;
+        fs::copy(&pack, taken.join(pack.file_name()?)).ok()
+    });
     assert!(matches!(move_to(&t, Some(taken)), JobState::Failed(_)));
     assert_eq!(history_setting(&t), Some(target.clone()));
     assert!(matches!(move_to(&t, None), JobState::Completed(_)));

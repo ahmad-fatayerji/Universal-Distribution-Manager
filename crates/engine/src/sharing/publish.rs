@@ -278,7 +278,10 @@ pub(super) fn list(engine: &Inner, group: GroupId, id: CollectionId) -> Result<(
         return Ok(());
     }
     let name = engine.db.collection(id)?.map(|collection| collection.name).unwrap_or_default();
-    groups::append(engine, &*identity(engine)?, group, Action::ShareCollection { collection: id, name })
+    groups::append(engine, &*identity(engine)?, group, Action::ShareCollection { collection: id, name })?;
+    // Before anything is written down that is for the group because of it: the
+    // facts would lack that otherwise, however shortly.
+    refresh(engine)
 }
 
 /// Records who may receive the item, and adds it to the groups among them.

@@ -2,6 +2,8 @@
 //! crash leaves behind, and what the network says to people without access. The
 //! rest is in `tests/sharing`.
 
+mod one_state;
+
 use std::collections::BTreeSet;
 use std::sync::Barrier;
 use std::sync::atomic::Ordering;
@@ -10,7 +12,7 @@ use std::time::{Duration, Instant};
 use udm_api::{Backend, Channel, ErrorKind, JobState, LinkTarget, ShareRequest, VersionEdit};
 use udm_core::testkit::{TEST_CHUNKING, Tree, random_bytes};
 use udm_core::version::{MetadataSource, VersionFact};
-use udm_core::{BlobRef, BlobSource, ChunkRef, FileEntry, RelPath, TrackedScope};
+use udm_core::{BlobRef, BlobSource, ChunkRef, ContentHash, FileEntry, RelPath, TrackedScope};
 use udm_network::Host;
 use udm_sharing::InviteScope;
 use udm_storage::{Collection, VersionEvent};
@@ -21,9 +23,8 @@ use crate::{items, now_unix};
 
 fn person(name: &str) -> TestEngine {
     let test = TestEngine::with(|config| {
-        let network = config.network.as_mut().expect("tests set their own network");
-        network.connect_timeout = Duration::from_secs(2);
-        network.stall_timeout = Duration::from_secs(2);
+        // Nothing here downloads; what is refused is not waited for long.
+        config.network.as_mut().expect("tests set their own network").stall_timeout = Duration::from_secs(2);
     });
     test.engine.set_display_name(name).unwrap();
     test
@@ -661,12 +662,15 @@ fn to_group(id: GroupId) -> Audience {
     Audience::Group { id, name: String::new() }
 }
 
-/// A friend of `test` who is away, so that nothing real comes in between.
+/// A friend of `test` who is not there and never was, so that nothing real comes
+/// in between, not even the end of a connection.
 fn absent_friend(test: &TestEngine, name: &str) -> DeviceId {
-    let friend = person(name);
-    accept(test, &friend, None);
-    let id = id_of(&friend);
-    friend.engine.close();
+    // As inviting somebody does.
+    let settings = test.engine.settings().unwrap();
+    test.engine.save_settings(udm_api::Settings { sharing_enabled: true, ..settings }).unwrap();
+    let id = DeviceId(ContentHash::of(name.as_bytes()).0);
+    friends::remember_device(test.inner(), id, Some(name), true).unwrap();
+    refresh(test.inner()).unwrap();
     id
 }
 
@@ -745,11 +749,16 @@ fn a_flood_of_offers_costs_next_to_nothing() {
     assert_eq!(refused.kind(), ErrorKind::LimitExceeded);
 
     let mut later = 0;
+    let started = Instant::now();
     for number in 1..=300 {
         let reply = says(&alex, sam, number, offers(wire::MAX_OFFERS));
         later += usize::from(matches!(reply, wire::Reply::Later));
     }
-    assert!(later > 200, "{later}");
+    // On a slow computer this takes longer than the time that the limit is for.
+    let (most, window) = social::MESSAGES;
+    let windows = 1 + (started.elapsed().as_secs() / window.as_secs()) as usize;
+    let taken = 300 - later;
+    assert!(taken >= 1 && taken <= windows * most as usize, "{taken} in {windows}");
     let kept = ledger(alex.inner()).read(|ledger| ledger.received.len()).unwrap();
     assert!(kept <= wire::MAX_OFFERS, "{kept}");
     assert!(std::fs::metadata(alex.config.data_dir.join("offers.dat")).unwrap().len() < 128 * 1024);
@@ -878,7 +887,7 @@ fn an_offer_taken_back_leaves_the_list_of_a_group_unless_somebody_else_gives_the
     accept(&alex, &sam, Some(crew));
     let sam_id = id_of(&sam);
     sam.engine.close();
-    let listed = || is_listed(&facts(alex.inner()).unwrap(), crew, item);
+    let listed = || offers::is_listed(&facts(alex.inner()).unwrap(), crew, item);
 
     let offer = offer_to(&alex, item, to_group(crew));
     assert!(listed());
