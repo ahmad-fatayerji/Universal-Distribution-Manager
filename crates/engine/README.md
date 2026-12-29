@@ -250,7 +250,8 @@ From them follows who has to do what:
   offer is read from the jobs and the folder (`social::Here`), never set by
   the code that installs. After a change that others should hear of, call
   `social::changed`; the tick of the worker compares what each connected device
-  would be told with what it was told.
+  would be told with what it was told. What decides about an offer while it holds
+  the ledger goes by `newest`, not by facts that it looked up before.
 * Invitations made here: `issued`. What became of one is read from `sharing.dat`
   or the group history, never noted a second time; `issued::settle` drops texts
   and moves waiting offers to the friend, and runs with every `refresh`. An

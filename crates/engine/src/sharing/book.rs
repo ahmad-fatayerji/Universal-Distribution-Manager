@@ -3,8 +3,8 @@
 //!
 //! One small file, written as a whole and atomically after every change, before
 //! whatever relies on the change goes on. Its lock is held while it is written,
-//! which keeps two changes from overwriting each other; nothing else is taken
-//! while it is held.
+//! which keeps two changes from overwriting each other; nothing but leaves is
+//! taken while it is held.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;

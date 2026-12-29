@@ -242,7 +242,8 @@ fn a_download_goes_on_where_it_stopped_and_shows_as_upload() {
     let target = sam.path("Big");
     sam.engine.link_shared_item(item, LinkTarget::NewFolder(target.clone())).unwrap();
     let mut settings = sam.engine.settings().unwrap();
-    settings.download_limit = Some(128 * 1024);
+    // Fourteen seconds for all of it, so that there is time to stop it.
+    settings.download_limit = Some(64 * 1024);
     sam.engine.save_settings(settings.clone()).unwrap();
 
     let build = shared.versions[0].build;
@@ -250,6 +251,9 @@ fn a_download_goes_on_where_it_stopped_and_shows_as_upload() {
     assert_eq!(made.download_bytes, 900_000);
     let request =
         udm_api::InstallRequest { preview: made.id, keep_previous: false, conflicts: udm_api::ConflictChoice::Stop };
+    // It is read ahead of what the other side has and shows only as long as that
+    // takes, which can be over once somebody looks at the jobs.
+    let mut events = alex.engine.subscribe();
     let job = sam.engine.install(request).unwrap();
     wait_for("part of the download", || {
         let jobs = sam.engine.jobs().unwrap();
@@ -257,8 +261,9 @@ fn a_download_goes_on_where_it_stopped_and_shows_as_upload() {
         matches!(state, JobState::Running(live) if live.progress.done_bytes > 200_000).then_some(())
     });
     wait_for("the upload to show", || {
-        let jobs = alex.engine.jobs().unwrap();
-        jobs.iter().any(|j| j.kind == JobKind::Upload && j.state.is_active()).then_some(())
+        std::iter::from_fn(|| events.try_recv().ok())
+            .any(|event| matches!(&event, Event::JobChanged(j) if j.kind == JobKind::Upload && j.state.is_active()))
+            .then_some(())
     });
     sam.engine.cancel_job(job).unwrap();
     assert!(matches!(sam.finish(job), JobState::Cancelled));

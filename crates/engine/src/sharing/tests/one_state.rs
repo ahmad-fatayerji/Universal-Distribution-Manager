@@ -89,8 +89,43 @@ fn an_offer_is_never_out_of_sight_while_it_is_made_again_for_others() {
             scope.spawn(|| watch(&|| rebuild(alex.inner()).unwrap().offered_to(sam).len() == 1));
             scope.spawn(|| watch(&|| offered_to(&alex, sam).len() == 1));
             scope.spawn(|| watch(&|| alex.engine.offers().unwrap().iter().any(sees_sam)));
+            // Something else changes all the time.
+            scope.spawn(|| watch(&|| refresh(alex.inner()).is_ok()));
         });
     });
+}
+
+/// Something else changed at the same time and took longer to see it through.
+#[test]
+fn who_was_looked_up_before_an_offer_was_made_does_not_end_it() {
+    let (alex, sam, crew, item) = sam_is_away();
+    let before = facts(alex.inner()).unwrap();
+    let offer = offer_to(&alex, item, to_group(crew));
+    leave_behind(alex.inner(), &before).unwrap();
+    refresh(alex.inner()).unwrap();
+    assert_eq!(offered_to(&alex, sam), [offer]);
+}
+
+/// The same on the other side.
+#[test]
+fn who_was_looked_up_before_an_offer_came_does_not_forget_it() {
+    let (sam, item, build) = listener();
+    let before = facts(sam.inner()).unwrap();
+    let eve = absent_friend(&sam, "Eve");
+    says(&sam, eve, 1, offers_this(item, build(1), ""));
+    let now = facts(sam.inner()).unwrap();
+    let use_these = |facts: &Arc<Facts>| *sam.inner().sharing.facts.write() = Some(facts.clone());
+    use_these(&before);
+    std::thread::scope(|scope| {
+        let looks = |_: &ledger::Ledger| {
+            scope.spawn(|| social::forget_strangers(sam.inner()).unwrap());
+            // Long enough for it to have looked.
+            std::thread::sleep(Duration::from_millis(300));
+            use_these(&now);
+        };
+        ledger(sam.inner()).read(looks).unwrap();
+    });
+    assert_eq!(sam.engine.incoming_offers().unwrap().len(), 1);
 }
 
 /// Of two messages the one with the greater number counts. So it has its number
@@ -112,6 +147,35 @@ fn a_message_is_numbered_before_it_is_known_what_it_says() {
         message.unwrap().join().unwrap()
     });
     assert_eq!((message.number, message.offers[0].id), (before + 1, offer));
+}
+
+/// Preparing one can take longer than everything that happens meanwhile, and
+/// then it says something that nobody will look at again.
+#[test]
+fn a_message_that_was_ready_too_late_is_put_right() {
+    let (alex, sam) = (person("Alex"), person("Sam"));
+    let item = alex.add(&alex.folder("Game", &game(903)));
+    accept(&alex, &sam, None);
+    let (from, to) = (id_of(&alex), id_of(&sam));
+    let offer = offer_to(&alex, item, to_friend(to));
+    let is_offered = |wanted: bool| (sam.engine.incoming_offers().unwrap().is_empty() != wanted).then_some(());
+    wait_for("the offer", || is_offered(true));
+    // Or it would ask what this is, and hear that there is no such offer.
+    sam.engine.link_shared_item(item, LinkTarget::NewFolder(sam.path("Game"))).unwrap();
+    let said = social::Here::new(alex.inner()).unwrap().snapshot(to).unwrap().unwrap();
+    alex.engine.withdraw_offer(offer).unwrap();
+    wait_for("it to be taken back", || is_offered(false));
+    let social = &alex.inner().sharing.social;
+    wait_for("nothing more to be said", || {
+        let before = social.begun();
+        std::thread::sleep(Duration::from_secs(2));
+        (social.begun() == before).then_some(())
+    });
+
+    // As if it had not been taken back.
+    let late = social.says(to, social.begin(), said).unwrap();
+    social::apply(sam.inner(), from, late).unwrap();
+    wait_for("the truth", || is_offered(false));
 }
 
 #[test]
@@ -243,14 +307,40 @@ fn an_offer_that_was_left_out_for_a_moment_comes_back_as_it_was() {
     says(&sam, eve, 6, offers_this(item, build(2), ""));
     says(&sam, eve, 7, offers_this(item, build(1), ""));
     assert_eq!((only().state, notes(&mut events)), (IncomingState::Open, 2));
+    // Also if nothing was offered in between.
+    sam.engine.answer_offer(only().id, OfferAnswer::NotNow).unwrap();
+    says(&sam, eve, 8, wire::Social::default());
+    says(&sam, eve, 9, offers_this(item, build(2), ""));
+    says(&sam, eve, 10, offers_this(item, build(1), ""));
+    assert_eq!((only().state, notes(&mut events)), (IncomingState::Open, 2));
 
     // Nothing is remembered of somebody who was blocked.
     sam.engine.answer_offer(only().id, OfferAnswer::NotNow).unwrap();
-    says(&sam, eve, 8, wire::Social::default());
+    says(&sam, eve, 11, wire::Social::default());
     sam.engine.set_blocked(eve, true).unwrap();
     sam.engine.set_blocked(eve, false).unwrap();
-    says(&sam, eve, 9, offers_this(item, build(1), ""));
+    says(&sam, eve, 12, offers_this(item, build(1), ""));
     assert_eq!(only().state, IncomingState::Open);
+}
+
+#[test]
+fn an_answer_is_not_lost_with_a_message_that_could_not_be_written_down() {
+    let (sam, item, build) = listener();
+    let eve = absent_friend(&sam, "Eve");
+    says(&sam, eve, 1, offers_this(item, build(1), ""));
+    let first = sam.engine.incoming_offers().unwrap().remove(0);
+    sam.engine.answer_offer(first.id, OfferAnswer::NotNow).unwrap();
+    says(&sam, eve, 2, wire::Social::default());
+    // It is in the way of every new file.
+    let in_the_way = sam.config.data_dir.join("offers.tmp");
+    std::fs::create_dir(&in_the_way).unwrap();
+    let again = offers_this(item, build(1), "");
+    assert!(matches!(says(&sam, eve, 3, again.clone()), wire::Reply::Later));
+    std::fs::remove_dir(&in_the_way).unwrap();
+    // Eve tries once more.
+    says(&sam, eve, 4, again);
+    let offers = sam.engine.incoming_offers().unwrap();
+    assert_eq!((offers[0].id, offers[0].state), (first.id, IncomingState::NotNow));
 }
 
 #[test]

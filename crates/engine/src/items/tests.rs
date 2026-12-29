@@ -11,7 +11,7 @@ use udm_manifest::{CacheEntry, ScanCache, ScanOptions};
 use udm_storage::{Device, VersionEvent};
 
 use super::record::{Cause, NewState, base_from_scan, record_state, still_given};
-use super::{add, find, notes, observe, scan};
+use super::{add, find, needs_recovery, notes, observe, scan};
 use crate::jobs::{self, JobSpec};
 use crate::keeping::tests::{Switch, switch};
 use crate::testing::{TestEngine, assert_folder, wait_for};
@@ -329,6 +329,25 @@ fn a_folder_with_an_interrupted_update_waits_for_the_user() {
     // Nobody can finish or undo it, so there is nothing to wait for.
     t.engine.remove_item(id).unwrap();
     assert!(transaction.join("record").is_file(), "the folder stays as it is");
+}
+
+/// After every job somebody looks in the background, just when the user goes on
+/// with the item.
+#[test]
+fn looking_twice_at_once_finds_no_interrupted_update() {
+    let t = TestEngine::new();
+    let folder = t.folder("Game", &game());
+    let id = t.add(&folder);
+    let item = find(t.inner(), id).unwrap();
+    // As an earlier update leaves it, or there is nothing to look at.
+    fs::create_dir_all(folder.join(udm_core::path::WORK_DIR).join("tx")).unwrap();
+    for _ in 0..200 {
+        t.inner().items.recheck_interrupted(Some(id));
+        std::thread::scope(|scope| {
+            let looks = [(); 8].map(|()| scope.spawn(|| needs_recovery(t.inner(), &item)));
+            assert!(looks.into_iter().all(|look| !look.join().unwrap()));
+        });
+    }
 }
 
 #[test]

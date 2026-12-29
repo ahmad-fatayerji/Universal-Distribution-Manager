@@ -211,6 +211,12 @@ fn facts(engine: &Inner) -> Result<Arc<Facts>> {
     rebuild(engine)
 }
 
+/// The facts for whoever holds the ledger, without which they cannot be built:
+/// what is decided about an offer must not go by facts from before it was made.
+fn newest(engine: &Inner, known: &Arc<Facts>) -> Arc<Facts> {
+    engine.sharing.facts.read().as_ref().unwrap_or(known).clone()
+}
+
 fn rebuild(engine: &Inner) -> Result<Arc<Facts>> {
     // Two rebuilds at once could leave the older one in place.
     let _turn = engine.sharing.rebuilding.lock();
@@ -235,20 +241,23 @@ fn refresh(engine: &Inner) -> Result<()> {
 /// What was arranged with a group ends when this device does not belong to it
 /// any more, however that came about. Coming back later must not make anything
 /// available again that the user has not shared anew. True if there was any.
-fn leave_behind(engine: &Inner, current: &Facts) -> Result<bool> {
+fn leave_behind(engine: &Inner, current: &Arc<Facts>) -> Result<bool> {
     if current.me == NOBODY {
         return Ok(false);
     }
     // A group whose history cannot be read is no group that was left.
-    let left = |group: &GroupId| {
-        let state = current.groups.iter().find(|state| state.id() == *group);
-        state.is_some_and(|state| state.role(current.me).is_none())
+    let left = |facts: &Facts, group: GroupId| {
+        let state = facts.groups.iter().find(|state| state.id() == group);
+        state.is_some_and(|state| state.role(facts.me).is_none())
     };
-    let stale: Vec<_> = current.trusted.iter().filter(|(group, _)| left(group)).collect();
+    let stale: Vec<_> = current.trusted.iter().filter(|(group, _)| left(current, *group)).collect();
     // The same goes for an offer of something that is not in the group's list
     // any more.
     let over = |collection: CollectionId, to: To| match to {
-        To::Group(group) => left(&group) || current.my_group(group).is_some_and(|group| !group.shares(collection)),
+        To::Group(group) => {
+            let now = newest(engine, current);
+            left(&now, group) || now.my_group(group).is_some_and(|group| !group.shares(collection))
+        }
         To::Friend(_) | To::Invite(_) => false,
     };
     let offers_ended = offers::retain(engine, |collection, to| !over(collection, to))?;
@@ -261,7 +270,7 @@ fn leave_behind(engine: &Inner, current: &Facts) -> Result<bool> {
         }
         Ok(())
     })?;
-    book(engine).change(|records| records.trusted_groups.retain(|(group, _)| !left(group)))?;
+    book(engine).change(|records| records.trusted_groups.retain(|(group, _)| !left(current, *group)))?;
     Ok(true)
 }
 
