@@ -29,11 +29,12 @@ pub(super) struct Closing {
 }
 
 /// What closing does to this job, or `None` if it loses nothing that matters:
-/// reading, comparing and sending start again by themselves or are asked anew.
+/// reading, comparing and sending start again by themselves or are asked anew,
+/// and a safety copy goes on where it stopped.
 fn loss(job: &JobInfo) -> Option<String> {
     let what = &job.subject;
     Some(match job.kind {
-        JobKind::Scan | JobKind::Check | JobKind::Preview | JobKind::Upload => return None,
+        JobKind::Scan | JobKind::Check | JobKind::Preview | JobKind::Upload | JobKind::KeepCopy => return None,
         JobKind::Download | JobKind::InstallPatch | JobKind::SwitchVersion | JobKind::SwitchProfile => format!(
             "The update of {what} stops. The folder is put back as it was, or you are asked to finish it next time."
         ),
@@ -43,7 +44,6 @@ fn loss(job: &JobInfo) -> Option<String> {
         JobKind::CreatePatch => format!("The patch for {what} is not saved."),
         JobKind::ImportPackage => format!("The add-on {what} is not added."),
         JobKind::Export => format!("The file for {what} is not saved."),
-        JobKind::KeepCopy => format!("The copy of {what} is finished the next time."),
         // The app looks for updates by itself, and whoever closes it then does not
         // even know.
         JobKind::AppUpdate => match &job.state {
@@ -181,7 +181,7 @@ mod tests {
 
     #[test]
     fn only_work_that_would_be_lost_is_asked_about() {
-        let cheap = [JobKind::Scan, JobKind::Check, JobKind::Preview, JobKind::Upload]
+        let cheap = [JobKind::Scan, JobKind::Check, JobKind::Preview, JobKind::Upload, JobKind::KeepCopy]
             .map(|kind| job(kind, "Docs", JobState::Queued));
         assert_eq!(question(cheap.iter()), None);
         let finished = job(JobKind::CreatePatch, "Docs", JobState::Cancelled);
