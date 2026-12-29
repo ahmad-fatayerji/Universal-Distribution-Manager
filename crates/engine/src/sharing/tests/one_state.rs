@@ -111,6 +111,35 @@ fn a_message_is_numbered_before_it_is_known_what_it_says() {
     assert_eq!((message.number, message.offers[0].id), (before + 1, offer));
 }
 
+/// Preparing one can take longer than everything that happens meanwhile, and
+/// then it says something that nobody will look at again.
+#[test]
+fn a_message_that_was_ready_too_late_is_put_right() {
+    let (alex, sam) = (person("Alex"), person("Sam"));
+    let item = alex.add(&alex.folder("Game", &game(903)));
+    accept(&alex, &sam, None);
+    let (from, to) = (id_of(&alex), id_of(&sam));
+    let offer = offer_to(&alex, item, to_friend(to));
+    let is_offered = |wanted: bool| (sam.engine.incoming_offers().unwrap().is_empty() != wanted).then_some(());
+    wait_for("the offer", || is_offered(true));
+    // Or it would ask what this is, and hear that there is no such offer.
+    sam.engine.link_shared_item(item, LinkTarget::NewFolder(sam.path("Game"))).unwrap();
+    let said = social::Here::new(alex.inner()).unwrap().snapshot(to).unwrap().unwrap();
+    alex.engine.withdraw_offer(offer).unwrap();
+    wait_for("it to be taken back", || is_offered(false));
+    let social = &alex.inner().sharing.social;
+    wait_for("nothing more to be said", || {
+        let before = social.begun();
+        std::thread::sleep(Duration::from_secs(2));
+        (social.begun() == before).then_some(())
+    });
+
+    // As if it had not been taken back.
+    let late = social.says(to, social.begin(), said).unwrap();
+    social::apply(sam.inner(), from, late).unwrap();
+    wait_for("the truth", || is_offered(false));
+}
+
 #[test]
 fn what_an_offer_gave_ends_with_it_also_for_requests_that_were_let_in_before() {
     let (alex, sam, _, item) = sam_is_away();

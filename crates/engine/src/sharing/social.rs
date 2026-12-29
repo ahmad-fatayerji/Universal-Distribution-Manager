@@ -105,7 +105,8 @@ pub(super) struct State {
     progress: Mutex<HashMap<DeviceId, HashMap<OfferId, u64>>>,
     /// Something that others are told may be different now.
     dirty: AtomicBool,
-    /// Those for whom it was too early to be told again.
+    /// Those who were told something a moment ago: whether that is still true is
+    /// looked at when it is not too early to tell them again.
     waiting: Mutex<BTreeSet<DeviceId>>,
     /// Whose offers are being fetched here.
     fetching: Mutex<BTreeSet<DeviceId>>,
@@ -158,13 +159,28 @@ impl State {
         self.progress.lock().get(&device).and_then(|offers| offers.get(&offer)).copied().unwrap_or(0)
     }
 
-    /// Notes what the message with this number says. The other device goes by
-    /// the message with the greatest number, whichever is ready last.
-    fn says(&self, device: DeviceId, number: u64, digest: ContentHash) {
+    /// The number of a message that is prepared from now on. It is drawn before
+    /// anything is looked up: several can be prepared at once, and one that says
+    /// what was true before a change must not count for more than one that was
+    /// begun after it.
+    pub(super) fn begin(&self) -> u64 {
+        self.count.fetch_add(1, Ordering::Relaxed) + 1
+    }
+
+    /// Completes the message with this number, and notes what it says. The other
+    /// device goes by the greatest number, whichever message is ready last.
+    ///
+    /// Something may have changed since it was prepared, and then have been found
+    /// to be what the message before says. So it is looked at once more.
+    pub(super) fn says(&self, device: DeviceId, number: u64, social: Social) -> Result<Social> {
+        let digest = digest(&social)?;
         let mut told = self.told.lock();
         if told.get(&device).is_none_or(|last| last.number < number) {
             told.insert(device, Told { number, digest, at: Instant::now() });
         }
+        drop(told);
+        self.waiting.lock().insert(device);
+        Ok(Social { run: self.run, number, ..social })
     }
 
     /// Remembers offers that are not mentioned any more, as far as the user knew
@@ -433,16 +449,10 @@ fn digest(social: &Social) -> Result<ContentHash> {
 /// The snapshot for a message that is about to be sent, noted as told.
 pub(super) fn outgoing(engine: &Inner, device: DeviceId) -> Result<Option<Social>> {
     let state = &engine.sharing.social;
-    // Numbered before anything is looked up. Several messages can be prepared
-    // at once, and one that says what was true before a change must not count
-    // for more than one that was begun after it.
-    let number = state.count.fetch_add(1, Ordering::Relaxed) + 1;
+    let number = state.begin();
     let here = Here::new(engine)?;
     here.keep_up()?;
-    let Some(mut social) = here.snapshot(device)? else { return Ok(None) };
-    state.says(device, number, digest(&social)?);
-    (social.run, social.number) = (state.run, number);
-    Ok(Some(social))
+    here.snapshot(device)?.map(|social| state.says(device, number, social)).transpose()
 }
 
 /// Forgets what people who are not known any more, or have nothing to do with an
@@ -663,7 +673,9 @@ pub(super) fn send(engine: &Inner, running: &Running, device: DeviceId) -> Resul
         Ok(None) => Error::new(ErrorKind::Network, "the other device could not answer"),
         Err(error) => error,
     };
+    // It is tried again soon, but not at every moment.
     state.told.lock().remove(&device);
+    state.waiting.lock().remove(&device);
     Err(failed)
 }
 
@@ -769,14 +781,15 @@ mod tests {
 
     #[test]
     fn a_device_was_told_what_the_message_with_the_greatest_number_says() {
-        let state = State::default();
-        let (device, hash) = (DeviceId([1; 32]), |n: u8| ContentHash([n; 32]));
+        let (state, device, item) = (State::default(), DeviceId([1; 32]), CollectionId::new());
+        let social = |n: u64| Social { versions: vec![(item, BuildId([n as u8; 32]))], ..Social::default() };
         let told = || state.told.lock().get(&device).map(|told| told.digest);
-        state.says(device, 5, hash(5));
+        let says = |number| assert_eq!(state.says(device, number, social(number)).unwrap().number, number);
+        says(5);
         // Begun before, but ready after the other one, which will replace it.
-        state.says(device, 4, hash(4));
-        assert_eq!(told(), Some(hash(5)));
-        state.says(device, 6, hash(6));
-        assert_eq!(told(), Some(hash(6)));
+        says(4);
+        assert_eq!(told(), Some(digest(&social(5)).unwrap()));
+        says(6);
+        assert_eq!(told(), Some(digest(&social(6)).unwrap()));
     }
 }
