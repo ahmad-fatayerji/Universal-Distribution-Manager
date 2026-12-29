@@ -2,9 +2,24 @@
 
 UDM is a Windows desktop tool, written in Rust, for updating, sharing and keeping versions of large folders such as game installations, private builds and other sets of files. It is designed to transfer only the data the recipient cannot rebuild from files already on their computer, without needing a second full copy of the folder, an account or a central server. The name is provisional.
 
+![A folder in UDM: the installed version on the left, the one a friend offers on the right](docs/media/folder.png)
+
+| | |
+| --- | --- |
+| ![All folders with their versions](docs/media/home.png) | ![A patch is being made from two versions; a thread sews them together as far as the work has got](docs/media/new-patch.png) |
+
+The pictures show sample data: `cargo run -p udm-app -- --demo` opens it without touching anything on the computer.
+
+## What it does
+
+- **Patches as files.** Choose an old and a new version and get one file with only what differs. Whoever has the old version opens it in UDM and has the new one. No account, no network.
+- **Versions.** UDM notices when a folder changes, remembers what it held, and goes back to versions that were kept.
+- **Add-ons.** Sets of changed files that are switched on and off, with the original files put back.
+- **Friends.** Offer a version to somebody directly, from computer to computer. Off until it is wanted.
+
 ## How it works
 
-UDM is designed to read a folder and write down a list of its files and of the small blocks they are made of. To move that folder to another version, it compares this list with the list for the wanted version, reuses every block that is already on the computer and fetches only the missing ones, from an offline patch file or from a friend's computer. It builds the changed files next to the originals and checks them before replacing anything. Which version to use is always the user's choice: newer, older or simply different. Going back to a version that was kept, and switching add-ons (sets of changed files) on or off, work the same way. UDM keeps what it replaces itself; for a folder that another program updates in place, such as a game from Steam, a safety copy can be turned on per folder (off by default, `udm-cli keep NAME --copy on`).
+UDM reads a folder and writes down a list of its files and of the small blocks they are made of. To move that folder to another version, it compares this list with the list for the wanted version, reuses every block that is already on the computer and fetches only the missing ones, from a patch file or from a friend's computer. It builds the changed files next to the originals and checks them before replacing anything. Which version to use is always the user's choice: newer, older or simply different. Going back to a version that was kept, and switching add-ons on or off, work the same way. UDM keeps what it replaces itself; for a folder that another program updates in place, such as a game from Steam, a safety copy can be turned on per folder (off at the start; *Keep a copy before Steam updates…* in the folder's menu, or `udm-cli keep NAME --copy on`).
 
 How much this saves depends on how much the two versions have in common. Encrypted or recompressed files may share very little. Patch files need no network at all; connecting two computers directly may need outside discovery and relay services, depending on their networks.
 
