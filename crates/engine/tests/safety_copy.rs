@@ -559,6 +559,22 @@ fn a_copy_is_given_up_safely_while_the_folder_is_changed() {
     go_back(&t, kept_version(id, &version(0)), &folder, &version(0));
 }
 
+/// As when a launcher repairs a game: for a moment files are missing, and then
+/// all is as it was. No scan ever sees a difference.
+#[test]
+fn a_copy_that_stopped_goes_on_once_the_files_are_found_as_they_were() {
+    let t = TestEngine::new();
+    let id = item(&t, &version(0));
+    let file = t.path("App").join("app.exe");
+    let content = fs::read(&file).unwrap();
+    fs::remove_file(&file).unwrap();
+    t.engine.set_keep_copy(id, true).unwrap();
+    wait_behind(&t, id, |why| *why == CopyBehind::FolderChanged);
+    fs::write(&file, content).unwrap();
+    record(&t, id);
+    wait_complete(&t, id, &version(0));
+}
+
 #[test]
 fn half_a_copy_saves_what_older_versions_relied_on() {
     let t = TestEngine::new();
