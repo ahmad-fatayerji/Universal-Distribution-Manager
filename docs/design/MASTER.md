@@ -499,11 +499,21 @@ Its rows are 40 high, as nobody chooses between them, so there is no search fiel
 
 Entries that make no sense at the moment (a folder that is missing or busy) are off. *Offer to a friend…* is always in the menu, also for somebody alone: it is the way to the first friend. *New versions from Robin* is there only if somebody else offers versions of this folder; with several of them it is *New versions from friends* ▸, which lists them. For each: *Only show them*, *Tell me*, *Install them automatically…*. A folder follows one person at a time, so *Tell me* for Robin ends it for Alex. The last one is confirmed ("Whatever Robin offers for Project Meridian replaces the files on this PC without asking first. Only choose this for someone you trust completely."). *Keep previous versions* shows the seven choices, each with its meaning as second line and the chosen one marked. Fewer than before is confirmed, since versions can be lost with it.
 
+#### A program's own files
+
+Where files differ from the installed version and no launcher updated the program, one quiet line stands below the folder, before the other versions.
+
+- **UDM can tell which they are:** "Skyline Racers saved its own files here while you played" (for what is no game: "… saves its own files in this folder"), *Leave them out* and ✕. The left piece is then as usual, without *Keep as a new version* or *Restore*; *Restore files…* is in "…". ✕ closes the line until something else differs.
+- **Leaving out** records no other version and touches no file. A toast names what is left out, "UDM no longer looks at the folder saves or changes them.", with *Undo*, which brings back exactly what was there.
+- **It cannot tell:** "3 files differ from this version: a.ini, b.sav and 1 more". The piece says "Installed, files changed", and *Keep as a new version* is neutral: nothing has to be done.
+
 #### Add-ons
 
 **Drawn.** "What is switched on?" A whole folder with rows 16 higher than `row`: tile, name with its version, one muted line ("12 files replaced, 2 added, 640 MB"), "On" or "Off" and the toggle, then "…". Below the last row, at the text line, *Add an add-on…*. The faint logo at the lower right.
 
-- **Switching changes nothing yet.** The foot rises: "Not applied yet" with "Better Lighting goes off." and the main button *Apply changes…*, beside it *Discard*. Applying goes through the same preview as any other change.
+- **Switching changes nothing yet.** The foot rises: "Not applied yet" with "Better Lighting goes off." and the main button *Apply changes…*, beside it *Discard*. Applying goes through the same preview as any other change; its numbers are about the add-ons' own files.
+- **A file that was changed here** since (by the program, or by hand) is asked about: "1 file was changed here", its name, "Keep a copy of the changes?", *Keep a copy* or *Discard the changes*, neither chosen beforehand.
+- **What cannot be put back** (an original is nowhere to be had) is said in the preview, and after the change at the foot until *OK*: "2 files cannot be put back as they were", and for a game "Let Steam check the game's files to get them back."
 - **Profiles** only show once there is one: above the rows a dropdown with the profile's name, *Original files* among them, beside it "In use" or the button *Use this…*, and "…" with *New profile…*, *Rename…*, *Duplicate…*, *Delete profile…*. Without a profile, "…" of the first add-on leads there too, and adding an add-on offers to make one.
 - **Order** matters where add-ons change the same files: a grip at the left of the row under the pointer, *Move up* and *Move down* in "…", `Alt+Up` and `Alt+Down`. The muted line says what loses: "14 files come from Better Lighting instead".
 - **One that does not fit** has its name in `fg_faint`, the toggle off and disabled, and the reason as its muted line with a dot. One that changes protected files can never be switched on; the tooltip names the files.
@@ -563,7 +573,7 @@ The drawing shows "Changes since V1.4.0" with a size for each file. The engine c
 - **The menus of the pieces:** the versions on this PC with their date, the installed one with the word "Installed"; *From another folder in UDM…*, a list with search; *Another folder on this PC…*; for Old also *A version file from somebody…*; *Swap old and new*, unless Old is a version file.
 - **Filled in when it opens.** From a folder: New is the installed version, Old the one before it; from a version's row that version and the installed one. Nothing is filled in if it is not certain which came before. Choosing one side fills the other only where the choice is as good as made. From Home it opens for the folder that was opened last if that has two versions here, otherwise empty.
 - **The foot** says about how large the patch will be: "About 1.4 GB instead of 48 GB" from `estimate_patch`, with "About" and "instead of" in `fg_muted` 400. It is always "About": it is worked out from the two lists of files, before anything is compressed. If a list is not here it says what the patch does: "Turns V1.4.0 into V1.4.1". The line button chooses the place: the last one, *Next to the folder*, *Documents*, *Choose place and name…*. If the name is taken the line reads "That name is taken, so this one gets a number."
-- **Options…** is a dialog with *Speed or size* (Fast, Balanced, Smallest), *Name* and *Notes*. Nobody has to open it.
+- **Options…** is a dialog with *Speed or size* (Fast, Balanced, Smallest) and a line below that says what the choice means, *Name of the new version* and *What’s new*, then *Done*. What is typed goes into the patch and is shown to whoever applies it. Nobody has to open it.
 - **Not ready:** the headline says what is missing ("Choose the old version"), both buttons are off. The same on both sides: "These are identical. There is nothing to patch." A side that cannot be used says why in its last line, with a dot.
 - Choosing the folder is one thing, the order another: if New is known to be older than Old, the foot says "Goes back from V1.4.1 to V1.4.0" and it can still be made.
 - ***Offer to a friend…***, big and neutral, stands left of the main button only while [there is somebody](#who-sees-what), if New is a version of a folder in UDM and Old is no version file. It opens the offer page with New; the arrow leads back here with both sides as they were. Alone, the page has only *Create patch*.
@@ -610,7 +620,9 @@ It then **goes ahead by itself** only if nothing can be lost and nothing needs a
 
 One dialog, 560 wide, from top to bottom: the title says it all ("Go back to V1.4.0"); "Project Meridian is V1.4.1 now."; the data bar with "47 GB already on this PC" and "1.9 GB to download"; the tick *Keep V1.4.1 so I can come back (1.4 GB)*, below it "Without this, V1.4.1 is gone from this PC." when it is off; at most one notice; *Details*, closed; the buttons.
 
-The notice is the first that applies: a program holds files open (*Check again*); some of it is not available (who has it, *Check again*); not enough space (*Free up space…*, which leads back here); files of the user are in the way (the choice *Keep my copies* or *Replace them*, never decided beforehand); a restore that loses changes; add-ons that will be switched off. *Details* has the notes, the order of the two versions and how it is known, the space it needs, the change in size, where it comes from and how long it takes, and the changed files by kind with their names.
+The notice is the first that applies: a program holds files open (*Check again*); some of it is not available (who has it, *Check again*); not enough space (*Free up space…*, which leads back here); files of the user are in the way (the choice *Keep my copies* or *Replace them*, never decided beforehand; for add-ons [files changed here](#add-ons)); a restore that loses changes; add-ons that will be switched off. *Details* has the notes, the order of the two versions and how it is known, the space it needs, the change in size, where it comes from and how long it takes, and the changed files by kind with their names.
+
+Going back in a folder that a launcher looks after says "Steam may update it again." What cannot be put back is said above the notice.
 
 The main button is a verb: *Update*, *Get it*, *Go back*, *Switch*, *Restore*, *Apply*. `Enter` presses it, except where files of the user would be lost. Pressing it closes the dialog; the page shows the work.
 
@@ -815,6 +827,7 @@ Everything about one person or group is in the "…" of their row, on the offer 
 | *Who is in it…* | a group | the dialog *Group*: the members, "Online" or "Offline" | "What you offer to it, all of them can get." Roles, removing a member and handing over are in here |
 | *Invite people…* | a group, only with the right to | *Someone new* with the group's name | "People in the group see who else is in it, and may get what is offered to it.", then "Send it to one person in a chat. The next one needs a new invitation." What they may do is under *Details*, *Member* at the start |
 | *Leave group…* | a group | "Leave Friday Crew?" | "You get nothing from the group any more, and it nothing from you. Your folders stay as they are." In `danger`. The owner first chooses, in the same question, who looks after it then |
+| *Delete group…* | a group with nobody else in it | "Delete Book club?" | "Invitations to Book club stop working. Your folders stay as they are." In `danger` |
 
 **New group:** "What you offer to a group, everybody in it can get.", a name, *Create group*. It is empty then: "Nobody is in Weekend Builders yet", "Everybody joins with an invitation of their own.", **Invite people…**. Friends cannot be put into a group: each of them has to accept an invitation. **Unblock** makes somebody what they were before.
 
@@ -844,7 +857,7 @@ The focus starts in the first field, otherwise on the main button, and on the wa
 | **Add a folder** | 460 wide, rows of `row` with a tile: *Choose a folder…*, "Or drop it on the window"; *Choose a file…*; *Games found on this PC…*; the folders others offer that have no row on Home, with a disc: "Skyline Racers…", "Season 3, Alex offers it"; *Paste invitation*, "From a friend, copied from a chat". After a folder was chosen: the path with ✕, *Name*, a problem or "This is already in your library." with *Open it*. *Add* closes it: the row on Home shows the first reading; *Stop adding* is ✕ there and forgets the folder |
 | **The decision** | see [above](#the-decision) |
 | **Update interrupted** | see [above](#an-interrupted-update) |
-| **Options for this patch** | *Speed or size*, *Name*, *Notes* |
+| **Options for this patch** | *Speed or size* with what the choice means, *Name of the new version*, *What’s new*, *Done* |
 | **Private files** | once, before the first offer of a folder in which some look private: "2 files look private", their names, "They are offered too, unless you leave them out.", *Review files*, *Cancel*, **Offer anyway** |
 | **Add an add-on** | which folder, if not known; *Choose folder* or *Other ways* (a modified copy, what changed in this folder, an add-on file); then the files by kind with ticks and search, private-looking ones unticked, *Name*, *Add add-on*; then which profile gets it: "It is not switched on yet." |
 | **New, rename, duplicate a profile** | *Name*, and for a new one the add-ons that fit |

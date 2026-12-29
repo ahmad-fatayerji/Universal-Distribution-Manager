@@ -94,7 +94,7 @@ with `cx.stop_propagation()` on the root of such a page if that is not wanted.
 | `pages/friend_lines.rs` | The one line about friends that stands on Home and beside *Offer…*, by what became of an offer |
 | `flows/change/` | What a version, add-on, restore or patch change would do, then doing it. Home, the folder page and *Apply a patch* compare with `Asked` and show `Dialog::Decide` only if there is something to decide; `Dialog::Preview` is the same in one dialog |
 | `flows/on_page.rs` | The seam, the words and the buttons of a job that a page shows itself |
-| `pages/item/` | A folder's page: the tab's commands and its menu (`header.rs`, `keep.rs`), the folder of *Versions* (`pieces.rs`: which situation speaks; `pieces/work.rs`: getting, going back and switching on the page), the other versions below it (`versions/`), and `not_here/` for a folder that somebody offers and that is not on this PC. *Add-ons* (`profiles/`) and *Files* (`files.rs`) give the page a `Part` through `part(room, window, cx)`: what stands in the folder, and its foot |
+| `pages/item/` | A folder's page: the tab's commands and its menu (`header.rs`, `keep.rs`), the folder of *Versions* (`pieces.rs`: which situation speaks; `pieces/work.rs`: getting, going back and switching on the page), the other versions below it (`versions/`), the quiet line about what a program writes into its folder (`own_files.rs`), and `not_here/` for a folder that somebody offers and that is not on this PC. *Add-ons* (`profiles/`) and *Files* (`files.rs`) give the page a `Part` through `part(room, window, cx)`: what stands in the folder, and its foot |
 | `pages/activity/` | Activity: what is going on and what was done, as the rows of one folder |
 | `flows/add_folder.rs` | Every way to add a folder, also offered folders, which lead to their page, and *Paste invitation* |
 | `dialogs/accept_invitation.rs`, `dialogs/invite.rs`, `dialogs/group.rs` | Invitations, which are pasted and copied and never shown, and groups |
@@ -329,7 +329,7 @@ a failure is a `ui::Notice`.
   name that can be changed), `neutral_button`,
   `Toggle`, `DropZone`, `text_input`, `text_area`,
   `FormField` (its fields are 40 high; `date_field`, `answer_option`),
-  `JobProgressBar`, `DataBar` (`.line(..)` puts one sentence below it instead of an
+  `seam::SmallSeam` for running work, `DataBar` (`.line(..)` puts one sentence below it instead of an
   amount for each part).
 - A menu is `ui::menu` with a `MenuRow` for each choice, never the library's, which
   covers its own button. A row that cannot be chosen now is `.off(true)` and says why in
