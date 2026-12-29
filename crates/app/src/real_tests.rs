@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use gpui_kit::test::{TestEventExt as _, TestQueryExt as _};
 use gpui_kit::{AppContext as _, MouseButton, TestAppContext, VisualTestContext};
 use udm_api::{
-    Backend as _, BuildId, CollectionId, CreatePatch, JobKind, JobOutcome, JobState, PatchBase, PatchSummary,
+    Backend as _, BuildId, CollectionId, CreatePatch, JobInfo, JobKind, JobOutcome, JobState, PatchBase, PatchSummary,
     PatchTarget, Preset, RetentionPolicy, UpdateSource,
 };
 use udm_core::Phase;
@@ -52,14 +52,29 @@ async fn open(cx: &mut TestAppContext, t: &TestEngine) -> Real {
     App::over(cx, t.engine.clone(), Start::default(), 1120.0, 900.0).await
 }
 
+/// Of each job. One that leaves the processor to others takes as long as they are busy:
+/// only standing still says that something is wrong.
+fn bytes_done(app: &Real) -> Vec<Option<u64>> {
+    let done = |job: JobInfo| match job.state {
+        JobState::Running(live) | JobState::Paused(live) => Some(live.progress.done_bytes),
+        _ => None,
+    };
+    app.backend.jobs().unwrap_or_default().into_iter().map(done).collect()
+}
+
 /// Lets the engine's threads work until `done` says so.
 #[track_caller]
 fn wait(app: &Real, cx: &mut TestAppContext, what: &str, mut done: impl FnMut(&Real, &mut TestAppContext) -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(180);
+    let end = Instant::now() + Duration::from_secs(900);
+    let (mut last, mut deadline) = (None, end);
     loop {
         cx.run_until_parked();
         if done(app, cx) {
             return;
+        }
+        let bytes = bytes_done(app);
+        if Some(&bytes) != last.as_ref() {
+            (last, deadline) = (Some(bytes), end.min(Instant::now() + Duration::from_secs(180)));
         }
         if Instant::now() >= deadline {
             panic!("waited in vain for {what}: {:?}\non screen: {:?}", app.backend.jobs(), app.labels(cx));

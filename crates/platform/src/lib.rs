@@ -9,6 +9,8 @@ use std::path::{Path, PathBuf};
 use udm_core::{Error, ErrorKind, FileTree, RelPath, Result, TreeFile};
 
 #[cfg(windows)]
+mod com;
+#[cfg(windows)]
 mod direct;
 #[cfg(windows)]
 #[path = "windows.rs"]
@@ -17,6 +19,7 @@ mod sys;
 compile_error!("udm-platform is only implemented for Windows");
 
 mod interrupt;
+pub use com::keep_com;
 pub use interrupt::{catch_interrupts, interrupted};
 pub use sys::{
     FileStamp, file_stamp, free_space, in_background, is_link, keeps_order, local_offset_seconds, lower_priority,

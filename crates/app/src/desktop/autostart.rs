@@ -201,17 +201,19 @@ mod registry {
 
     #[cfg(test)]
     mod tests {
-        use windows::Win32::System::Registry::{REG_BINARY, RegDeleteKeyW, RegDeleteTreeW};
+        use windows::Win32::System::Registry::{REG_BINARY, RegDeleteTreeW};
 
         use super::*;
 
-        /// A key of its own, never the real one, removed however the test ends.
+        /// A key of its own, never the real one, removed however the test ends. It has no
+        /// parent in common with other tests: one that is empty for a moment would be
+        /// removed by one test while another writes below it.
         struct Key(String);
 
         impl Key {
-            fn new() -> Self {
+            fn new(test: &str) -> Self {
                 let nanos = std::time::UNIX_EPOCH.elapsed().expect("a clock").as_nanos();
-                Self(format!(r"Software\UDM-autostart-tests\{}-{nanos}", std::process::id()))
+                Self(format!(r"Software\UDM-autostart-test-{test}-{}-{nanos}", std::process::id()))
             }
 
             fn entry(&self, program: &std::path::Path) -> RunEntry {
@@ -234,11 +236,8 @@ mod registry {
         impl Drop for Key {
             fn drop(&mut self) {
                 let key = HSTRING::from(&self.0);
-                // SAFETY: only ever the key of this test, then its parent if empty.
-                unsafe {
-                    let _ = RegDeleteTreeW(HKEY_CURRENT_USER, &key);
-                    let _ = RegDeleteKeyW(HKEY_CURRENT_USER, w!(r"Software\UDM-autostart-tests"));
-                }
+                // SAFETY: only ever the key of this test.
+                let _ = unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, &key) };
             }
         }
 
@@ -256,7 +255,7 @@ mod registry {
         #[test]
         fn the_entry_is_written_read_and_removed_and_another_copy_is_left_alone() {
             let (_folder, [one, two]) = copies();
-            let key = Key::new();
+            let key = Key::new("entry");
             let (this, other) = (key.entry(&one), key.entry(&two));
             assert_eq!(this.state().expect("read"), StartState::Off);
             this.set(false).expect("nothing to remove");
@@ -280,7 +279,7 @@ mod registry {
         #[test]
         fn what_the_task_manager_turned_off_is_off_until_it_is_turned_on_here() {
             let (_folder, [program, _]) = copies();
-            let key = Key::new();
+            let key = Key::new("note");
             let entry = key.entry(&program);
             entry.set(true).expect("written");
             for (note, state) in [(2, StartState::On), (3, StartState::Off), (6, StartState::On), (7, StartState::Off)]
