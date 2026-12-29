@@ -155,7 +155,7 @@ impl PeoplePanel {
             let line = model::offer_line(offer);
             line_row(SharedString::from(format!("offer-{id}")), offer.name.clone().into(), Some(line.into()), cx)
                 .aria_label(format!("Get this folder: {}", offer.name))
-                .on_click(move |_, window, cx| nav::open_dialog(Dialog::LinkItem { collection: id }, window, cx))
+                .on_click(move |_, window, cx| nav::open_folder(id, window, cx))
                 .test_support()
         });
         Some(part("Shared with you").children(rows))

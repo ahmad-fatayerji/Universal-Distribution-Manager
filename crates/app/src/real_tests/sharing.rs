@@ -87,6 +87,8 @@ async fn a_friend_gets_a_shared_folder_and_then_its_update(ada_cx: &mut TestAppC
     let (ada, ben) = (person("Ada"), person("Ben"));
     let folder = ada.folder("Game", &v1());
     let id = ada.add(&folder);
+    // New folders go where Ben has one.
+    ben.add(&ben.folder("Tools", &Tree::new().file("tool.exe", random_bytes(8, 20_000))));
     let (hers, his) = (open(ada_cx, &ada).await, open(ben_cx, &ben).await);
     befriend((&hers, ada_cx), (&his, ben_cx));
     hers.panel(ada_cx, Panel::People);
@@ -97,17 +99,12 @@ async fn a_friend_gets_a_shared_folder_and_then_its_update(ada_cx: &mut TestAppC
     his.panel(ben_cx, Panel::People);
     wait_to_see(&his, ben_cx, "Get this folder: Game");
     his.click(ben_cx, "Get this folder: Game");
-    let copy = ben.path("Copy");
-    his.input(ben_cx, &copy.display().to_string());
-    wait(&his, ben_cx, "the way on", |app, cx| {
-        cx.executor().advance_clock(Duration::from_millis(300));
-        app.find(cx, "Compare and continue").is_some_and(|button| button.disabled() != Some(true))
-    });
-    his.click(ben_cx, "Compare and continue");
-    wait_for_button(&his, ben_cx, "Get it");
-    assert!(!copy.join("game.exe").exists(), "nothing is downloaded before he agrees");
-    his.click(ben_cx, "Get it");
-    wait_to_see(&his, ben_cx, "Game is now V1");
+    let copy = ben.path("Game");
+    wait_to_see(&his, ben_cx, &format!("Goes to {}", copy.display()));
+    wait_for_button(&his, ben_cx, "Get V1");
+    assert!(!copy.exists(), "nothing is made or downloaded before he agrees");
+    his.click(ben_cx, "Get V1");
+    wait_to_see(&his, ben_cx, "Offer V1 to a friend");
     assert_folder(&copy, &v1());
 
     // What Ada changes reaches him once she shares it, and not before.

@@ -18,7 +18,7 @@ use udm_api::{
     TransactionId, VersionInfo,
 };
 
-pub(super) use self::next::next_version;
+pub(super) use self::next::{beside_words, get_label, next_version, refuse_button};
 pub(super) use self::work::{Work, is_change};
 use super::versions::date_line;
 use super::{Below, ItemPage, Surface, faint_logo, words};

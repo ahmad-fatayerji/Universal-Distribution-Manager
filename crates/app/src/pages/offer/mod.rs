@@ -76,7 +76,6 @@ pub struct OfferPage {
     my_name: Entity<InputState>,
     coming: Option<Coming>,
     file: Option<FileFor>,
-    choosing_version: bool,
     /// Something was asked for, and the answer is out.
     asking: Option<Task<()>>,
     awaited: Option<Awaited>,
@@ -157,7 +156,6 @@ impl OfferPage {
             my_name,
             coming: None,
             file: None,
-            choosing_version: false,
             asking: None,
             awaited: None,
             failure: None,

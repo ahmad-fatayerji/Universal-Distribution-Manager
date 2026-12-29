@@ -212,6 +212,9 @@ impl Backend for Engine {
     fn inspect_path(&self, path: &Path) -> Result<FolderSuggestion> {
         items::add::inspect_path(&self.inner, path)
     }
+    fn free_space(&self, path: &Path) -> Result<u64> {
+        udm_platform::free_space(path)
+    }
     fn add_folder(&self, request: AddFolder) -> Result<(CollectionId, JobId)> {
         items::add::add_folder(&self.inner, request)
     }

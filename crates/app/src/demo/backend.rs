@@ -42,7 +42,11 @@ impl Backend for DemoBackend {
             let already_added = s.items.iter().find(|i| i.info.path == path).map(|i| i.info.id);
             // The sample world has no disk: the name says what would be there.
             let name = title_of(path).to_lowercase();
-            if already_added.is_none() && (text.contains("missing") || text.contains("nowhere")) {
+            // Nor is anything where a folder that somebody shares could go.
+            let to_come = s.shared.iter().any(|shared| {
+                name.starts_with(&shared.name.to_lowercase()) && shared.suggested_match.as_deref() != Some(path)
+            });
+            if already_added.is_none() && (to_come || text.contains("missing") || text.contains("nowhere")) {
                 return Err(Error::new(ErrorKind::NotFound, "nothing at this path"));
             }
             Ok(FolderSuggestion {
@@ -55,6 +59,10 @@ impl Backend for DemoBackend {
                 suggested_exclusions: vec!["*.log".into(), "saves/**".into()],
             })
         })
+    }
+
+    fn free_space(&self, path: &Path) -> Result<u64> {
+        self.read(|_| Ok(if path.starts_with("E:/") { 12 * GB } else { 212 * GB }))
     }
 
     fn add_folder(&self, request: AddFolder) -> Result<(CollectionId, JobId)> {

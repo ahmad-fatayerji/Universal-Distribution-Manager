@@ -111,7 +111,6 @@ async fn the_keyboard_reaches_everything_in_the_panel(cx: &mut TestAppContext) {
         app.press(cx, "escape");
         assert!(!app.has_dialog(cx));
     };
-    opened(&app, cx, "Following Robin: Project Meridian", 1, "Compare and continue");
     opened(&app, cx, "Enter invitation…", 1, "Create group");
     opened(&app, cx, "Enter invitation…", 2, "Leave group…");
     // What is in a menu is reached too.
@@ -120,6 +119,11 @@ async fn the_keyboard_reaches_everything_in_the_panel(cx: &mut TestAppContext) {
         app.press(cx, key);
     }
     assert!(!app.friends().iter().any(|friend| friend.blocked), "Unblock is the first entry");
+    // A folder that is shared with you has a page of its own.
+    app.tab_to(cx, "Following Robin: Project Meridian");
+    app.press(cx, "tab");
+    app.press(cx, "enter");
+    assert!(app.labels(cx).iter().any(|label| label.starts_with("Goes to ")), "{:?}", app.labels(cx));
 }
 
 #[gpui_kit::test]
@@ -473,12 +477,6 @@ async fn a_share_that_fails_keeps_the_form(cx: &mut TestAppContext) {
     assert_eq!(app.item(hollow).shared_with.len(), 1);
 }
 
-/// Lets the dialog look at the folder that was typed.
-fn look(cx: &mut TestAppContext) {
-    cx.executor().advance_clock(std::time::Duration::from_millis(300));
-    cx.run_until_parked();
-}
-
 #[gpui_kit::test]
 async fn who_has_access_is_said_and_only_others_can_be_added(cx: &mut TestAppContext) {
     let app = open(cx, DemoState::Full).await;
@@ -524,50 +522,4 @@ async fn looking_at_the_files_keeps_what_was_typed(cx: &mut TestAppContext) {
     assert!(!app.has_dialog(cx));
     app.dialog(cx, Dialog::Share { item: hollow, with: Vec::new() });
     assert!(!app.is_disabled(cx, "Share version"), "and again after the Files tab");
-}
-
-#[gpui_kit::test]
-async fn a_shared_folder_needs_a_place_and_then_shows_the_preview(cx: &mut TestAppContext) {
-    let app = open(cx, DemoState::Full).await;
-    let offer = app.backend.shared_items().expect("offers")[1].clone();
-    let count = app.backend.library().expect("library").len();
-    app.dialog(cx, Dialog::LinkItem { collection: offer.collection });
-    assert!(app.is_disabled(cx, "Compare and continue"), "no folder chosen");
-    // The field for it has the focus.
-    app.input(cx, "Pictures");
-    assert!(app.is_disabled(cx, "Compare and continue"), "not a full path");
-    app.press(cx, "ctrl-a");
-    app.input(cx, "D:\\Pictures\\Sam");
-    look(cx);
-    assert!(app.is_disabled(cx, "Compare and continue"), "that folder has files");
-    app.press(cx, "ctrl-a");
-    app.input(cx, "D:\\Pictures\\new");
-    look(cx);
-    app.click(cx, "Compare and continue");
-    assert_eq!(app.backend.library().expect("library").len(), count + 1);
-    assert!(app.has_dialog(cx), "the preview asks before anything is downloaded");
-}
-
-#[gpui_kit::test]
-async fn a_folder_that_looks_right_is_only_used_when_somebody_says_so(cx: &mut TestAppContext) {
-    let app = open(cx, DemoState::Full).await;
-    let offer = app.backend.shared_items().expect("offers")[0].clone();
-    let suggested = offer.suggested_match.expect("a suggestion");
-    app.dialog(cx, Dialog::LinkItem { collection: offer.collection });
-    assert!(app.is_disabled(cx, "Compare and continue"), "a suggestion is not a choice");
-    app.click(cx, &suggested.display().to_string());
-    assert!(app.is_disabled(cx, "Compare and continue"), "which of the two versions is not for the app to say");
-    app.click(cx, "0.8");
-    assert!(!app.is_disabled(cx, "Compare and continue"));
-    app.click(cx, "Another folder I already have");
-    app.input(cx, "D:\\Games\\Other");
-    look(cx);
-    assert!(!app.is_disabled(cx, "Compare and continue"), "typing goes into the field");
-    app.click(cx, &suggested.display().to_string());
-    app.click(cx, "Details: more choices");
-    app.click(cx, "Tell me when Alex shares a new version");
-    app.click(cx, "Compare and continue");
-    let item = app.item(offer.collection);
-    assert_eq!(item.item.path, suggested);
-    assert_eq!(item.following.map(|f| f.mode), Some(FollowMode::Notify));
 }

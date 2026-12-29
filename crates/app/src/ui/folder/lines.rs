@@ -59,7 +59,7 @@ impl Lines {
 
     /// The buttons and the words beside them, from left to right.
     pub fn action(mut self, controls: impl IntoIterator<Item = AnyElement>) -> Self {
-        let row = div().flex().flex_wrap().min_h(dp(44.0)).items_center().gap_x(dp(16.0)).gap_y(dp(8.0));
+        let row = div().flex().flex_wrap().min_h(dp(44.0)).items_center().gap_x(dp(12.0)).gap_y(dp(8.0));
         self.action = Some(row.children(controls).into_any_element());
         self
     }

@@ -1,7 +1,6 @@
 //! The offer page as it looks: who it goes to upper left, the version lower right,
 //! and the foot, which says every state once.
 
-use gpui_kit::TestSupportExt as _;
 use gpui_kit::assets::IconName;
 use gpui_kit::*;
 use udm_api::{BuildId, Offer, OfferState, format};
@@ -17,11 +16,11 @@ use crate::store::Loadable;
 use crate::theme::{TextRole as _, dp, tokens};
 use crate::ui::folder::lines::version_name;
 use crate::ui::folder::{FolderSurface, Lines, OFFER, Piece};
-use crate::ui::menu::{MenuItem, MenuRow, menu_below};
+use crate::ui::menu::{MenuItem, MenuRow, name_menu};
 use crate::ui::page::{Foot, PageFrame};
 use crate::ui::room::Room;
 use crate::ui::seam::SeamState;
-use crate::ui::{ErrorNotice, icon, neutral_button, quiet_button, text_input};
+use crate::ui::{ErrorNotice, neutral_button, quiet_button, text_input};
 
 /// What the main button does.
 #[derive(Clone, Copy, PartialEq)]
@@ -267,31 +266,12 @@ impl OfferPage {
             && !self.is_asking()
             && !self.is_off_with_friends(cx);
         let choices = if free { self.choices(cx) } else { Vec::new() };
-        let name = div().flex().min_w_0().items_center().gap(dp(14.0));
-        let name = name.child(version_name(shown.clone(), room).min_w_0().truncate().text_color(ink));
+        let name = version_name(shown.clone(), room).min_w_0().truncate().text_color(ink);
         let name = if choices.len() > 1 {
             let page = cx.entity();
-            let (opened, chooser) = (page.clone(), page);
-            let button = name
-                .id("choose-version")
-                .role(Role::Button)
-                .aria_label(format!("Version: {shown}"))
-                .tab_index(0)
-                .px(dp(10.0))
-                .ml(dp(-10.0))
-                .rounded(px(10.0))
-                .cursor_pointer()
-                .hover(move |s| s.bg(t.hover))
-                .focus_visible(move |s| s.shadow(t.focus_ring_inside()))
-                .child(icon(IconName::ChevronDown, 14.0, t.fg_muted).flex_none())
-                .on_click(cx.listener(|page, _, _, cx| {
-                    page.choosing_version = true;
-                    cx.notify();
-                }))
-                .test_support();
             let entries = move |_: &mut App| {
                 let row = |(choice, title, date): &(BuildId, String, String)| {
-                    let (page, choice) = (chooser.clone(), *choice);
+                    let (page, choice) = (page.clone(), *choice);
                     let choose = move |window: &mut Window, cx: &mut App| {
                         page.update(cx, |page, cx| page.choose_version(choice, window, cx));
                     };
@@ -299,14 +279,7 @@ impl OfferPage {
                 };
                 choices.iter().map(row).collect()
             };
-            let changed = move |open: bool, _: &mut Window, cx: &mut App| {
-                opened.update(cx, |page, cx| {
-                    page.choosing_version = open;
-                    cx.notify();
-                });
-            };
-            menu_below("versions-to-offer", button, self.choosing_version, changed, entries, window, cx)
-                .into_any_element()
+            name_menu("choose-version", format!("Version: {shown}"), name, entries, window, cx)
         } else {
             name.into_any_element()
         };
@@ -356,7 +329,7 @@ impl OfferPage {
     }
 
     fn choose_version(&mut self, build: BuildId, window: &mut Window, cx: &mut Context<Self>) {
-        (self.wanted, self.choosing_version) = (Some(build), false);
+        self.wanted = Some(build);
         self.failure = None;
         self.learnt(window, cx);
     }

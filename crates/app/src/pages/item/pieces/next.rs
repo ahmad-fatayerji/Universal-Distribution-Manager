@@ -1,6 +1,8 @@
 //! The new piece at rest: the version that could come next, from whom, and what
 //! getting it takes.
 
+use gpui_kit::component::button::Button;
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use udm_api::{
     Availability, CollectionId, IncomingOffer, IncomingState, LibraryItem, OfferAnswer, OfferedFolder, Presence,
@@ -74,7 +76,7 @@ fn order_sentence(relationship: Relationship) -> Option<&'static str> {
 }
 
 /// What the button says, and all of what it stands for.
-pub(super) fn get_label(version: &VersionInfo, verb: &str, on: &str) -> (String, String) {
+pub(in super::super) fn get_label(version: &VersionInfo, verb: &str, on: &str) -> (String, String) {
     let whole = format!("{verb} {on}{}", version.title());
     match &version.title {
         Some(title) if title.chars().count() <= BUTTON_NAME => (whole.clone(), whole),
@@ -97,13 +99,9 @@ fn price(version: &VersionInfo, offered: bool) -> String {
 }
 
 /// *Not now*: asks nothing, and says what happened once it has.
-pub(in super::super) fn not_now(
-    offer: &IncomingOffer,
-    still: &'static str,
-    cx: &App,
-) -> gpui_kit::component::button::Button {
+fn not_now(offer: &IncomingOffer, still: &'static str, alone: bool, cx: &App) -> Button {
     let (id, who) = (offer.id, offer.from.name.clone());
-    quiet_button("not-now", None, "Not now", cx).on_click(move |_, window, cx| {
+    refuse_button(alone, cx).on_click(move |_, window, cx| {
         let told = format!("{who} is told: not now. {still}");
         perform_then(
             window,
@@ -112,6 +110,11 @@ pub(in super::super) fn not_now(
             move |(), window, cx| nav::report(told, window, cx),
         );
     })
+}
+
+/// Its words begin on the text line where no button is before it.
+pub(in super::super) fn refuse_button(alone: bool, cx: &App) -> Button {
+    quiet_button("not-now", None, "Not now", cx).when(alone, |button| button.ml(dp(-12.0)))
 }
 
 impl ItemPage {
@@ -176,7 +179,8 @@ impl ItemPage {
                 }
             }))
         });
-        let refuse = offer.filter(|_| !turned_down).map(|offer| not_now(offer, "You can still get it here.", cx));
+        let refuse =
+            offer.filter(|_| !turned_down).map(|offer| not_now(offer, "You can still get it here.", get.is_none(), cx));
         let beside = match here {
             true => Some("On this PC".to_string()),
             false if offline => None,
@@ -192,7 +196,7 @@ impl ItemPage {
 
 /// Words at the end of a row of buttons. They are set back by the same as a quiet
 /// button before them stands out.
-pub(super) fn beside_words(text: impl Into<SharedString>, cx: &App) -> AnyElement {
+pub(in super::super) fn beside_words(text: impl Into<SharedString>, cx: &App) -> AnyElement {
     muted(text, cx).min_h(dp(22.0)).into_any_element()
 }
 

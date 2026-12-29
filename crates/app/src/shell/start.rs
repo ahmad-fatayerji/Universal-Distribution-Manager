@@ -88,7 +88,10 @@ impl Start {
         cx.spawn_in(window, async move |shell, cx| {
             let (place, dialog) = cx
                 .background_spawn(async move {
-                    let item = backend.library().ok().and_then(|library| library.get(self.item).map(|item| item.id));
+                    // Behind the folders of the library come those that friends share.
+                    let library = backend.library().unwrap_or_default().into_iter().map(|item| item.id);
+                    let shared = backend.shared_items().unwrap_or_default().into_iter().map(|item| item.collection);
+                    let item = library.chain(shared).nth(self.item);
                     let wanted = self.tab.as_deref();
                     let tab = wanted.and_then(ItemTab::parse).unwrap_or_default();
                     let place = item.filter(|_| wants_item).map(|id| Place::Folder { id, tab });
@@ -124,7 +127,6 @@ pub const DIALOG_NAMES: &[&str] = &[
     "accept-invitation",
     "group",
     "new-group",
-    "link-item",
     "cleanup",
     "shortcuts",
 ];
@@ -166,7 +168,6 @@ fn resolve_dialog(
         "accept-invitation" => Dialog::AcceptInvitation { text: None },
         "group" => Dialog::Group { id: backend.groups().ok()?.first().map(|g| g.id) },
         "new-group" => Dialog::Group { id: None },
-        "link-item" => Dialog::LinkItem { collection: backend.shared_items().ok()?.first()?.collection },
         "cleanup" => Dialog::cleanup(None),
         "shortcuts" => Dialog::Shortcuts,
         _ => return None,

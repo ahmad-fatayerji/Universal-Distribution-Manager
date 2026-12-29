@@ -4,6 +4,7 @@
 mod files;
 mod header;
 mod keep;
+mod not_here;
 mod notice;
 mod pieces;
 mod profiles;
@@ -21,8 +22,9 @@ use gpui_kit::assets::IconName as Icons;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::input::InputState;
 use gpui_kit::*;
-use udm_api::{CollectionId, FriendVersion, ItemDetail, JobInfo, LibraryItem, PackageInfo};
+use udm_api::{BuildId, CollectionId, FriendVersion, ItemDetail, JobInfo, LibraryItem, PackageInfo, UpdateSource};
 
+use self::not_here::{Linked, NotHere};
 use self::pieces::{Work, is_change};
 use self::profiles::ProfilesTab;
 use self::versions::VersionsTab;
@@ -139,6 +141,10 @@ pub struct ItemPage {
     picking: Option<Task<()>>,
     /// Getting a version, going back and the like.
     work: Work,
+    /// The folder is not in the library, but somebody offers it.
+    not_here: Option<(Entity<NotHere>, [Subscription; 2])>,
+    /// What to get as soon as the library has the folder.
+    wanted: Option<BuildId>,
     _subscriptions: [Subscription; 4],
 }
 
@@ -169,7 +175,7 @@ impl ItemPage {
             },
         );
         let _subscriptions = [
-            cx.subscribe_in(&store, window, |page, store, event: &StoreEvent, _, cx| {
+            cx.subscribe_in(&store, window, |page, store, event: &StoreEvent, window, cx| {
                 match event {
                     StoreEvent::Job(job) => {
                         if store.read(cx).job(*job).is_some_and(|job| job.collection == Some(page.id)) {
@@ -184,10 +190,12 @@ impl ItemPage {
                     // What a check found, and what is shown of friends.
                     StoreEvent::Jobs | StoreEvent::People => {
                         page.follow_work(cx);
+                        page.look_whether_here(window, cx);
                         return cx.notify();
                     }
                     StoreEvent::Settings => return cx.notify(),
-                    StoreEvent::Library => {}
+                    StoreEvent::Library => page.look_whether_here(window, cx),
+                    StoreEvent::Sharing => return page.look_whether_here(window, cx),
                     _ => return,
                 }
                 // Loaded again for another reason, e.g. "Try again". Changes of
@@ -227,8 +235,11 @@ impl ItemPage {
             rename: None,
             picking: None,
             work: Work::default(),
+            not_here: None,
+            wanted: None,
             _subscriptions,
         };
+        page.look_whether_here(window, cx);
         page.show(tab, window, cx);
         page
     }
@@ -280,8 +291,39 @@ impl ItemPage {
         }
     }
 
+    /// A folder that is not in the library has a page if somebody offers it. Once it
+    /// is, the page goes on with getting what was wanted.
+    fn look_whether_here(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let store = crate::app::store(cx);
+        let store = store.read(cx);
+        if store.item(self.id).is_some() {
+            self.not_here = None;
+            if let Some(build) = self.wanted.take() {
+                self.start(UpdateSource::Version { item: self.id, build }, window, cx);
+            }
+            return;
+        }
+        let is_offered = store.people().incoming.iter().any(|offer| offer.item == self.id)
+            || store.shared_items().iter().any(|shared| shared.collection == self.id);
+        if self.not_here.is_none() && is_offered && store.library().ready().is_some() {
+            let id = self.id;
+            let page = cx.new(|cx| NotHere::new(id, window, cx));
+            let linked = cx.subscribe_in(&page, window, |page, _, Linked(build), window, cx| {
+                page.wanted = Some(*build);
+                page.look_whether_here(window, cx);
+            });
+            let changed = cx.observe(&page, |_, _, cx| cx.notify());
+            self.not_here = Some((page, [linked, changed]));
+            cx.notify();
+        }
+    }
+
     /// The page of a folder that is not in the library, or not yet read.
-    fn absent(&mut self, cx: &mut Context<Self>) -> PageFrame {
+    fn absent(&mut self, window: &mut Window, cx: &mut Context<Self>) -> PageFrame {
+        if let Some((page, _)) = &self.not_here {
+            let room = Room::of(window);
+            return page.update(cx, |page, cx| page.page(&room, window, cx));
+        }
         let store = crate::app::store(cx);
         let content = match store.read(cx).library() {
             Loadable::Loading => SkeletonRows::new(3).into_any_element(),
@@ -309,7 +351,7 @@ impl ItemPage {
 impl Render for ItemPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(item) = crate::app::store(cx).read(cx).item(self.id).cloned() else {
-            return self.absent(cx).focus(&self.resting).into_any_element();
+            return self.absent(window, cx).focus(&self.resting).into_any_element();
         };
         let room = Room::of(window);
         let commands = self.commands(&item, &room, window, cx);

@@ -456,7 +456,7 @@ impl RenderOnce for FolderSurface {
 /// much of the old piece stays free beside it.
 fn beside_seam(room: &Room) -> (f32, f32) {
     let past = if room.tight() { 92.0 } else { 112.0 };
-    (if room.narrow() { 64.0 } else { past }, 48.0)
+    (if room.narrow() { 72.0 } else { past }, 48.0)
 }
 
 /// A list in a piece: from edge to edge, and clear of the seam.

@@ -417,6 +417,51 @@ pub fn menu_below(
     popover(id.into(), false, entries, changed, window, cx).trigger(Below(what.into_any_element())).open(open)
 }
 
+/// A name in a piece of the folder that can be changed: it has a chevron, and a
+/// click or `Enter` on it opens the choices below it. `spoken` says what it names.
+pub fn name_menu(
+    id: &'static str,
+    spoken: impl Into<SharedString>,
+    name: impl IntoElement,
+    entries: impl Fn(&mut App) -> Vec<MenuItem> + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let t = tokens(cx);
+    let open = window.use_keyed_state(ElementId::from((ElementId::from(id), "open")), cx, |_, _| false);
+    let (opened, changed) = (open.clone(), open.clone());
+    let set = |open: &Entity<bool>, to: bool, cx: &mut App| {
+        open.update(cx, |open, cx| {
+            *open = to;
+            cx.notify();
+        });
+    };
+    let button = div()
+        .id(id)
+        .role(Role::Button)
+        .aria_label(spoken)
+        .tab_index(0)
+        .flex()
+        .min_w_0()
+        .items_center()
+        .gap(dp(14.0))
+        .px(dp(10.0))
+        .ml(dp(-10.0))
+        .rounded(px(10.0))
+        .cursor_pointer()
+        .hover(move |s| s.bg(t.hover))
+        .focus_visible(move |s| s.shadow(t.focus_ring_inside()))
+        .child(div().min_w_0().child(name))
+        .child(icon(IconName::ChevronDown, 14.0, t.fg_muted).flex_none())
+        .on_click(move |_, _, cx| set(&opened, true, cx))
+        .test_support();
+    let changed = move |open: bool, _: &mut Window, cx: &mut App| set(&changed, open, cx);
+    let open = *open.read(cx);
+    // As wide as the name, not as the piece.
+    let button = div().flex().min_w_0().child(button);
+    menu_below((ElementId::from(id), "menu"), button, open, changed, entries, window, cx).into_any_element()
+}
+
 fn popover(
     id: ElementId,
     commands: bool,

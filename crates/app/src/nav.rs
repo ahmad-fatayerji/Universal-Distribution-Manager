@@ -189,9 +189,6 @@ pub enum Dialog {
     Group {
         id: Option<GroupId>,
     },
-    LinkItem {
-        collection: CollectionId,
-    },
     Cleanup {
         item: Option<CollectionId>,
         /// The update that had too little room. It is shown again afterwards.

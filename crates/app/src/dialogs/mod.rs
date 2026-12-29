@@ -5,7 +5,6 @@ pub mod accept_invitation;
 pub mod cleanup;
 pub mod group;
 pub mod invite;
-pub mod link_item;
 pub mod relate;
 pub mod settings;
 pub mod share;
@@ -166,7 +165,6 @@ pub fn open(dialog: Dialog, window: &mut Window, cx: &mut App) -> Opened {
         Dialog::Invite { group } => show!(invite::InviteDialog, group),
         Dialog::AcceptInvitation { text } => show!(accept_invitation::AcceptInvitationDialog, text),
         Dialog::Group { id } => show!(group::GroupDialog, id),
-        Dialog::LinkItem { collection } => show!(link_item::LinkItemDialog, collection),
         Dialog::Cleanup { item, back_to } => show!(cleanup::CleanupDialog, item, back_to),
         Dialog::Shortcuts => show!(shortcuts::ShortcutsDialog),
         Dialog::Settings(section) => show!(settings::SettingsDialog, section),

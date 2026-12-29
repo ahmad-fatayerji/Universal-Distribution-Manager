@@ -14,6 +14,8 @@ pub trait Backend: Send + Sync + 'static {
     /// Quick look at a path the user picked: suggested name, detected launcher,
     /// whether it is already in the library. Does not scan content.
     fn inspect_path(&self, path: &Path) -> Result<FolderSuggestion>;
+    /// How much is free on the drive of a path, which need not exist yet.
+    fn free_space(&self, path: &Path) -> Result<u64>;
     /// Registers in place and starts the first scan. Moves and copies nothing.
     fn add_folder(&self, request: AddFolder) -> Result<(CollectionId, JobId)>;
     fn rename_item(&self, id: CollectionId, name: &str) -> Result<()>;
