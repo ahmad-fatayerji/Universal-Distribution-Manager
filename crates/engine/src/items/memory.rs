@@ -33,6 +33,8 @@ pub(super) struct Memory {
     pub gone: bool,
     /// An update of this folder waits for a decision. `None` until looked at.
     pub interrupted: Option<bool>,
+    /// Held while looking at that.
+    pub looking: Arc<Mutex<()>>,
 }
 
 #[derive(Default)]

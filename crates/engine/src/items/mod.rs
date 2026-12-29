@@ -229,11 +229,19 @@ pub(crate) fn including_installed(engine: &Inner, item: &ItemRecord, rules: Scop
 /// True while an interrupted update of this folder waits for a decision. For
 /// callers that have the folder.
 pub(crate) fn needs_recovery(engine: &Inner, item: &ItemRecord) -> bool {
-    if let Some(known) = engine.items.with(item.id(), |memory| memory.interrupted) {
+    let known = || engine.items.with(item.id(), |memory| memory.interrupted);
+    if let Some(known) = known() {
         return known;
     }
     if !item.is_present() {
         return false;
+    }
+    // Looking locks the folder. Two at once would take each other for another
+    // program at work.
+    let looking = engine.items.with(item.id(), |memory| memory.looking.clone());
+    let _turn = looking.lock();
+    if let Some(known) = known() {
+        return known;
     }
     let found = match udm_transactions::interrupted(item.root()) {
         Ok(found) => found.is_some(),
