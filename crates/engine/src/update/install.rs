@@ -258,6 +258,9 @@ fn begin(engine: &Inner, prepared: &Prepared, keep_previous: bool, downloads: bo
     // Also when nothing is missing any more: that is because it was downloaded.
     intent.has_downloads |= resumed.as_ref().is_some_and(|old| old.intent.has_downloads);
     let transaction = resumed.map_or_else(TransactionId::new, |old| old.transaction);
+    if let Some(item) = &target.item {
+        items::remember_given(engine, item, &target.applied, &target.composed)?;
+    }
     engine.db.batch(|| {
         engine.db.put_manifest(&target.base)?;
         engine.db.put_manifest(&target.applied)?;

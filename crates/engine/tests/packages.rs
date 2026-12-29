@@ -252,6 +252,50 @@ fn a_profile_in_use_by_an_update_cannot_be_deleted() {
     }
 }
 
+#[test]
+fn what_an_add_on_brought_never_becomes_part_of_the_game() {
+    let t = TestEngine::new();
+    let one = version(1);
+    let id = item(&t, &one);
+    let package = import(&t, id, "Extra", PackageSource::Folder(t.folder("overlay", &overlay())));
+    let with = t.engine.create_profile(id, "Modded", &[package]).unwrap();
+    switch(&t, id, Some(with));
+
+    // The add-on's program writes its own settings, and something writes over
+    // the file that it replaced. The game updates a file of its own.
+    let folder = t.path("App");
+    fs::write(folder.join("mods/extra.dat"), "my settings").unwrap();
+    fs::write(folder.join("app.exe"), "patched since").unwrap();
+    fs::write(folder.join("common.dat"), "new content").unwrap();
+    t.done(t.engine.scan(id).unwrap());
+    let expected = one.clone().file("common.dat", b"new content".to_vec());
+    assert_eq!(t.item(id).version.unwrap().build, build(&expected), "the version has neither of the two");
+    t.wait_status(id, &ItemStatus::Ready);
+    let now = modded(expected.clone())
+        .file("mods/extra.dat", b"my settings".to_vec())
+        .file("app.exe", b"patched since".to_vec());
+    assert!(!profile(&t, id, with).needs_apply, "there is nothing to apply");
+
+    // Switching the same add-on again leaves them.
+    switch(&t, id, Some(with));
+    assert_folder(&folder, &now);
+    t.wait_status(id, &ItemStatus::Ready);
+
+    // What is changed stays in an add-on that is made of the folder's changes.
+    let mine = import(&t, id, "Mine", PackageSource::CurrentChanges);
+    let info = t.engine.packages(id).unwrap().into_iter().find(|p| p.id == mine).unwrap();
+    assert_eq!((info.added, info.replaced, info.removed), (1, 1, 0));
+
+    // Switching off says what would be lost, and keeps it if asked to.
+    let off = preview(&t, UpdateSource::Profile { item: id, profile: None });
+    let asked: Vec<_> = off.conflicts.iter().map(|conflict| conflict.path.to_string()).collect();
+    assert_eq!(asked, ["app.exe", "mods/extra.dat"]);
+    let job = t.engine.install(request(&off, false, udm_api::ConflictChoice::Overwrite)).unwrap();
+    t.done(job);
+    assert_folder(&folder, &expected);
+    t.wait_status(id, &ItemStatus::Ready);
+}
+
 /// The game with files that it writes itself.
 fn played() -> Tree {
     version(1).file("users/save.dat", b"level 1".to_vec()).file("users/settings.lua", b"volume=5".to_vec())

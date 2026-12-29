@@ -13,7 +13,7 @@ use udm_core::{BuildId, CollectionId, ErrorKind, JobId, Phase};
 use udm_engine::testing::{TestEngine, wait_for};
 
 use crate::dice::Dice;
-use crate::expected::{Expected, Files, Goal, build_of};
+use crate::expected::{Expected, Files, Goal, Kind, build_of};
 
 pub struct Item {
     pub id: CollectionId,
@@ -144,8 +144,8 @@ impl World {
                 let members: Vec<_> = profile.packages.iter().map(|member| (member.package, member.enabled)).collect();
                 assert_eq!(members, expected.members, "the add-ons of {}", expected.name);
                 assert_eq!(profile.is_active, item.expected.active == Some(profile.id));
-                let gives = item.expected.goal(&item.expected.base, Some(profile.id)).applied;
-                assert_eq!(profile.needs_apply, profile.is_active && gives != item.expected.applied);
+                let gives = item.expected.goal(Kind::Switch, &item.expected.base, Some(profile.id)).composed;
+                assert_eq!(profile.needs_apply, profile.is_active && gives != item.expected.gave);
             }
         }
         assert!(self.test.engine.interrupted_updates().unwrap().is_empty());
@@ -326,7 +326,8 @@ impl World {
                 let files = self.items[at].known[&build].clone();
                 let preview = self.preview(UpdateSource::Version { item: id, build }).unwrap();
                 assert_eq!((preview.unavailable_bytes, preview.download_bytes), (0, 0), "{build} is here");
-                let goal = self.items[at].expected.goal(&files, self.items[at].expected.active);
+                let expected = &self.items[at].expected;
+                let goal = expected.goal(Kind::Version, &files, expected.active);
                 self.note(format!("  back to {build}"));
                 self.items[at].expected.install(&goal);
                 let request =

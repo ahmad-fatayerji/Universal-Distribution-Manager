@@ -11,7 +11,7 @@ use udm_core::testkit::{Tree, random_bytes};
 use udm_core::{ErrorKind, JobId, PackageId, ProfileId};
 use udm_engine::testing::wait_for;
 
-use crate::expected::{Files, Goal, Profile, build_of, difference};
+use crate::expected::{Files, Goal, Kind, Profile, build_of, difference};
 use crate::world::{Trouble, World};
 
 /// Few names, so that versions, add-ons and the user meet at the same files.
@@ -247,7 +247,7 @@ impl World {
         fs::remove_dir_all(new_folder).unwrap();
         let shown = self.preview(UpdateSource::Patch { file: file.clone(), folder: self.items[at].folder.clone() });
         let expected = &self.items[at].expected;
-        let goal = expected.goal(&new, expected.active);
+        let goal = expected.goal(Kind::Version, &new, expected.active);
         if new.keys().all(|path| expected.is_tracked(path)) {
             let preview = shown.unwrap();
             if !self.is_installed(at, &preview, &goal) {
@@ -271,7 +271,7 @@ impl World {
         self.note(format!("{at}: back to {build}, {availability:?}"));
         let item = &self.items[at];
         let files = item.known[&build].clone();
-        let goal = item.expected.goal(&files, item.expected.active);
+        let goal = item.expected.goal(Kind::Version, &files, item.expected.active);
         let preview = self.preview(UpdateSource::Version { item: item.id, build }).unwrap();
         if self.is_installed(at, &preview, &goal) {
             return;
@@ -288,12 +288,7 @@ impl World {
         self.note(format!("{at}: undo changes"));
         let item = &self.items[at];
         let expected = &item.expected;
-        let goal = Goal {
-            base: expected.base.clone(),
-            applied: expected.applied.clone(),
-            active: expected.active,
-            switched_off: Vec::new(),
-        };
+        let goal = expected.undo();
         let preview = self.preview(UpdateSource::Restore { item: item.id }).unwrap();
         self.compare(at, &preview, &goal);
         assert!(preview.unavailable_bytes == 0 || !item.expected.is_intact());
@@ -324,7 +319,7 @@ impl World {
                 (all, PackageSource::ModifiedCopy(there))
             }
             _ => {
-                let mut changed = expected.base_behind(&expected.found());
+                let mut changed = expected.without_add_ons(&expected.found());
                 changed.retain(|path, _| !expected.own.contains(path));
                 let mut all: BTreeMap<_, _> = expected.base.keys().map(|path| (path.clone(), None)).collect();
                 all.extend(changed.into_iter().map(|(path, bytes)| (path, Some(bytes))));
@@ -416,7 +411,7 @@ impl World {
         self.note(format!("{at}: switch to {profile:?}"));
         let preview = self.preview(UpdateSource::Profile { item: id, profile }).unwrap();
         let expected = &self.items[at].expected;
-        let goal = expected.goal(&expected.base, profile);
+        let goal = expected.goal(Kind::Switch, &expected.base, profile);
         self.compare(at, &preview, &goal);
         if preview.unavailable_bytes == 0 {
             self.install(at, &preview, &goal);

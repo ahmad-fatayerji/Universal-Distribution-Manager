@@ -10,7 +10,7 @@ use udm_core::{BuildId, CollectionId, DeviceId, ErrorKind, Manifest, OpContext, 
 use udm_manifest::{CacheEntry, ScanCache, ScanOptions};
 use udm_storage::{Device, VersionEvent};
 
-use super::record::{Cause, NewState, base_from_scan, record_state};
+use super::record::{Cause, NewState, base_from_scan, record_state, still_given};
 use super::{add, find, notes, observe, scan};
 use crate::jobs::{self, JobSpec};
 use crate::keeping::tests::{Switch, switch};
@@ -394,10 +394,26 @@ fn a_folder_changed_under_add_ons_keeps_their_originals_in_the_base() {
         Tree::new().file("replaced", "original").file("removed", "gone later").file("kept", "2").file("new", "n");
     assert_eq!(result, manifest(&expected));
 
-    // Where the folder no longer has the add-on's content, the folder counts.
-    let found = Tree::new().file("replaced", "patched by launcher").file("removed", "back").file("kept", "1");
+    // What a program wrote over the add-on's files is not the version's either.
+    // A file that an add-on removed and that is back is.
+    let found = Tree::new()
+        .file("replaced", "patched since")
+        .file("added", "its own settings")
+        .file("removed", "back")
+        .file("kept", "1");
     let result = base_from_scan(&manifest(&found), &manifest(&applied), &manifest(&base), &scope).unwrap();
-    assert_eq!(result, manifest(&found));
+    let expected = Tree::new().file("replaced", "original").file("removed", "back").file("kept", "1");
+    assert_eq!(result, manifest(&expected));
+
+    // What the add-ons still stand for: what they gave where the program changed
+    // it, not where the original is back or the file is gone.
+    let given = still_given(&manifest(&found), &manifest(&applied), &manifest(&base)).unwrap();
+    let expected =
+        Tree::new().file("replaced", "modded").file("added", "mod").file("removed", "back").file("kept", "1");
+    assert_eq!(given, manifest(&expected));
+    let found = Tree::new().file("replaced", "original").file("kept", "1");
+    let given = still_given(&manifest(&found), &manifest(&applied), &manifest(&base)).unwrap();
+    assert_eq!(given, manifest(&found));
 }
 
 #[test]

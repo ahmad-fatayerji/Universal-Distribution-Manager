@@ -84,35 +84,53 @@ pub(crate) fn record_state(
 }
 
 /// The base version of a folder that changed outside the app while add-ons were
-/// enabled: a file that still is what was applied keeps the content it has
-/// without the add-ons, everywhere else the folder counts.
+/// enabled. What the add-ons brought or replaced never becomes part of it,
+/// whatever its program has written over it since: it keeps the original, or
+/// nothing. Everywhere else the folder counts.
 pub(crate) fn base_from_scan(
     found: &Manifest,
-    applied: &Manifest,
+    gave: &Manifest,
     previous_base: &Manifest,
     scope: &ScopeMatcher,
 ) -> Result<Manifest> {
-    let same = |a: Option<&FileEntry>, b: Option<&FileEntry>| a.map(|f| f.hash) == b.map(|f| f.hash);
-    let mut files = Vec::with_capacity(found.files.len());
-    for file in &found.files {
-        let installed = applied.file(&file.path);
-        let original = previous_base.file(&file.path);
-        if same(Some(file), installed) && !same(installed, original) {
-            // Replaced or added by an add-on; an added one has no original.
-            files.extend(original.cloned());
-        } else {
-            files.push(file.clone());
-        }
-    }
-    // Removed by an add-on and still absent.
-    let removed = previous_base.files.iter().filter(|original| {
-        scope.is_tracked(&original.path)
-            && applied.file(&original.path).is_none()
-            && found.file(&original.path).is_none()
+    let hash = |file: Option<&FileEntry>| file.map(|f| f.hash);
+    // A file that an add-on removed and that is there again counts as found.
+    let counts = |path: &RelPath| {
+        let brought = gave.file(path);
+        brought.is_none() || hash(brought) == hash(previous_base.file(path))
+    };
+    let hidden = |original: &&FileEntry| match gave.file(&original.path) {
+        Some(replaced) => replaced.hash != original.hash,
+        // Removed by an add-on and still absent.
+        None => found.file(&original.path).is_none(),
+    };
+    let originals = previous_base.files.iter().filter(|original| scope.is_tracked(&original.path) && hidden(original));
+    with_files(found, found.files.iter().filter(|file| counts(&file.path)).chain(originals).cloned().collect())
+}
+
+/// What the add-ons still stand for in a folder that is recorded as it was
+/// `found`: where its program has changed a file that they brought or replaced,
+/// what they gave, so that switching them off knows that there is something to
+/// lose, and switching them again leaves the program's file alone. A file that
+/// is the original again, or gone, is simply no longer the add-on's.
+pub(crate) fn still_given(found: &Manifest, gave: &Manifest, previous_base: &Manifest) -> Result<Manifest> {
+    let hash = |file: Option<&FileEntry>| file.map(|f| f.hash);
+    let files = found.files.iter().map(|file| {
+        let original = hash(previous_base.file(&file.path));
+        // Where an add-on removed a file, what is there now is nobody's but the folder's.
+        let kept = gave.file(&file.path).filter(|brought| {
+            Some(brought.hash) != original && Some(file.hash) != original && file.hash != brought.hash
+        });
+        kept.unwrap_or(file).clone()
     });
-    files.extend(removed.cloned());
-    // A folder that was empty may hold an original again.
+    with_files(found, files.collect())
+}
+
+/// `like` with these files instead of its own.
+fn with_files(like: &Manifest, mut files: Vec<FileEntry>) -> Result<Manifest> {
+    files.sort_unstable_by(|a, b| a.path.cmp(&b.path));
+    // A folder that was empty may hold a file again.
     let occupied: HashSet<RelPath> = files.iter().flat_map(|file| file.path.ancestors()).collect();
-    let empty_dirs = found.empty_dirs.iter().filter(|dir| !occupied.contains(*dir)).cloned().collect();
-    Manifest::new(found.chunking, files, empty_dirs)
+    let empty_dirs = like.empty_dirs.iter().filter(|dir| !occupied.contains(*dir)).cloned().collect();
+    Manifest::new(like.chunking, files, empty_dirs)
 }

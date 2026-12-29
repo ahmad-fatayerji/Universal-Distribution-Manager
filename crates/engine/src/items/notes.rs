@@ -1,6 +1,7 @@
 //! What has to be known about a folder at the next start and is not in the
 //! database: whether it differed from the installed version when it was last
-//! compared, and which files beside that version are the user's own.
+//! compared, which files beside that version are the user's own, and what the
+//! add-ons gave where their program has changed a file of theirs since.
 //!
 //! Files of the user's own that lay in the folder when a version was installed
 //! are not a change of that version. Each folder has one small file. It is
@@ -19,6 +20,9 @@ use crate::{Inner, files};
 /// More own files than this are not remembered; the folder then counts as
 /// changed.
 const MAX_OWN_FILES: usize = 100_000;
+/// Only the installed state and the one being recorded matter; a few more cover
+/// updates that did not finish.
+const MAX_GIVEN: usize = 8;
 const MAX_BYTES: u64 = 64 * 1024 * 1024;
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -29,6 +33,9 @@ struct Notes {
     /// For the installed version and, while an update is being recorded, also
     /// for the next one.
     beside: Vec<Beside>,
+    /// Applied builds that hold changes a program made to files of add-ons, each
+    /// with what those add-ons gave.
+    gave: Vec<(BuildId, BuildId)>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -79,6 +86,27 @@ pub(crate) fn own_files(engine: &Inner, installation: InstallationId, applied: B
         .into_iter()
         .find(|beside| beside.applied == applied)
         .map_or_else(HashSet::new, |beside| beside.files.into_iter().collect())
+}
+
+/// What the add-ons gave for this applied build, if it is something else.
+pub(super) fn gave(engine: &Inner, installation: InstallationId, applied: BuildId) -> Option<BuildId> {
+    read(engine, installation).gave.into_iter().find(|(build, _)| *build == applied).map(|(_, gave)| gave)
+}
+
+/// Call before `applied` is recorded.
+pub(super) fn set_gave(engine: &Inner, installation: InstallationId, applied: BuildId, gave: BuildId) -> Result<()> {
+    let mut notes = read(engine, installation);
+    let before = notes.gave.len();
+    notes.gave.retain(|(build, _)| *build != applied);
+    if gave == applied && notes.gave.len() == before {
+        return Ok(());
+    }
+    if gave != applied {
+        notes.gave.push((applied, gave));
+        let excess = notes.gave.len().saturating_sub(MAX_GIVEN);
+        notes.gave.drain(..excess);
+    }
+    write(engine, installation, &notes)
 }
 
 /// Whether the folder differed from `applied` when it was last compared.

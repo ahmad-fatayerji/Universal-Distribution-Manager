@@ -228,9 +228,12 @@ fn with_add_ons_the_original_files_are_copied() {
     switch(&t, id, Some(profile));
     assert!(matches!(settled(&t, id), CopyState::Complete(_)));
     assert_eq!(t.engine.jobs().unwrap().iter().filter(|job| job.kind == JobKind::KeepCopy).count(), 1);
+    // Also where the other program wrote over a file that the add-on replaced:
+    // the new version keeps the original of that one.
     replace(&folder, &version(1));
     record(&t, id);
-    wait_complete(&t, id, &version(1));
+    let recorded = version(1).file("app.exe", version(0).0["app.exe"].clone());
+    wait_complete(&t, id, &recorded);
     go_back(&t, kept_version(id, &version(0)), &folder, &changed);
     switch(&t, id, None);
     assert_folder(&folder, &version(0));

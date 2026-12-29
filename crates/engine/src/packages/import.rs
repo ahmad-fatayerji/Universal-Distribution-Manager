@@ -10,18 +10,17 @@ use udm_api::{
     Event, ImportChange, ImportFile, ImportPackage, ImportPreview, JobId, JobKind, JobOutcome, PackageSource,
 };
 use udm_core::package::{Package, PackageChange};
-use udm_core::scope::TrackedScope;
+use udm_core::scope::{ScopeMatcher, TrackedScope};
 use udm_core::version::MAX_NAME_CHARS;
 use udm_core::{
-    BlobRef, BlobSink, BlobSource, CollectionId, Error, ErrorKind, Manifest, OpContext, PackageId, Phase, Progress,
-    RelPath, Result, TransactionId,
+    BlobRef, BlobSink, BlobSource, CollectionId, Error, ErrorKind, FileEntry, Manifest, OpContext, PackageId, Phase,
+    Progress, RelPath, Result, TransactionId,
 };
 use udm_manifest::FolderBlobs;
 use udm_patch::PackageFile;
 use udm_storage::{Owner, OwnerSink};
 
 use super::{owner_of, package};
-use crate::items::record::base_from_scan;
 use crate::items::{self, ItemRecord, notes, paths};
 use crate::jobs::{self, JobContext, JobSpec, Step, Task};
 use crate::patches::lies_in;
@@ -271,15 +270,42 @@ fn from_folder(
     Ok(Read { package, content: Box::new(FolderBlobs::new(&folder, found)?) })
 }
 
-/// The base version with what the user changed in the item's folder. What
-/// add-ons that are on have put there is not a change, and neither are files
-/// that lay beside the version when it was installed.
+/// The base version with what the user changed in the item's folder, also in
+/// files of add-ons. What add-ons that are on have put there is not a change,
+/// and neither are files that lay beside the version when it was installed.
 fn own_changes(engine: &Inner, item: &ItemRecord, base: &Manifest, found: &Manifest) -> Result<Manifest> {
-    let Some(applied) = items::applied(engine, item)? else { return Ok(found.clone()) };
-    let mut changed = base_from_scan(found, &applied, base, &items::scope(engine, item)?)?;
+    let (Some(applied), Some(gave)) = (items::applied(engine, item)?, items::given(engine, item)?) else {
+        return Ok(found.clone());
+    };
+    let mut changed = without_add_ons(found, &gave, base, &items::scope(engine, item)?)?;
     let beside = notes::own_files(engine, item.installation.id, applied.build_id());
     changed.files.retain(|file| !beside.contains(&file.path));
     Ok(changed)
+}
+
+/// The folder with every file that still is what an add-on gave taken back to
+/// the base, and with what add-ons removed and nobody has put back.
+fn without_add_ons(found: &Manifest, gave: &Manifest, base: &Manifest, scope: &ScopeMatcher) -> Result<Manifest> {
+    let same = |a: Option<&FileEntry>, b: Option<&FileEntry>| a.map(|f| f.hash) == b.map(|f| f.hash);
+    let mut files = Vec::with_capacity(found.files.len());
+    for file in &found.files {
+        let brought = gave.file(&file.path);
+        let original = base.file(&file.path);
+        if same(Some(file), brought) && !same(brought, original) {
+            // An added one has no original.
+            files.extend(original.cloned());
+        } else {
+            files.push(file.clone());
+        }
+    }
+    let removed = base.files.iter().filter(|original| {
+        scope.is_tracked(&original.path) && gave.file(&original.path).is_none() && found.file(&original.path).is_none()
+    });
+    files.extend(removed.cloned());
+    files.sort_unstable_by(|a, b| a.path.cmp(&b.path));
+    let occupied: HashSet<RelPath> = files.iter().flat_map(|file| file.path.ancestors()).collect();
+    let empty_dirs = found.empty_dirs.iter().filter(|dir| !occupied.contains(*dir)).cloned().collect();
+    Manifest::new(found.chunking, files, empty_dirs)
 }
 
 /// Puts the content into the store and then gives it to the add-on.

@@ -570,6 +570,8 @@ The installed base version and the active profile are recorded separately. When 
 
 If another program, such as a launcher, updates the folder while a profile is active, files that came from packages must not silently become part of the recorded base version.
 
+What an add-on brought never becomes part of the base, also when its program has written over it since, such as its own settings file: when the folder is recorded as a new version, a file that only the add-on brought is left out of the version and a file that it replaced keeps the original there. The folder no longer counts as changed for such files. They stay as they are while the add-on stays on. Switching it off, or anything else that would replace or remove them, names them as changed and offers to keep copies. Making an add-on from the folder's current changes includes them.
+
 Matching and sharing always use the base version: a folder with an active profile still counts as having its base version, and only base files are offered to others.
 
 ### 9.6 User experience
