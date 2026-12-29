@@ -6,7 +6,7 @@ use gpui_kit::component::button::Button;
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use udm_api::{ChangeList, ConflictChoice, UpdatePreview, format};
+use udm_api::{ChangeList, ConflictChoice, Relationship, UpdatePreview, UpdateSource, format};
 
 use super::model::{
     self, Choices, Issue, can_choose_history, needed_space, nothing_to_do, plan, relationship_line, size_change,
@@ -31,6 +31,25 @@ fn change_lists(preview: &UpdatePreview) -> [(&'static str, &ChangeList); 4] {
 
 fn column() -> Div {
     div().flex().flex_col().gap(dp(16.0))
+}
+
+/// Going back in a folder that a launcher updates does not stop it from doing so
+/// again.
+fn updated_again(preview: &UpdatePreview, cx: &App) -> Option<AnyElement> {
+    let item = match preview.source {
+        UpdateSource::Restore { item } => item,
+        UpdateSource::Version { item, .. }
+            if preview.from.is_some() && !matches!(preview.relationship, Relationship::Newer(_)) =>
+        {
+            item
+        }
+        _ => return None,
+    };
+    let store = crate::app::store(cx).read(cx);
+    let folder = store.item(item)?;
+    let launcher = folder.origin.as_ref()?;
+    let text = format!("{launcher} may update it again the next time it runs.");
+    Some(say("preview-launcher", text).text_support().text_color(tokens(cx).fg_muted).test_support().into_any_element())
 }
 
 impl Render for Change {
@@ -85,6 +104,7 @@ impl Change {
             }))
             .children(self.notice(preview, choices, cx))
             .child(self.details(preview, choices, cx))
+            .children(updated_again(preview, cx))
     }
 
     /// The most urgent thing in the way, with what to do about it.

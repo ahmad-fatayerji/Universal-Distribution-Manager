@@ -165,6 +165,7 @@ async fn with_the_version_stored_one_can_go_back_from_an_update(cx: &mut TestApp
     app.click(cx, "Go back to Build 2231");
     app.advance(cx, 3.0);
     assert!(app.has_dialog(cx), "shows first what is lost");
+    assert!(app.shows(cx, "Steam may update it again the next time it runs."), "{:?}", app.labels(cx));
 }
 
 /// The Steam game of the sample that is as it was recorded.
