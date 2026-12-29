@@ -58,8 +58,8 @@ pub use status::Tone;
 pub use tile::Tile;
 pub use time::{date_words, day_label, local_day, local_offset_seconds, time_at};
 pub use toast::{
-    place_toasts, toast_done, toast_failed, toast_failure, toast_info, toast_news, toast_offer, toast_open, toast_told,
-    toast_warning,
+    end_offer, place_toasts, toast_done, toast_failed, toast_failure, toast_info, toast_news, toast_offer, toast_open,
+    toast_told, toast_warning,
 };
 pub use toggle::Toggle;
 

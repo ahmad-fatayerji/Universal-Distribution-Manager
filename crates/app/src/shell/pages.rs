@@ -259,6 +259,9 @@ impl Pages {
         let place = self.begun(place, cx);
         let key = Key::of(&place);
         self.clock += 1;
+        if self.shown != key {
+            crate::ui::end_offer(window, cx);
+        }
         self.shown = key;
         if let Some(at) = self.at(key) {
             let page = &mut self.kept[at];

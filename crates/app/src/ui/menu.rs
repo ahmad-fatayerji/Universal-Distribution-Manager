@@ -18,8 +18,12 @@ use crate::ui::{OpenSelected, SelectNext, SelectPrevious, fade_ends, far_step, i
 
 /// Choices from which a search field appears.
 const SEARCHED: usize = 9;
-/// How high a row is in a menu of things to do.
+/// How high a row is in a menu of things to do, and where not all of them would
+/// fit into the window: the last one could not be seen.
 const LOW: f32 = 40.0;
+const LOWEST: f32 = 36.0;
+/// What a line between rows takes.
+const LINE: f32 = 17.0;
 /// What a menu leaves of the window's height: its own padding and 12 on each side.
 const AROUND: f32 = 40.0;
 
@@ -226,7 +230,7 @@ impl MenuView {
             .test_support()
     }
 
-    fn row(&self, at: usize, row: &MenuRow, chosen_by_key: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn row(&self, at: usize, row: &MenuRow, low: f32, chosen_by_key: bool, cx: &mut Context<Self>) -> AnyElement {
         let t = tokens(cx);
         let ink = if row.off { t.fg_faint } else { t.fg };
         let name = [Some(&row.name), row.second.as_ref(), row.value.as_ref()]
@@ -247,7 +251,7 @@ impl MenuView {
             .gap(dp(12.0))
             .min_h(dp(match row.second {
                 Some(_) => 56.0,
-                None if self.commands => LOW,
+                None if self.commands => low,
                 None => 52.0,
             }))
             .px(dp(14.0))
@@ -287,16 +291,19 @@ impl Render for MenuView {
         let height = Room::of(window).height;
         let rows = self.rows(cx);
         let cursor = self.keyboard.then(|| rows.get(self.cursor.min(rows.len().saturating_sub(1))).copied()).flatten();
-        let lines: Vec<AnyElement> = self
-            .shown(cx)
+        let above = if !self.from.is_empty() { LOW + 4.0 } else { 0.0 };
+        let most = height - AROUND - above;
+        let shown = self.shown(cx);
+        let high = |at: &usize| if matches!(self.items[*at], MenuItem::Line) { LINE } else { LOW };
+        let low = if shown.iter().map(high).sum::<f32>() > most { LOWEST } else { LOW };
+        let lines: Vec<AnyElement> = shown
             .into_iter()
             .map(|at| match self.items[at].clone() {
                 MenuItem::Line => div().flex_none().my(dp(8.0)).h(px(1.0)).bg(t.border).into_any_element(),
-                MenuItem::Row(row) => self.row(at, &row, cursor == Some(at), cx),
+                MenuItem::Row(row) => self.row(at, &row, low, cursor == Some(at), cx),
             })
             .collect();
         let many = self.search.is_some();
-        let above = if !self.from.is_empty() { LOW + 4.0 } else { 0.0 };
         div()
             .id("menu")
             .role(Role::Menu)
@@ -333,7 +340,7 @@ impl Render for MenuView {
                             .id("menu-rows")
                             .flex()
                             .flex_col()
-                            .max_h(dp(if many { 320.0 } else { height - AROUND - above }))
+                            .max_h(dp(if many { 320.0 } else { most }))
                             .overflow_y_scroll()
                             .track_scroll(&self.scroll)
                             .children(lines),

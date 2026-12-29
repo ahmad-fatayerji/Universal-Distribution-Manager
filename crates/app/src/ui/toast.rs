@@ -19,6 +19,9 @@ use crate::ui::{ButtonExt as _, IconButton, Tone, icon};
 
 type Act = Rc<dyn Fn(&mut Window, &mut App)>;
 
+/// Marks a toast that belongs to the page shown and goes with it.
+struct OfPage;
+
 struct Toast {
     tone: Tone,
     title: Option<SharedString>,
@@ -30,6 +33,11 @@ struct Toast {
 
 impl Toast {
     fn show(self, window: &mut Window, cx: &mut App) {
+        let note = self.note(cx);
+        window.push_notification(note, cx);
+    }
+
+    fn note(self, cx: &App) -> Notification {
         let t = tokens(cx);
         // Neutral news, as in a callout: a red accent would make it a failure.
         let ink = if self.tone == Tone::Info { t.fg_muted } else { self.tone.color(&t) };
@@ -39,7 +47,7 @@ impl Toast {
             Tone::Danger => IconName::CircleAlert,
         };
         let Self { title, text, action, passes, .. } = self;
-        let note = Notification::new()
+        Notification::new()
             .autohide(passes)
             // The library's own X shows only under the pointer.
             .closable(false)
@@ -85,8 +93,7 @@ impl Toast {
                             .on_click(cx.listener(|note: &mut Notification, _, window, cx| note.dismiss(window, cx))),
                     )
                     .into_any_element()
-            });
-        window.push_notification(note, cx);
+            })
     }
 }
 
@@ -159,8 +166,9 @@ pub fn toast_warning(window: &mut Window, cx: &mut App, text: impl Into<SharedSt
     Toast { tone: Tone::Warning, title: None, text: text.into(), action: None, passes: false }.show(window, cx);
 }
 
-/// News with one thing that can be done about it. It goes away by itself, as
-/// the same is in the folder's menu and a toast would lie on the page's buttons.
+/// News with one thing that can be done about it, of the page shown. It goes away
+/// by itself and with the page: the same is in the folder's menu, and a toast
+/// would lie on the buttons of the next page.
 pub fn toast_offer(
     window: &mut Window,
     cx: &mut App,
@@ -169,7 +177,14 @@ pub fn toast_offer(
     act: impl Fn(&mut Window, &mut App) + 'static,
 ) {
     let action: Act = Rc::new(act);
-    Toast { tone: Tone::Info, title: None, text, action: Some((label, action)), passes: true }.show(window, cx);
+    let toast = Toast { tone: Tone::Info, title: None, text, action: Some((label, action)), passes: true };
+    let note = toast.note(cx).id::<OfPage>();
+    window.push_notification(note, cx);
+}
+
+/// The page that a [`toast_offer`] was about is left.
+pub fn end_offer(window: &mut Window, cx: &mut App) {
+    window.remove_notification::<OfPage>(cx);
 }
 
 /// A failure that stays until the user dismisses it.

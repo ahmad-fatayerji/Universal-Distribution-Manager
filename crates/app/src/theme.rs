@@ -530,7 +530,7 @@ fn apply_parts(wanted: Applied, cx: &mut App) {
         let scale = scale_factor(wanted.scale);
         // Centred at the lower edge, one at a time.
         theme.notification.placement = Anchor::BottomCenter;
-        theme.notification.width = px(480.0 * scale);
+        theme.notification.width = px(540.0 * scale);
         theme.notification.max_items = 1;
         theme.notification.margins = Edges { top: px((TITLE_BAR + 12.0) * scale), ..Edges::all(px(24.0 * scale)) };
     });
