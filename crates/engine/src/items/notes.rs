@@ -1,7 +1,8 @@
 //! What has to be known about a folder at the next start and is not in the
 //! database: whether it differed from the installed version when it was last
-//! compared, which files beside that version are the user's own, and what the
-//! add-ons gave where their program has changed a file of theirs since.
+//! compared and how, which files beside that version are the user's own, what
+//! the add-ons gave where their program has changed a file of theirs since, and
+//! which build the launcher had when the version was recorded.
 //!
 //! Files of the user's own that lay in the folder when a version was installed
 //! are not a change of that version. Each folder has one small file. It is
@@ -36,6 +37,20 @@ struct Notes {
     /// Applied builds that hold changes a program made to files of add-ons, each
     /// with what those add-ons gave.
     gave: Vec<(BuildId, BuildId)>,
+    /// What the last comparison found different from this applied build.
+    differs: Option<(BuildId, Changes)>,
+    /// The launcher's build number when this base version was recorded.
+    launcher: Option<(BuildId, u64)>,
+}
+
+/// Files that are not as recorded.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Changes {
+    pub files: u64,
+    pub bytes: u64,
+    pub examples: Vec<RelPath>,
+    /// Patterns that would leave out what the program writes for itself.
+    pub leave_out: Vec<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -107,6 +122,40 @@ pub(super) fn set_gave(engine: &Inner, installation: InstallationId, applied: Bu
         notes.gave.drain(..excess);
     }
     write(engine, installation, &notes)
+}
+
+/// What the last comparison with `applied` found different.
+pub(super) fn differs(engine: &Inner, installation: InstallationId, applied: BuildId) -> Option<Changes> {
+    read(engine, installation).differs.filter(|(build, _)| *build == applied).map(|(_, changes)| changes)
+}
+
+pub(super) fn set_differs(engine: &Inner, installation: InstallationId, differs: Option<(BuildId, Changes)>) {
+    let mut notes = read(engine, installation);
+    if notes.differs == differs {
+        return;
+    }
+    notes.differs = differs;
+    if let Err(error) = write(engine, installation, &notes) {
+        tracing::warn!(%error, "what differs in a folder is not remembered");
+    }
+}
+
+pub(super) fn launcher(engine: &Inner, installation: InstallationId, base: BuildId) -> Option<u64> {
+    read(engine, installation).launcher.filter(|(build, _)| *build == base).map(|(_, number)| number)
+}
+
+/// Notes the launcher's build for `base`. Unless it is to be `afresh`, what is
+/// known about that version stays: other add-ons do not record it anew.
+pub(super) fn set_launcher(engine: &Inner, installation: InstallationId, base: BuildId, number: u64, afresh: bool) {
+    let mut notes = read(engine, installation);
+    let known = notes.launcher.filter(|(build, _)| *build == base);
+    if known.is_some_and(|(_, was)| !afresh || was == number) {
+        return;
+    }
+    notes.launcher = Some((base, number));
+    if let Err(error) = write(engine, installation, &notes) {
+        tracing::warn!(%error, "the launcher's build of a folder is not remembered");
+    }
 }
 
 /// Whether the folder differed from `applied` when it was last compared.

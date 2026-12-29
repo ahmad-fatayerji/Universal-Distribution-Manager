@@ -48,6 +48,7 @@ pub(crate) fn record_state(
     let base = state.base.build_id();
     let applied = state.applied.build_id();
     let now = now_unix();
+    let afresh = matches!(cause, Cause::Scanned { .. });
     let (event, claims, beside) = match cause {
         Cause::Scanned { claims } => (VersionEvent::Scanned, claims, Vec::new()),
         Cause::Installed { beside } => (VersionEvent::Installed, Vec::new(), beside),
@@ -57,6 +58,10 @@ pub(crate) fn record_state(
     if let Err(error) = notes::expect(engine, installation, item.installation.applied_build, applied, beside) {
         tracing::warn!(%error, "the user's own files of a folder are not remembered");
     }
+    // Like the notes above, right on either side of a crash: it speaks about
+    // one version.
+    super::note_launcher(engine, &item, base, afresh);
+    notes::set_differs(engine, installation, None);
     engine.db.batch(|| {
         engine.db.put_manifest(&state.base)?;
         engine.db.put_manifest(&state.applied)?;

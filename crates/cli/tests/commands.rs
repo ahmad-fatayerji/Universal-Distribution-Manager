@@ -24,6 +24,13 @@ fn items_are_found_shown_renamed_and_forgotten() {
     // Whatever games this computer has: the answer has its shape.
     assert!(computer.ok(&["discover"])["games"].is_array());
 
+    fs::write(game.join("settings.ini"), b"volume=5").unwrap();
+    computer.ok(&["check", "Game"]);
+    let differs = &computer.ok(&["show", "Game"])["changes"];
+    assert_eq!((differs["files"].as_u64(), differs["leaveOut"][0].as_str()), (Some(1), Some("settings.ini")));
+    assert!(differs["updatedBy"].is_null());
+    fs::remove_file(game.join("settings.ini")).unwrap();
+
     computer.ok(&["rename", "Game", "  Other Game "]);
     computer.expect(3, &["show", "Game"]);
     for typed in ["other game", text(&game), added["item"]["id"].as_str().unwrap()] {

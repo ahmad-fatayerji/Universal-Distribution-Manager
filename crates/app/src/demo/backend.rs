@@ -33,6 +33,17 @@ impl Backend for DemoBackend {
                 shared_with: item.audiences.clone(),
                 following: item.following,
                 last_checked: item.last_checked,
+                changes: (item.trouble == Trouble::Changed).then(|| LocalChanges {
+                    files: ChangeList {
+                        count: 3,
+                        bytes: 40 * MB,
+                        examples: ["data/levels/harbour.map", "data/settings.ini", "saves/slot1.sav"]
+                            .map(seed::path)
+                            .to_vec(),
+                    },
+                    leave_out: vec!["saves/**".into()],
+                    updated_by: item.info.origin.clone(),
+                }),
             })
         })
     }

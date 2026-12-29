@@ -135,6 +135,7 @@ fn record_within(
         // The user's own files beside a version do not make it another one.
         if observe::holds(installed, &found, &own) {
             recut(engine, item, installed, &found)?;
+            super::note_launcher(engine, item, build, true);
             let now = now_unix();
             engine.db.batch(|| {
                 engine.db.record_version(id, build, VersionEvent::Scanned, now)?;
@@ -243,8 +244,11 @@ pub(crate) fn check_files(engine: &Arc<Inner>, id: CollectionId) -> Result<JobId
             observe::set_on_disk(engine, &item, OnDisk::Installed);
         } else {
             observe::set_on_disk(engine, &item, OnDisk::Changed(None));
-            // A comparison after this job finds out what exactly is there.
-            engine.items.with(id, |memory| memory.stale = true);
+            // What exactly is there; this reads only what the check found
+            // different or what has changed since the last scan.
+            if let Err(error) = read_folder(engine, &item, &job.ctx) {
+                tracing::warn!(%error, "what differs in the folder is not known");
+            }
         }
         Ok(JobOutcome::Checked(CheckReport {
             checked_files: found.checked_files,

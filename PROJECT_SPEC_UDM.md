@@ -249,6 +249,8 @@ For arbitrary projects, the sender-created collection identity plus recipient co
 
 Each collection defines tracked relative paths and exclusions. Exclusions cover appropriate local configuration, logs, caches, personal data and saves. Never send absolute paths, account credentials or private configuration merely because they are present in an installation.
 
+Many programs write settings, saves and logs into their own folder. When a folder differs from its installed version, say what differs, whether the launcher says that it has updated the program since, and suggest a few patterns to leave out for what the program seems to write for itself. Never suggest leaving out programs or libraries, and never apply a suggestion by itself.
+
 Excluded files never affect the BuildId. Changing the exclusions changes which files are tracked and can therefore change it. Make excluded files visible to the user and distinguish them from tracked files. Preview newly added, changed, removed and conflicting tracked files. Do not infer that differently sourced editions, executables or protected components are interchangeable. Reject incompatible targets or require a compatible authorized release; never attempt to modify licensing or security mechanisms.
 
 ### 4.4 Version information

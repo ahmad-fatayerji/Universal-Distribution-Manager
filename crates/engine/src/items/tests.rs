@@ -735,3 +735,49 @@ fn what_an_update_wrote_is_not_read_again() {
     fs::write(folder.join("game.exe"), "VERSION 2").unwrap();
     assert_ne!(read_files(&t).1.build_id(), found.build_id());
 }
+
+#[test]
+fn what_differs_and_whether_steam_updated_the_program_is_told() {
+    let t = TestEngine::new();
+    let apps = t.path("Library").join("steamapps");
+    let folder = apps.join("common").join("Game");
+    fs::create_dir_all(&folder).unwrap();
+    let steam_has = |build: u32| {
+        let text = format!(
+            "\"AppState\" {{ \"appid\" \"10\" \"name\" \"The Game\" \"installdir\" \"Game\" \
+             \"StateFlags\" \"4\" \"buildid\" \"{build}\" }}"
+        );
+        fs::write(apps.join("appmanifest_10.acf"), text).unwrap();
+    };
+    steam_has(100);
+    game().file("users/save.dat", "1").file("users/settings.lua", "1").write_to(&folder);
+    let id = t.add(&folder);
+    let changes = || t.engine.item(id).unwrap().changes;
+    let compare = || observe::compare(t.inner(), id).unwrap();
+    assert!(changes().is_none());
+
+    fs::write(folder.join("users/save.dat"), "22").unwrap();
+    fs::write(folder.join("users/settings.lua"), "333").unwrap();
+    compare();
+    let told = changes().unwrap();
+    assert_eq!((told.files.count, told.files.bytes, told.updated_by), (2, 5, None));
+    assert_eq!(
+        told.files.examples.iter().map(RelPath::as_str).collect::<Vec<_>>(),
+        ["users/save.dat", "users/settings.lua"]
+    );
+    assert_eq!(told.leave_out, ["users/**"]);
+    assert!(t.engine.item(id).unwrap().item.status == ItemStatus::ChangedLocally, "nothing is left out by itself");
+
+    steam_has(101);
+    assert_eq!(changes().unwrap().updated_by.as_deref(), Some("Steam"));
+    // Recorded as a new version, nothing differs and Steam's build is this one.
+    scanned(&t, id);
+    assert!(changes().is_none());
+    fs::write(folder.join("users/save.dat"), "4444").unwrap();
+    compare();
+    assert_eq!(changes().unwrap().updated_by, None);
+    // As it was again.
+    fs::write(folder.join("users/save.dat"), "22").unwrap();
+    compare();
+    assert!(changes().is_none());
+}

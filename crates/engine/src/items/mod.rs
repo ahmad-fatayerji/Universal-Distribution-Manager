@@ -6,6 +6,7 @@
 //! restart and is not in the database in `notes`.
 
 pub(crate) mod add;
+mod changes;
 mod memory;
 pub(crate) mod notes;
 pub(crate) mod observe;
@@ -19,7 +20,9 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use udm_api::{Event, FollowMode, Following, ItemDetail, ItemStatus, LibraryItem, RetentionPolicy};
+use udm_api::{
+    ChangeList, Event, FollowMode, Following, ItemDetail, ItemStatus, LibraryItem, LocalChanges, RetentionPolicy,
+};
 use udm_core::scope::ScopeMatcher;
 use udm_core::{BuildId, CollectionId, Error, ErrorKind, Manifest, RelPath, Result};
 use udm_storage::retention::RetentionPolicy as StoredRetention;
@@ -398,7 +401,29 @@ pub(crate) fn detail(engine: &Arc<Inner>, id: CollectionId) -> Result<ItemDetail
             mode: if following.install { FollowMode::Install } else { FollowMode::Notify },
         }),
         last_checked: item.installation.last_check,
+        changes: local_changes(engine, &item),
     })
+}
+
+/// What the last comparison found, while the folder still counts as changed.
+fn local_changes(engine: &Inner, item: &ItemRecord) -> Option<LocalChanges> {
+    let applied = item.installation.applied_build?;
+    if observe::on_disk(engine, item) == OnDisk::Installed {
+        return None;
+    }
+    let found = notes::differs(engine, item.installation.id, applied)?;
+    Some(LocalChanges {
+        files: ChangeList { count: found.files, bytes: found.bytes, examples: found.examples },
+        leave_out: found.leave_out,
+        updated_by: changes::updated_by(engine, item),
+    })
+}
+
+/// Notes what the launcher has installed, as the version `base` is recorded.
+pub(crate) fn note_launcher(engine: &Inner, item: &ItemRecord, base: BuildId, afresh: bool) {
+    if let Some(number) = changes::launcher_build(engine, item) {
+        notes::set_launcher(engine, item.installation.id, base, number, afresh);
+    }
 }
 
 pub(crate) fn retention_to_api(policy: StoredRetention) -> RetentionPolicy {

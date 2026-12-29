@@ -411,6 +411,10 @@ fn switching_leaves_alone_what_the_game_wrote_in_its_own_folder() {
         assert_folder(&folder, &now);
         // What the game wrote still differs from the version.
         t.wait_status(id, &ItemStatus::ChangedLocally);
+        let differs = t.engine.item(id).unwrap().changes.unwrap().files;
+        let names: Vec<_> = differs.examples.iter().map(ToString::to_string).collect();
+        // The log appeared beside the version and is the user's own.
+        assert_eq!(names, ["users/save.dat", "users/settings.lua"]);
 
         let on = preview(&t, UpdateSource::Profile { item: id, profile: Some(with) });
         assert_eq!((on.added.count, on.modified.count, on.removed.count), (1, 1, 0));

@@ -347,8 +347,8 @@ pub(super) fn run(
             // The files are in place. What goes wrong from here on is tried
             // again before anything else is done with the folder.
             write_down(engine, id, &intent, done, job).inspect_err(|_| recovery::settle_later(engine, item))?;
-            if target.files.build_id() != target.applied.build_id() {
-                items::observe::still_changed(engine, id)?;
+            if let Some(now) = &applied.now {
+                items::observe::still_changed(engine, id, now)?;
             }
             let kept = settle(engine, id, transaction, &intent).unwrap_or_else(|error| {
                 tracing::error!(%error, "the kept versions could not be updated");
@@ -407,6 +407,8 @@ struct Update<'a> {
 struct Applied {
     beside: Vec<RelPath>,
     serving: Option<ServingPaused>,
+    /// What the folder holds, if that is not what gets recorded.
+    now: Option<Manifest>,
 }
 
 impl Update<'_> {
@@ -484,7 +486,10 @@ impl Update<'_> {
         speeds::record(engine, speeds::Kind::Write, prepared.plan.stats.staging_bytes, writing.elapsed());
         items::scan::remember_written(engine, &target.root, &target.files, &report.verified);
         let installed = prepared.installed.as_deref();
-        Ok(Applied { beside: notes::beside(&folder.found, installed, &target.applied, &report.kept_copies), serving })
+        let beside = notes::beside(&folder.found, installed, &target.applied, &report.kept_copies);
+        let differs = target.files.build_id() != target.applied.build_id();
+        let now = differs.then(|| after(&folder, &target.files)).transpose()?;
+        Ok(Applied { beside, serving, now })
     }
 
     /// What the plan takes from the store belongs to the update from here on.
@@ -501,6 +506,15 @@ impl Update<'_> {
         }
         Err(Error::new(ErrorKind::MissingData, "some of the data is no longer there; check the update again"))
     }
+}
+
+/// The folder as a transaction leaves it: what the update is not responsible
+/// for as it was found, and the rest as written.
+fn after(folder: &Folder, written: &Manifest) -> Result<Manifest> {
+    let others = folder.found.files.iter().filter(|file| folder.managed.file(&file.path).is_none());
+    let mut files: Vec<_> = others.chain(&written.files).cloned().collect();
+    files.sort_unstable_by(|a, b| a.path.cmp(&b.path));
+    Manifest::new(written.chunking, files, written.empty_dirs.clone())
 }
 
 /// What the folder of an item holds after a transaction.
