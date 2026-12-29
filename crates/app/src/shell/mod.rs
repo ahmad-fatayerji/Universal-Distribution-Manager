@@ -241,6 +241,15 @@ impl Shell {
         self.arrived(window, cx);
     }
 
+    /// From the page of a folder a patch begins with that folder, as with its button.
+    fn new_patch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let sides = match self.pages.view() {
+            Some(View::Folder(page)) => page.read(cx).sides(cx),
+            _ => PatchSides::default(),
+        };
+        self.go(Place::NewPatch(sides), window, cx);
+    }
+
     /// Goes on from a page that has done what it was for.
     pub fn finish(&mut self, place: Place, window: &mut Window, cx: &mut Context<Self>) {
         self.close_dialogs(window, cx);
@@ -638,7 +647,7 @@ impl Render for Shell {
             .bg(t.bg)
             .text_color(t.fg)
             .text_body()
-            .on_action(cx.listener(|s, _: &nav::NewPatch, w, cx| s.go(Place::NewPatch(Default::default()), w, cx)))
+            .on_action(cx.listener(|s, _: &nav::NewPatch, w, cx| s.new_patch(w, cx)))
             .on_action(
                 cx.listener(|s, _: &nav::ApplyPatch, w, cx| {
                     s.go(Place::ApplyPatch { file: None, folder: None }, w, cx)

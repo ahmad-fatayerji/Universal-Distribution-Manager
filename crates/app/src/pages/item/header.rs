@@ -20,6 +20,12 @@ use crate::ui::room::{Room, Step};
 use crate::ui::{self, ButtonExt as _, IconButton, Segmented, text_input};
 
 impl ItemPage {
+    /// The sides of a patch of this folder, as far as they are certain.
+    pub fn sides(&self, cx: &App) -> PatchSides {
+        let idle = crate::app::store(cx).read(cx).item(self.id).is_some_and(|item| words::is_idle(&item.status));
+        self.detail.read(cx).ready().filter(|_| idle).map(|data| patch_sides(data)).unwrap_or_default()
+    }
+
     /// The parts, then *Create patch* and the menu.
     pub(super) fn commands(
         &mut self,
