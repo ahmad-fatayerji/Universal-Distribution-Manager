@@ -182,7 +182,7 @@ pub fn finished_news(job: &JobInfo) -> Option<(String, bool)> {
         }
         (JobKind::Check, _) => format!("All files of {what} are as expected"),
         (JobKind::Scan, JobOutcome::Scanned { changed: false, .. }) => format!("Nothing has changed in {what}"),
-        (JobKind::Scan, _) => format!("Read the files of {what}"),
+        (JobKind::Scan, _) => format!("Remembered the files of {what} as a version"),
         (JobKind::Download, _) => format!("Downloaded {what}"),
         (JobKind::Upload, _) => format!("Sent {what}"),
         (JobKind::InstallPatch, _) => format!("Installed the patch for {what}"),

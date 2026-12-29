@@ -213,3 +213,17 @@ async fn the_system_calls_the_window_by_its_page(cx: &mut TestAppContext) {
     app.go(cx, folder(app.meridian()));
     assert_eq!(name(cx), "Project Meridian");
 }
+
+#[gpui_kit::test]
+async fn a_toast_offers_no_way_to_the_page_one_is_on(cx: &mut TestAppContext) {
+    let app = App::open(cx, 740.0).await;
+    let id = app.meridian();
+    for (place, opens) in [(Place::Folder { id, tab: ItemTab::Versions }, false), (Place::Home, true)] {
+        app.go(cx, place);
+        app.backend.scan(id).expect("started");
+        app.advance(cx, 8.0);
+        let labels = app.labels(cx);
+        assert!(labels.iter().any(|label| label.ends_with("Project Meridian")), "it says so: {labels:?}");
+        assert_eq!(app.shows(cx, "Open"), opens, "{labels:?}");
+    }
+}

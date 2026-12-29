@@ -22,7 +22,7 @@ use std::time::Duration;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::live_region::LiveRegion;
 use gpui_kit::*;
-use udm_api::{BuildId, CollectionId, JobInfo, JobKind, JobState, Settings, TextScale, ThemeChoice};
+use udm_api::{BuildId, CollectionId, JobInfo, JobKind, JobOutcome, JobState, Settings, TextScale, ThemeChoice};
 
 pub use start::{DIALOG_NAMES, Start};
 pub use startup::{Ready, StartupScreen};
@@ -522,8 +522,12 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // On the page of the folder there is nothing left to open.
+        let is_open = matches!(self.pages.current(), Place::Folder { id, .. } if job.collection == Some(*id));
+        let is_patch = matches!(job.state, JobState::Completed(JobOutcome::PatchCreated(_)));
         match (on_screen, good) {
             (true, _) => {}
+            (false, true) if is_open && !is_patch => ui::toast_info(window, cx, news.clone()),
             (false, true) => ui::toast_done(window, cx, news.clone(), job),
             (false, false) => ui::toast_warning(window, cx, news.clone()),
         }
