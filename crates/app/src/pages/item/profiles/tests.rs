@@ -1,10 +1,10 @@
 //! What waits to be applied, which the page shows at its foot.
 
 use gpui_kit::{Entity, TestAppContext};
-use udm_api::{Backend, CollectionId, ProfileInfo};
+use udm_api::{Backend, CollectionId, ProfileInfo, UpdateSource};
 
 use super::ProfilesTab;
-use crate::nav::{ItemTab, Place};
+use crate::nav::{Dialog, ItemTab, Place};
 use crate::shell::View;
 use crate::testing::App;
 
@@ -46,4 +46,19 @@ async fn what_was_switched_is_named_and_can_be_discarded(cx: &mut TestAppContext
     app.act(cx, |window, cx| part.update(cx, |part, cx| part.discard(before.id, window, cx)));
     assert_eq!(in_use(cx).packages, before.packages, "as before");
     assert_eq!(waiting(cx), None);
+}
+
+#[gpui_kit::test]
+async fn what_could_not_be_put_back_is_said_until_it_was_read(cx: &mut TestAppContext) {
+    let (app, id, _) = opened_late(cx).await;
+    let said = "2 files cannot be put back as they were";
+    app.dialog(cx, Dialog::Preview(UpdateSource::Profile { item: id, profile: None }));
+    app.advance(cx, 1.0);
+    assert!(app.labels(cx).iter().any(|label| label.contains(said)), "before it is done: {:?}", app.labels(cx));
+    app.click(cx, "Go back");
+    app.advance(cx, 60.0);
+    assert!(!app.has_dialog(cx));
+    assert!(app.shows(cx, said), "and at the foot afterwards");
+    app.click(cx, "OK");
+    assert!(!app.shows(cx, said));
 }

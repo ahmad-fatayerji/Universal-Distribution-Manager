@@ -1,10 +1,6 @@
-//! What a job is called, what it is doing and how it ended, and its bar.
+//! What a job is called, what it is doing and how it ended.
 
-use gpui_kit::*;
 use udm_api::{CheckReport, JobInfo, JobKind, JobOutcome, JobState, Phase, Progress, RelPath, format};
-
-use crate::theme::{dp, tokens};
-use crate::ui::Tone;
 
 /// The engine's name for the task that moves what is kept to another folder.
 const MOVING: &str = "Moving kept versions";
@@ -103,44 +99,6 @@ pub fn progress_line(job: &JobInfo) -> String {
         _ => None,
     };
     [Some(done_line(job)), left].into_iter().flatten().collect::<Vec<_>>().join(", ")
-}
-
-/// A thin progress bar; without a fraction it shows an empty track.
-#[derive(IntoElement)]
-pub struct JobProgressBar {
-    id: ElementId,
-    fraction: Option<f32>,
-    tone: Tone,
-}
-
-impl JobProgressBar {
-    pub fn new(id: impl Into<ElementId>, fraction: Option<f32>) -> Self {
-        Self { id: id.into(), fraction, tone: Tone::Info }
-    }
-
-    pub fn tone(mut self, tone: Tone) -> Self {
-        self.tone = tone;
-        self
-    }
-}
-
-impl RenderOnce for JobProgressBar {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let t = tokens(cx);
-        let fraction = self.fraction.unwrap_or(0.0).clamp(0.0, 1.0);
-        let color = if self.tone == Tone::Info { t.accent } else { self.tone.color(&t) };
-        div()
-            .id(self.id)
-            .role(Role::ProgressIndicator)
-            .aria_label("Progress")
-            .aria_numeric_value(f64::from(fraction * 100.0))
-            .w_full()
-            .h(dp(4.0))
-            .rounded_full()
-            .bg(t.border)
-            .child(div().h_full().w(relative(fraction)).rounded_full().bg(color))
-            .test_support()
-    }
 }
 
 /// The step a job is at. What somebody else gets is not downloaded here.

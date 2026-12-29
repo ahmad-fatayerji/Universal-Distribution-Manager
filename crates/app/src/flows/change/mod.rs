@@ -84,6 +84,12 @@ pub struct Change {
 
 impl EventEmitter<Started> for Change {}
 
+/// Who updates the folder that is about to change, where a launcher does.
+fn origin_of(preview: &UpdatePreview, cx: &App) -> Option<String> {
+    let item = item_of(&preview.source)?;
+    crate::app::store(cx).read(cx).item(item)?.origin.clone()
+}
+
 /// The library item that a source is about.
 fn item_of(source: &UpdateSource) -> Option<CollectionId> {
     match source {
@@ -324,11 +330,16 @@ impl Change {
         self.request = Some(request);
         self.installing = true;
         self.refused = None;
+        // What a change of add-ons cannot put back is said again once it is done.
+        let switched = match (&self.source, &self.stage) {
+            (UpdateSource::Profile { item, .. }, Stage::Ready(preview)) => Some((*item, preview.not_restored.count)),
+            _ => None,
+        };
         self._task = Some(run_in(
             window,
             cx,
             move |backend| backend.install(install).map(|job| ticket.started(backend, job)),
-            |change, result, _, cx| {
+            move |change, result, _, cx| {
                 change.installing = false;
                 let request = change.request.take();
                 match result {
@@ -338,6 +349,10 @@ impl Change {
                         }
                         change.watch = None;
                         change.made = true;
+                        if let Some((item, count)) = switched {
+                            let store = crate::app::store(cx);
+                            store.update(cx, |store, _| store.expect_not_put_back(job, item, count));
+                        }
                         cx.emit(Started(job));
                     }
                     Err(failure) => change.refused = Some(failure),

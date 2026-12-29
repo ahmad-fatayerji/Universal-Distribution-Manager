@@ -34,7 +34,7 @@ impl Toast {
         // Neutral news, as in a callout: a red accent would make it a failure.
         let ink = if self.tone == Tone::Info { t.fg_muted } else { self.tone.color(&t) };
         let glyph = match self.tone {
-            Tone::Info | Tone::Neutral | Tone::Success => IconName::Info,
+            Tone::Info | Tone::Success => IconName::Info,
             Tone::Warning => IconName::TriangleAlert,
             Tone::Danger => IconName::CircleAlert,
         };

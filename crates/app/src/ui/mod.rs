@@ -45,8 +45,8 @@ pub use drop_zone::DropZone;
 pub use form::{FormField, answer_option, date_field, text_area, text_input};
 pub use icon::{IconButton, icon};
 pub use job::{
-    JobProgressBar, cancelled_words, done_line, finished_news, job_title, moves_kept_versions, percent, phase_amounts,
-    progress_line, step_label, time_left, who_gets,
+    cancelled_words, done_line, finished_news, job_title, moves_kept_versions, percent, phase_amounts, progress_line,
+    step_label, time_left, who_gets,
 };
 pub use layout::KeyValueList;
 pub use list::{OpenSelected, SelectNext, SelectPrevious, far_step};

@@ -105,7 +105,25 @@ impl State {
                 preview.reused_bytes = preview.full_size;
                 return Ok(preview);
             }
-            (UpdateSource::Profile { .. }, _) => preview.modified = changes(34, 180 * MB, &["textures/sky.dds"]),
+            (UpdateSource::Profile { profile, .. }, _) => {
+                preview.modified = changes(34, 180 * MB, &["textures/sky.dds"]);
+                // A switch is about its own files.
+                preview.full_size = preview.modified.bytes;
+                match profile {
+                    // Back to the original files: two originals are lost.
+                    None => {
+                        preview.not_restored = changes(2, 12 * MB, &["textures/sky.dds", "textures/road.dds"]);
+                    }
+                    // A file that an add-on's program wrote to since.
+                    Some(active) if item.is_some_and(|item| item.is_waiting(*active)) => {
+                        preview.conflicts = vec![Conflict {
+                            path: path("shaders/lighting.ini"),
+                            reason: ConflictReason::ModifiedLocally,
+                        }];
+                    }
+                    Some(_) => {}
+                }
+            }
             // A single file is the item: there is nothing else to restore.
             (UpdateSource::Restore { .. }, _) => match item {
                 Some(item) if item.info.file_count == 1 => {

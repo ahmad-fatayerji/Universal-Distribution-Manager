@@ -167,6 +167,10 @@ pub struct AppStore {
     /// Quiet lines that were closed, each with what differed then; see
     /// [`AppStore::dismiss_line`].
     dismissed: Vec<(CollectionId, u64)>,
+    /// Changes of add-ons under way that cannot put every file back, and then
+    /// the folders where they have done so.
+    losing: Vec<(JobId, CollectionId, u64)>,
+    not_put_back: Vec<(CollectionId, u64)>,
     /// Offers that have just come and are not in [`AppStore::people`] yet.
     arrived: Vec<OfferId>,
     /// Changed again while the previous change was being saved.
@@ -211,6 +215,8 @@ impl AppStore {
             recent: Vec::new(),
             seen: Vec::new(),
             dismissed: Vec::new(),
+            losing: Vec::new(),
+            not_put_back: Vec::new(),
             arrived: Vec::new(),
             unsaved_settings: false,
             watched: Rc::default(),
@@ -270,6 +276,24 @@ impl AppStore {
         self.dismissed.push((id, what));
         self.dismissed.drain(..self.dismissed.len().saturating_sub(RECENT_LIMIT));
         cx.emit(StoreEvent::Library);
+    }
+
+    /// How many files the last change of add-ons could not put back.
+    pub fn not_put_back(&self, id: CollectionId) -> Option<u64> {
+        self.not_put_back.iter().find(|(known, _)| *known == id).map(|(_, count)| *count)
+    }
+
+    /// `job` changes the add-ons of `id` and cannot put `count` files back.
+    pub fn expect_not_put_back(&mut self, job: JobId, id: CollectionId, count: u64) {
+        self.forget_not_put_back(id);
+        if count > 0 {
+            self.losing.push((job, id, count));
+        }
+    }
+
+    pub fn forget_not_put_back(&mut self, id: CollectionId) {
+        self.not_put_back.retain(|(known, _)| *known != id);
+        self.losing.retain(|(_, known, _)| *known != id);
     }
 
     pub fn mark_opened(&mut self, id: CollectionId, cx: &mut Context<Self>) {
@@ -564,6 +588,12 @@ impl AppStore {
         cx.emit(StoreEvent::Job(id));
         cx.emit(StoreEvent::Jobs);
         if let Some(job) = finished {
+            if let Some(at) = self.losing.iter().position(|(known, ..)| *known == id) {
+                let (_, item, count) = self.losing.remove(at);
+                if matches!(job.state, JobState::Completed(_)) {
+                    self.not_put_back.push((item, count));
+                }
+            }
             cx.emit(StoreEvent::JobFinished(Box::new(job)));
         }
         cx.notify();
