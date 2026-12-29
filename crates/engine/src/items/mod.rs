@@ -7,6 +7,7 @@
 
 pub(crate) mod add;
 mod changes;
+pub(crate) mod leave_out;
 mod memory;
 pub(crate) mod notes;
 pub(crate) mod observe;
@@ -403,6 +404,11 @@ pub(crate) fn detail(engine: &Arc<Inner>, id: CollectionId) -> Result<ItemDetail
         last_checked: item.installation.last_check,
         changes: local_changes(engine, &item),
     })
+}
+
+/// Builds that stand behind the recorded version since files were left out.
+pub(crate) fn replaced(engine: &Inner, item: &ItemRecord) -> Vec<BuildId> {
+    notes::replaced(engine, item.installation.id)
 }
 
 /// What the last comparison found, while the folder still counts as changed.

@@ -19,7 +19,8 @@ impl State {
             }
             Effect::Scan(id) => {
                 let item = self.item_mut(id)?;
-                let changed = item.trouble == Trouble::Changed || item.trouble == Trouble::Preparing;
+                // Leaving out its own files records no other version.
+                let changed = !item.wrote && (item.trouble == Trouble::Changed || item.trouble == Trouble::Preparing);
                 if changed {
                     for version in &mut item.versions {
                         version.is_current = false;
@@ -35,7 +36,9 @@ impl State {
                     item.info.version = Some(recorded.label());
                     item.versions.insert(0, recorded);
                 }
-                item.trouble = Trouble::None;
+                if !item.wrote {
+                    item.trouble = Trouble::None;
+                }
                 item.last_checked = Some(NOW);
                 let build = item.current().map_or(seed::build(0, 0), |v| v.build);
                 JobOutcome::Scanned { changed, build }

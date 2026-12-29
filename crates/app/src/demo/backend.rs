@@ -12,6 +12,20 @@ use super::seed::{self, GB, Item, MB, NOW, Trouble};
 use super::state::{may_not, name_of, not_found, title_of};
 use super::updates::for_nobody;
 
+const OWN_PATTERN: &str = "saves/**";
+
+/// What a game saved while it was played.
+fn own_writing(item: &Item) -> LocalChanges {
+    let examples = ["saves/profile.sav", "saves/slot1.sav", "saves/slot2.sav"].map(seed::path).to_vec();
+    // Only a game's saves can be told from the rest here.
+    let leave_out = if item.info.origin.is_none() || item.patterns.iter().any(|pattern| pattern == OWN_PATTERN) {
+        Vec::new()
+    } else {
+        vec![OWN_PATTERN.to_owned()]
+    };
+    LocalChanges { files: ChangeList { count: 3, bytes: 4 * MB, examples }, leave_out, updated_by: None }
+}
+
 impl Backend for DemoBackend {
     fn subscribe(&self) -> EventReceiver {
         self.0.events.subscribe()
@@ -33,16 +47,22 @@ impl Backend for DemoBackend {
                 shared_with: item.audiences.clone(),
                 following: item.following,
                 last_checked: item.last_checked,
-                changes: (item.trouble == Trouble::Changed).then(|| LocalChanges {
-                    files: ChangeList {
-                        count: 3,
-                        bytes: 40 * MB,
-                        examples: ["data/levels/harbour.map", "data/settings.ini", "saves/slot1.sav"]
-                            .map(seed::path)
-                            .to_vec(),
-                    },
-                    leave_out: vec!["saves/**".into()],
-                    updated_by: item.info.origin.clone(),
+                changes: (item.trouble == Trouble::Changed).then(|| {
+                    if item.wrote {
+                        own_writing(item)
+                    } else {
+                        LocalChanges {
+                            files: ChangeList {
+                                count: 3,
+                                bytes: 40 * MB,
+                                examples: ["data/levels/harbour.map", "data/settings.ini", "saves/slot1.sav"]
+                                    .map(seed::path)
+                                    .to_vec(),
+                            },
+                            leave_out: vec!["saves/**".into()],
+                            updated_by: item.info.origin.clone(),
+                        }
+                    }
                 }),
             })
         })
@@ -113,6 +133,7 @@ impl Backend for DemoBackend {
                 damaged: false,
                 uploads_allowed: false,
                 blocked_by: None,
+                wrote: false,
             });
             events.push(Event::LibraryChanged);
             let job = s.start(JobKind::Scan, Some(id), name, 4.0, 2 * GB, Effect::Scan(id), events);
@@ -185,6 +206,22 @@ impl Backend for DemoBackend {
                 excluded_files: if item.patterns.is_empty() { 0 } else { 63 },
                 unsupported: vec![("shortcut.lnk".into(), "Links are not followed".into())],
             })
+        })
+    }
+
+    fn leave_out(&self, id: CollectionId, patterns: Vec<String>) -> Result<JobId> {
+        self.change(|s, events| {
+            let item = s.idle_item(id)?;
+            item.patterns = patterns;
+            // What the program wrote is all that differs in such a folder.
+            if item.wrote {
+                let out = item.patterns.iter().any(|pattern| pattern == OWN_PATTERN);
+                item.trouble = if out { Trouble::None } else { Trouble::Changed };
+            }
+            events.push(Event::ItemChanged(id));
+            events.push(Event::LibraryChanged);
+            let (name, size) = (item.info.name.clone(), item.info.size);
+            Ok(s.start(JobKind::Scan, Some(id), name, 1.0, size, Effect::Scan(id), events))
         })
     }
 
@@ -819,6 +856,7 @@ impl Backend for DemoBackend {
                 damaged: false,
                 uploads_allowed: false,
                 blocked_by: None,
+                wrote: false,
             });
             events.push(Event::LibraryChanged);
             events.push(Event::SharingChanged);

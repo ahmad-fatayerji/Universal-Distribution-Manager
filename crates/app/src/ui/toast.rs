@@ -110,6 +110,18 @@ pub fn toast_told(window: &mut Window, cx: &mut App, title: SharedString, text: 
     Toast { tone: Tone::Info, title: Some(title), text, action: None, passes: true }.show(window, cx);
 }
 
+/// What was just done, with the way to take it back.
+pub fn toast_undo(
+    window: &mut Window,
+    cx: &mut App,
+    title: SharedString,
+    text: SharedString,
+    undo: impl Fn(&mut Window, &mut App) + 'static,
+) {
+    let action = Some(("Undo", Rc::new(undo) as Act));
+    Toast { tone: Tone::Info, title: Some(title), text, action, passes: true }.show(window, cx);
+}
+
 /// News with a place to look at. It goes away by itself as well: that place, and
 /// Home, go on saying it.
 pub fn toast_news(window: &mut Window, cx: &mut App, title: SharedString, text: SharedString, place: Place) {

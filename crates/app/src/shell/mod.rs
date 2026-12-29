@@ -170,7 +170,7 @@ impl Shell {
     }
 
     fn restore(&mut self, session: Session, window: &mut Window, cx: &mut Context<Self>) {
-        crate::app::store(cx).update(cx, |store, cx| store.restore(session.recent, session.seen, cx));
+        crate::app::store(cx).update(cx, |store, cx| store.restore(session, cx));
         self.pages.replace(Place::Home, window, cx);
         self.arrived(window, cx);
     }
@@ -448,7 +448,7 @@ impl Shell {
     fn remember(&mut self, cx: &mut Context<Self>) {
         let Some(path) = self.session.clone() else { return };
         let store = crate::app::store(cx);
-        let text = Session::write(store.read(cx).recent(), store.read(cx).seen());
+        let text = Session::write(store.read(cx).recent(), store.read(cx).seen(), store.read(cx).dismissed());
         if text == self.saved {
             return;
         }

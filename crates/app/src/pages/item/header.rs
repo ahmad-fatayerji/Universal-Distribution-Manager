@@ -6,7 +6,7 @@ use gpui_kit::assets::IconName as Icons;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Escape, InputEvent, InputState};
 use gpui_kit::*;
-use udm_api::{FollowMode, Following, ItemDetail, ItemStatus, LibraryItem, PatchBase, PatchTarget};
+use udm_api::{FollowMode, Following, ItemDetail, ItemStatus, LibraryItem, PatchBase, PatchTarget, UpdateSource};
 
 use super::{ItemPage, keep, version_before, words};
 use crate::flows::people;
@@ -176,6 +176,11 @@ impl ItemPage {
         let item = item.clone();
         let kept = self.detail.read(cx).ready().map(|data| keep::Kept::of(data));
         let following = self.detail.read(cx).ready().and_then(|data| data.following);
+        // Where only the program's own files differ, its piece does not offer it.
+        let restorable = self.detail.read(cx).ready().is_some_and(|data| {
+            let kept = data.versions.iter().any(|version| version.is_current && version.kept_bytes > 0);
+            data.changes.is_some() && (item.origin.is_none() || kept)
+        });
         let publishers = publishers(self.detail.read(cx).ready().map(|data| data.as_ref()), item.id, cx);
         let page = cx.weak_entity();
         let trigger = Button::new("more")
@@ -191,7 +196,7 @@ impl ItemPage {
                 let create = move |window: &mut Window, cx: &mut App| nav::new_patch(sides.clone(), window, cx);
                 row(Icons::FilePlusCorner, "Create patch", create).into()
             });
-            create.into_iter().chain(entries(&item, kept, &publishers, following, &page)).collect()
+            create.into_iter().chain(entries(&item, kept, restorable, &publishers, following, &page)).collect()
         };
         commands("folder-menu", trigger, entries, window, cx).anchor(Anchor::TopRight)
     }
@@ -230,6 +235,7 @@ pub(super) fn patch_sides(data: &ItemDetail) -> PatchSides {
 fn entries(
     item: &LibraryItem,
     kept: Option<keep::Kept>,
+    restorable: bool,
     publishers: &[Publisher],
     following: Option<Following>,
     page: &WeakEntity<ItemPage>,
@@ -254,6 +260,13 @@ fn entries(
     let recorded = item.clone();
     let record = row(Icons::Save, "Keep as a new version…", move |window, cx| record_changes(&recorded, window, cx));
     all.push(record.off(!idle).into());
+    // Its piece does not offer it where only the program's own files differ.
+    if restorable && item.status == ItemStatus::ChangedLocally {
+        let restore = row(Icons::RotateCcw, "Restore files…", move |window, cx| {
+            nav::open_dialog(Dialog::Preview(UpdateSource::Restore { item: id }), window, cx)
+        });
+        all.push(restore.off(!idle).into());
+    }
     let (saved, name) = (page.clone(), item.name.clone());
     let save = row(Icons::FileText, "Save a version file…", move |window, cx| {
         let _ = saved.update(cx, |page, cx| page.export_information(&name, window, cx));

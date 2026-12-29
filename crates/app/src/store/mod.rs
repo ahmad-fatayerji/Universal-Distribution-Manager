@@ -10,6 +10,7 @@ mod people;
 mod tests;
 mod watch;
 
+use crate::shell::session::Session;
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -163,6 +164,9 @@ pub struct AppStore {
     /// Offers whose end was seen on the page of their folder, so that Home does not
     /// tell it any more. The latest are last.
     seen: Vec<OfferId>,
+    /// Quiet lines that were closed, each with what differed then; see
+    /// [`AppStore::dismiss_line`].
+    dismissed: Vec<(CollectionId, u64)>,
     /// Offers that have just come and are not in [`AppStore::people`] yet.
     arrived: Vec<OfferId>,
     /// Changed again while the previous change was being saved.
@@ -206,6 +210,7 @@ impl AppStore {
             saving_settings: false,
             recent: Vec::new(),
             seen: Vec::new(),
+            dismissed: Vec::new(),
             arrived: Vec::new(),
             unsaved_settings: false,
             watched: Rc::default(),
@@ -255,6 +260,18 @@ impl AppStore {
         }
     }
 
+    pub fn dismissed(&self) -> &[(CollectionId, u64)] {
+        &self.dismissed
+    }
+
+    /// Closes the line about `what` differs in a folder, until something else does.
+    pub fn dismiss_line(&mut self, id: CollectionId, what: u64, cx: &mut Context<Self>) {
+        self.dismissed.retain(|(known, _)| *known != id);
+        self.dismissed.push((id, what));
+        self.dismissed.drain(..self.dismissed.len().saturating_sub(RECENT_LIMIT));
+        cx.emit(StoreEvent::Library);
+    }
+
     pub fn mark_opened(&mut self, id: CollectionId, cx: &mut Context<Self>) {
         self.mark_seen(id, cx);
         if self.recent.first() == Some(&id) {
@@ -267,8 +284,10 @@ impl AppStore {
     }
 
     /// The order from the last time; what was opened since stays in front.
-    pub fn restore(&mut self, saved: Vec<CollectionId>, seen: Vec<OfferId>, cx: &mut Context<Self>) {
+    pub fn restore(&mut self, session: Session, cx: &mut Context<Self>) {
+        let Session { recent: saved, seen, dismissed } = session;
         self.seen.splice(0..0, seen);
+        self.dismissed.splice(0..0, dismissed);
         for id in saved {
             if !self.recent.contains(&id) {
                 self.recent.push(id);

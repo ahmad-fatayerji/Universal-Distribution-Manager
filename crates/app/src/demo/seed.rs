@@ -53,6 +53,8 @@ pub struct Item {
     pub uploads_allowed: bool,
     /// A program that holds its files open until the next preview.
     pub blocked_by: Option<&'static str>,
+    /// What differs is what the program writes for itself, not an update.
+    pub wrote: bool,
 }
 
 impl Item {
@@ -344,6 +346,7 @@ fn item(spec: Spec, versions: Vec<VersionInfo>) -> Item {
         damaged: false,
         uploads_allowed: false,
         blocked_by: None,
+        wrote: false,
     }
 }
 
@@ -535,7 +538,20 @@ pub fn calm_items(groups: &[GroupInfo]) -> Vec<Item> {
         item.info.last_changed = NOW - days * DAY;
         Some(item)
     };
-    DAYS_AGO.into_iter().filter_map(calm).collect()
+    let mut calm: Vec<Item> = DAYS_AGO.into_iter().filter_map(calm).collect();
+    // A game that saved while it was played, which is nothing wrong either.
+    if let Some(racers) = calm.iter_mut().find(|item| item.info.name == "Skyline Racers") {
+        (racers.trouble, racers.wrote) = (Trouble::Changed, true);
+        racers.info.origin = Some("Steam".into());
+    }
+    // Changed here and nothing to leave out: the page only says what differs.
+    let templates = items(groups).into_iter().find(|item| item.info.name == "Team Templates");
+    calm.extend(templates.map(|mut templates| {
+        (templates.trouble, templates.wrote) = (Trouble::Changed, true);
+        templates.info.last_changed = NOW - 30 * DAY;
+        templates
+    }));
+    calm
 }
 
 pub fn groups() -> Vec<GroupInfo> {

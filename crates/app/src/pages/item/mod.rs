@@ -5,6 +5,7 @@ mod files;
 mod header;
 mod keep;
 mod not_here;
+mod own_files;
 mod pieces;
 mod profiles;
 #[cfg(test)]
@@ -331,7 +332,7 @@ impl Render for ItemPage {
 
         let (surface, below, foot): (Surface, Option<Below>, Option<Foot>) = match self.part_view() {
             None => {
-                let (surface, below) = self.versions_page(&item, &room, cx);
+                let (surface, below) = own_files::versions(self, &item, &room, cx);
                 (surface, below, None)
             }
             Some(view) => {

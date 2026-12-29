@@ -239,6 +239,10 @@ impl Backend for Engine {
     fn set_exclusions(&self, id: CollectionId, patterns: Vec<String>) -> Result<JobId> {
         items::scan::set_exclusions(&self.inner, id, patterns)
     }
+
+    fn leave_out(&self, id: CollectionId, patterns: Vec<String>) -> Result<JobId> {
+        items::leave_out::start(&self.inner, id, patterns)
+    }
     fn discover_games(&self) -> Result<Vec<DiscoveredGame>> {
         items::add::discover_games(&self.inner)
     }
