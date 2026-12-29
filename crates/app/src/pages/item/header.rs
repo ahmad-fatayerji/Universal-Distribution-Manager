@@ -8,7 +8,7 @@ use gpui_kit::component::input::{Escape, InputEvent, InputState};
 use gpui_kit::*;
 use udm_api::{FollowMode, Following, ItemDetail, ItemStatus, LibraryItem, PatchBase, PatchTarget, UpdateSource};
 
-use super::{ItemPage, keep, version_before, words};
+use super::{ItemPage, keep, own_files, version_before, words};
 use crate::flows::people;
 use crate::flows::pick::safe_name;
 use crate::nav::{self, Dialog, ItemTab, PatchSides, Place, SettingsSection};
@@ -179,7 +179,7 @@ impl ItemPage {
         // Where only the program's own files differ, its piece does not offer it.
         let restorable = self.detail.read(cx).ready().is_some_and(|data| {
             let kept = data.versions.iter().any(|version| version.is_current && version.kept_bytes > 0);
-            data.changes.is_some() && (item.origin.is_none() || kept)
+            own_files::is_own_writing(data) && (item.origin.is_none() || kept)
         });
         let publishers = publishers(self.detail.read(cx).ready().map(|data| data.as_ref()), item.id, cx);
         let page = cx.weak_entity();
@@ -260,7 +260,6 @@ fn entries(
     let recorded = item.clone();
     let record = row(Icons::Save, "Keep as a new version…", move |window, cx| record_changes(&recorded, window, cx));
     all.push(record.off(!idle).into());
-    // Its piece does not offer it where only the program's own files differ.
     if restorable && item.status == ItemStatus::ChangedLocally {
         let restore = row(Icons::RotateCcw, "Restore files…", move |window, cx| {
             nav::open_dialog(Dialog::Preview(UpdateSource::Restore { item: id }), window, cx)

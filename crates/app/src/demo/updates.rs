@@ -106,12 +106,12 @@ impl State {
                 return Ok(preview);
             }
             (UpdateSource::Profile { profile, .. }, _) => {
-                preview.modified = changes(34, 180 * MB, &["textures/sky.dds"]);
-                // A switch is about its own files.
-                preview.full_size = preview.modified.bytes;
+                preview.modified = changes(34, 180 * MB, &["textures/fog.dds"]);
                 match profile {
-                    // Back to the original files: two originals are lost.
+                    // Back to the original files: two originals are lost, and those
+                    // files are not changed.
                     None => {
+                        preview.modified = changes(32, 168 * MB, &["textures/fog.dds"]);
                         preview.not_restored = changes(2, 12 * MB, &["textures/sky.dds", "textures/road.dds"]);
                     }
                     // A file that an add-on's program wrote to since.
@@ -123,6 +123,8 @@ impl State {
                     }
                     Some(_) => {}
                 }
+                // A switch is about its own files.
+                preview.full_size = preview.modified.bytes;
             }
             // A single file is the item: there is nothing else to restore.
             (UpdateSource::Restore { .. }, _) => match item {
@@ -176,7 +178,11 @@ impl State {
         preview.reused_bytes = preview.full_size.saturating_sub(written);
         preview.estimated_seconds = Some(preview.download_bytes / (24 * MB) + written / (200 * MB) + 5);
         preview.disk.peak_temporary = preview.download_bytes + written;
-        preview.disk.final_change = preview.full_size as i64 - installed_bytes as i64;
+        preview.disk.final_change = match &source {
+            // Files of the same size take the place of others.
+            UpdateSource::Profile { .. } => 0,
+            _ => preview.full_size as i64 - installed_bytes as i64,
+        };
         // The real amount whether or not keeping is the default. A restore or a
         // change of profile keeps nothing: the originals are stored already.
         let replaces_version = matches!(source, UpdateSource::Version { .. } | UpdateSource::Patch { .. });

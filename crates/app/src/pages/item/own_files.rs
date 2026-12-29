@@ -3,28 +3,50 @@
 //! taken back with another; otherwise the line only says what differs. Nothing is
 //! said about what a launcher changed by updating the program.
 
-use std::hash::{DefaultHasher, Hash as _, Hasher as _};
+use std::collections::{HashMap, HashSet};
 
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::*;
-use udm_api::{CollectionId, ItemDetail, ItemStatus, JobOutcome, JobState, LibraryItem, LocalChanges, format};
+use udm_api::{CollectionId, ItemDetail, ItemStatus, JobState, LibraryItem, LocalChanges, format};
+use udm_core::{ContentHash, TrackedScope};
 
 use super::pieces::LINE_BELOW;
 use super::{Below, ItemPage, Surface};
 use crate::flows::parts::join_names;
 use crate::store::{JobWatch, run_in};
 use crate::theme::{TextRole as _, dp, tokens};
-use crate::ui::room::Room;
+use crate::ui::room::{Room, Step};
 use crate::ui::{IconButton, quiet_button, toast_failure, toast_undo};
 
 /// Paths named in the line, and in the tooltip that has more of them.
 const NAMED: usize = 2;
 const LISTED: usize = 12;
 
-/// Whether what differs is what the program writes for itself, as far as UDM can
-/// tell. The folder is then as usual, and the line below it says the rest.
+/// Whether all that differs is what the program writes for itself, as far as UDM
+/// can tell. The folder is then as usual, and the line below it says the rest.
 pub(super) fn is_own_writing(data: &ItemDetail) -> bool {
-    data.changes.as_ref().is_some_and(|changes| changes.updated_by.is_none() && !changes.leave_out.is_empty())
+    let Some(changes) = data.changes.as_ref().filter(|changes| changes.updated_by.is_none()) else { return false };
+    let rules = TrackedScope { only: None, exclude: changes.leave_out.clone() }.compile();
+    // Those that no pattern covers come first.
+    let first = changes.files.examples.first();
+    first.is_some_and(|first| rules.is_ok_and(|rules| !rules.is_tracked(first)))
+}
+
+/// What is said after the name of the folder.
+fn own_words(origin: Option<&str>) -> &'static str {
+    match origin {
+        Some(_) => "saved its own files here while you played",
+        None => "saves its own files in this folder",
+    }
+}
+
+/// The same where the name and all of that would not fit. The tab above has the
+/// name.
+fn short_words(origin: Option<&str>) -> &'static str {
+    match origin {
+        Some(_) => "It saved its own files here",
+        None => "It saves its own files here",
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -42,12 +64,17 @@ enum Line {
 
 /// What differs, so that a line that was closed comes back for something else.
 fn key_of(changes: &LocalChanges) -> u64 {
-    let mut hasher = DefaultHasher::new();
-    (changes.files.count, changes.files.bytes, &changes.leave_out).hash(&mut hasher);
-    for path in &changes.files.examples {
-        path.as_str().hash(&mut hasher);
-    }
-    hasher.finish()
+    let files = &changes.files;
+    let mut text = format!("{} {}", files.count, files.bytes);
+    // No name has a line break in it.
+    let names = files.examples.iter().map(|path| path.as_str()).chain(changes.leave_out.iter().map(String::as_str));
+    names.for_each(|name| {
+        text.push('\n');
+        text.push_str(name);
+    });
+    // It is remembered, so it has to be the same in every version of the app.
+    let [a, b, c, d, e, f, g, h, ..] = ContentHash::of(text.as_bytes()).0;
+    u64::from_le_bytes([a, b, c, d, e, f, g, h])
 }
 
 /// "3 files differ from this version: a.ini, b.sav and 1 more"
@@ -81,41 +108,71 @@ fn line(item: &LibraryItem, data: &ItemDetail, dismissed: &[(CollectionId, u64)]
     (!closed).then(|| Line::Own { patterns: changes.leave_out.clone(), key })
 }
 
-/// What a pattern means: "the folder saves", "files in data that begin with
-/// dynamic_" or a file's own name.
+/// What a pattern means: "the folder “saves”", "files in “data” that begin with
+/// “dynamic_”" or a file's own name.
 fn meaning(pattern: &str) -> String {
     if let Some(folder) = pattern.strip_suffix("/**") {
-        return format!("the folder {folder}");
+        return format!("the folder \u{201c}{folder}\u{201d}");
     }
     if let Some(start) = pattern.strip_suffix('*') {
         return match start.rsplit_once('/') {
-            Some((folder, start)) => format!("files in {folder} that begin with {start}"),
-            None => format!("files that begin with {start}"),
+            Some((folder, start)) => {
+                format!("files in \u{201c}{folder}\u{201d} that begin with \u{201c}{start}\u{201d}")
+            }
+            None => format!("files that begin with \u{201c}{start}\u{201d}"),
         };
     }
-    pattern.to_owned()
+    format!("\u{201c}{pattern}\u{201d}")
 }
 
-/// What the toast says after leaving out.
+/// What the toast says after leaving out: "The folder “saves”. No file was
+/// deleted."
 fn left_out_words(patterns: &[String]) -> String {
     let names: Vec<String> = patterns.iter().map(|pattern| meaning(pattern)).collect();
-    format!("UDM no longer looks at {} or changes them.", join_names(&names))
+    let named = join_names(&names);
+    let mut letters = named.chars();
+    let first = letters.next().map(|letter| letter.to_uppercase().to_string()).unwrap_or_default();
+    format!("{first}{}. No file was deleted.", letters.as_str())
 }
 
-/// Jobs that this page watches, so that no toast says something else about them.
+/// Leaves files out and says so when it is done. It is not part of a page: one can
+/// go elsewhere meanwhile, and take it back from there.
 #[derive(Default)]
-struct Watched(Vec<JobWatch>);
+struct LeavingOut {
+    starting: HashSet<CollectionId>,
+    watches: HashMap<CollectionId, JobWatch>,
+}
 
-impl Global for Watched {}
+struct Shared(Entity<LeavingOut>);
+
+impl Global for Shared {}
+
+fn leaving_out(cx: &mut App) -> Entity<LeavingOut> {
+    if let Some(shared) = cx.try_global::<Shared>() {
+        return shared.0.clone();
+    }
+    let shared = cx.new(|_| LeavingOut::default());
+    cx.set_global(Shared(shared.clone()));
+    shared
+}
 
 /// Changes what is left out. `adding` names the patterns that are new, which is
-/// told with *Undo* once it is done.
-fn leave_out(
+/// told with *Undo* once it is done; without any, `patterns` are the rules from
+/// before.
+fn leave_out(id: CollectionId, patterns: Vec<String>, adding: Vec<String>, window: &mut Window, cx: &mut App) {
+    leaving_out(cx).update(cx, |leaving, cx| {
+        if leaving.starting.insert(id) {
+            start(id, patterns, adding, window, cx);
+        }
+    });
+}
+
+fn start(
     id: CollectionId,
     patterns: Vec<String>,
     adding: Vec<String>,
     window: &mut Window,
-    cx: &mut Context<ItemPage>,
+    cx: &mut Context<LeavingOut>,
 ) {
     run_in(
         window,
@@ -130,26 +187,25 @@ fn leave_out(
             let said = (!adding.is_empty()).then(|| left_out_words(&adding));
             Ok((backend.leave_out(id, next)?, said.map(|said| (said, before))))
         },
-        move |_, result, window, cx| match result {
-            Ok((job, undo)) => {
-                let watch = JobWatch::new(job, window, cx, move |_, job, window, cx| match &job.state {
-                    JobState::Completed(JobOutcome::Scanned { .. }) => {
-                        let Some((said, before)) = undo.clone() else { return };
-                        let page = cx.weak_entity();
-                        toast_undo(window, cx, "Left out from now on".into(), said.into(), move |window, cx| {
-                            let before = before.clone();
-                            let _ = page.update(cx, |_, cx| leave_out(id, before, Vec::new(), window, cx));
-                        });
-                    }
-                    JobState::Failed(failure) => toast_failure(window, cx, failure),
-                    _ => {}
-                });
-                let watched = cx.default_global::<Watched>();
-                // The one before has said what it had to say.
-                watched.0.clear();
-                watched.0.push(watch);
-            }
-            Err(failure) => toast_failure(window, cx, &failure),
+        move |leaving: &mut LeavingOut, result, window, cx| {
+            leaving.starting.remove(&id);
+            let (job, undo) = match result {
+                Ok(started) => started,
+                Err(failure) => return toast_failure(window, cx, &failure),
+            };
+            // While it is watched, no toast says something else about it.
+            let watch = JobWatch::new(job, window, cx, move |_, job, window, cx| match &job.state {
+                JobState::Completed(_) => {
+                    let Some((said, before)) = undo.clone() else { return };
+                    toast_undo(window, cx, "Left out from now on".into(), said.into(), move |window, cx| {
+                        leave_out(id, before.clone(), Vec::new(), window, cx);
+                    });
+                }
+                JobState::Failed(failure) => toast_failure(window, cx, failure),
+                _ => {}
+            });
+            // The one before in this folder has said what it had to say.
+            leaving.watches.insert(id, watch);
         },
     )
     .detach();
@@ -204,25 +260,22 @@ fn draw(item: &LibraryItem, shown: Line, room: &Room, cx: &mut Context<ItemPage>
         }
         Line::Own { patterns, key } => {
             let name: SharedString = item.name.clone().into();
-            let rest = match item.origin {
-                Some(_) => "saved its own files here while you played",
-                None => "saves its own files in this folder",
-            };
+            let rest = own_words(item.origin.as_deref());
             let said = format!("{name} {rest}");
-            // The name is shortened, never what is said about it.
-            let text = div()
-                .id("own-files")
-                .role(Role::Label)
-                .aria_label(said)
-                .min_w_0()
-                .flex()
-                .gap(dp(4.0))
-                .child(div().min_w_0().truncate().child(name))
-                .child(div().flex_none().child(rest))
-                .test_support();
+            let text = div().id("own-files").role(Role::Label).aria_label(said).min_w_0();
+            let text = match room.step {
+                Step::Small => text.truncate().child(short_words(item.origin.as_deref())),
+                // The name is shortened, never what is said about it.
+                _ => text
+                    .flex()
+                    .gap(dp(4.0))
+                    .child(div().min_w_0().truncate().child(name))
+                    .child(div().flex_none().child(rest)),
+            };
+            let text = text.test_support();
             let leave = quiet_button("leave-out", None, "Leave them out", cx)
                 .flex_none()
-                .on_click(cx.listener(move |_, _, window, cx| leave_out(id, Vec::new(), patterns.clone(), window, cx)));
+                .on_click(move |_, window, cx| leave_out(id, Vec::new(), patterns.clone(), window, cx));
             let close = IconButton::new("close-own-files", gpui_kit::assets::IconName::X, "Close this line").on_click(
                 move |_, _, cx| {
                     crate::app::store(cx).update(cx, |store, cx| store.dismiss_line(id, key, cx));
@@ -239,7 +292,7 @@ mod tests {
     use gpui_kit::TestAppContext;
     use udm_api::{Backend as _, ChangeList, CollectionId, LocalChanges, RelPath};
 
-    use super::{Line, differs_words, key_of, left_out_words, line, meaning};
+    use super::{Line, differs_words, is_own_writing, key_of, left_out_words, line, meaning, own_words};
     use crate::cli::DemoState;
     use crate::nav::{ItemTab, Place};
     use crate::testing::App;
@@ -273,11 +326,39 @@ mod tests {
         app.advance(cx, 2.0);
         assert_eq!(patterns(&app, id), ["saves/**"]);
         assert!(!app.shows(cx, SAID));
-        assert!(app.labels(cx).iter().any(|label| label.contains("the folder saves")), "what is left out is named");
+        let named = "Left out from now on The folder \u{201c}saves\u{201d}. No file was deleted.";
+        assert!(app.shows(cx, named), "{:?}", app.labels(cx));
+        assert_eq!(app.toasts(cx), 1, "nothing else is said about it");
+        // Also from another page.
+        app.go(cx, Place::Home);
         app.click(cx, "Undo");
         app.advance(cx, 2.0);
         assert!(patterns(&app, id).is_empty());
+        app.go(cx, Place::Folder { id, tab: ItemTab::default() });
         assert!(app.shows(cx, SAID));
+    }
+
+    #[gpui_kit::test]
+    async fn leaving_the_page_meanwhile_loses_neither_the_news_nor_the_way_back(cx: &mut TestAppContext) {
+        let (app, id) = racers(cx).await;
+        app.click(cx, "Leave them out");
+        app.go(cx, Place::Home);
+        app.advance(cx, 2.0);
+        assert!(app.shows(cx, "Undo"));
+        app.click(cx, "Undo");
+        app.advance(cx, 2.0);
+        assert!(patterns(&app, id).is_empty());
+    }
+
+    #[gpui_kit::test]
+    async fn cancelled_it_is_as_before(cx: &mut TestAppContext) {
+        let (app, id) = racers(cx).await;
+        app.click(cx, "Leave them out");
+        let job = app.backend.jobs().expect("jobs").into_iter().find(|job| job.collection == Some(id)).expect("runs");
+        app.backend.cancel_job(job.id).expect("cancelled");
+        app.advance(cx, 2.0);
+        assert!(patterns(&app, id).is_empty());
+        assert!(app.shows(cx, SAID) && !app.shows(cx, "Undo"));
     }
 
     #[gpui_kit::test]
@@ -317,6 +398,24 @@ mod tests {
         assert_eq!(line(&data.item, &data, &[]), None);
     }
 
+    #[gpui_kit::test]
+    async fn an_update_of_other_files_is_not_taken_for_the_programs_own(cx: &mut TestAppContext) {
+        let (app, id) = racers(cx).await;
+        let mut data = app.backend.item(id).expect("detail");
+        assert!(is_own_writing(&data));
+        // What no pattern covers comes first.
+        let files = &mut data.changes.as_mut().expect("changed").files;
+        files.examples.insert(0, RelPath::parse("racers.exe").expect("valid"));
+        assert!(!is_own_writing(&data));
+        assert!(matches!(line(&data.item, &data, &[]), Some(Line::Own { .. })), "they can still be left out");
+    }
+
+    #[test]
+    fn only_a_game_is_played() {
+        assert_eq!(own_words(Some("Steam")), "saved its own files here while you played");
+        assert_eq!(own_words(None), "saves its own files in this folder");
+    }
+
     #[test]
     fn what_differs_is_counted_and_some_of_it_named() {
         assert_eq!(differs_words(&changes(1, &["a.ini"])), "1 file differs from this version: a.ini");
@@ -329,13 +428,13 @@ mod tests {
 
     #[test]
     fn patterns_are_said_in_plain_words() {
-        assert_eq!(meaning("users/**"), "the folder users");
-        assert_eq!(meaning("data/packs/dynamic_*"), "files in data/packs that begin with dynamic_");
-        assert_eq!(meaning("save-*"), "files that begin with save-");
-        assert_eq!(meaning("options.ini"), "options.ini");
+        assert_eq!(meaning("users/**"), "the folder “users”");
+        assert_eq!(meaning("data/packs/dynamic_*"), "files in “data/packs” that begin with “dynamic_”");
+        assert_eq!(meaning("save-*"), "files that begin with “save-”");
+        assert_eq!(meaning("options.ini"), "“options.ini”");
         assert_eq!(
             left_out_words(&["users/**".into(), "options.ini".into()]),
-            "UDM no longer looks at the folder users and options.ini or changes them."
+            "The folder “users” and “options.ini”. No file was deleted."
         );
     }
 

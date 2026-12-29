@@ -157,6 +157,7 @@ pub fn finished_news(job: &JobInfo) -> Option<(String, bool)> {
         }
         (JobKind::Check, _) => format!("All files of {what} are as expected"),
         (JobKind::Scan, JobOutcome::Scanned { changed: false, .. }) => format!("Nothing has changed in {what}"),
+        (JobKind::Scan, JobOutcome::Done) => format!("Changed what is left out of {what}"),
         (JobKind::Scan, _) => format!("Remembered the files of {what} as a version"),
         (JobKind::Download, _) => format!("Got {what}"),
         (JobKind::Upload, _) => format!("{} got {what}", who_gets(job)),

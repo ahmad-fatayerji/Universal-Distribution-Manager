@@ -311,7 +311,9 @@ impl AppStore {
     pub fn restore(&mut self, session: Session, cx: &mut Context<Self>) {
         let Session { recent: saved, seen, dismissed } = session;
         self.seen.splice(0..0, seen);
-        self.dismissed.splice(0..0, dismissed);
+        let now = std::mem::take(&mut self.dismissed);
+        let before = dismissed.into_iter().filter(|(id, _)| !now.iter().any(|(known, _)| known == id));
+        self.dismissed = before.chain(now.iter().copied()).collect();
         for id in saved {
             if !self.recent.contains(&id) {
                 self.recent.push(id);
