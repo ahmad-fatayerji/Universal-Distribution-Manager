@@ -252,13 +252,15 @@ pub(crate) fn needs_recovery(engine: &Inner, item: &ItemRecord) -> bool {
 }
 
 /// The same for everybody else. Looking takes the folder for a moment, because
-/// it must not get in the way of an update that is just starting.
+/// it must not get in the way of an update that is just starting. Quiet work
+/// makes room for it, or an update that waits would not be shown as long as a
+/// large folder is read.
 pub(crate) fn waits_for_decision(engine: &Arc<Inner>, item: &ItemRecord) -> bool {
     if let Some(known) = engine.items.with(item.id(), |memory| memory.interrupted) {
         return known;
     }
-    // In use: it will be asked again when that has ended.
-    let Some(_hold) = jobs::hold(engine, item.root()) else { return false };
+    // Used by a job: it will be asked again when that has ended.
+    let Some(_hold) = jobs::take_over(engine, item.root()) else { return false };
     needs_recovery(engine, item)
 }
 

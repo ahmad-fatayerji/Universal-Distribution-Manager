@@ -311,7 +311,19 @@ fn a_folder_with_an_interrupted_update_waits_for_the_user() {
     fs::write(transaction.join("record"), "damaged").unwrap();
     assert!(udm_transactions::interrupted(&folder).map_or(true, |found| found.is_some()), "test setup");
     t.inner().items.with(id, |memory| memory.interrupted = None);
+    // Also while the folder is being read in the background.
+    let held = crate::jobs::hold(t.inner(), &folder).expect("free");
+    let reading = std::thread::spawn(move || {
+        let ctx = held.context();
+        crate::testing::wait_for("being asked to stop", || ctx.check().is_err().then_some(()));
+    });
     assert_eq!(t.item(id).status, ItemStatus::NeedsRecovery);
+    reading.join().unwrap();
+    // A safety copy waits with it.
+    t.engine.set_keep_copy(id, true).unwrap();
+    let why = udm_api::CopyBehind::NotMade;
+    assert_eq!(t.engine.item(id).unwrap().copy, udm_api::CopyState::Behind { complete: None, why });
+    assert!(t.engine.jobs().unwrap().iter().all(|job| job.kind != udm_api::JobKind::KeepCopy));
     let JobState::Failed(failure) = t.finish(t.engine.scan(id).unwrap()) else { panic!() };
     assert_eq!(failure.kind, ErrorKind::RecoveryRequired);
     // Nobody can finish or undo it, so there is nothing to wait for.
