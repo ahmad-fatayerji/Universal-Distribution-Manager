@@ -246,7 +246,7 @@ impl LinkItemDialog {
     fn versions(&self, offer: &SharedItem, cx: &mut Context<Self>) -> Stateful<Div> {
         let about = |version: &VersionInfo| match version.peers.as_slice() {
             [] => format::bytes(version.full_size),
-            peers => format!("{} · {} can send it", format::bytes(version.full_size), peer_names(peers)),
+            peers => format!("{}, from {}", format::bytes(version.full_size), peer_names(peers)),
         };
         if let [only] = offer.versions.as_slice() {
             return dialog_part("What you get", "What you get")
@@ -265,7 +265,7 @@ impl LinkItemDialog {
                 Radio::new(SharedString::from(format!("version-{}", version.build)))
                     .label(version.title().to_string())
                     .py(dp(6.0))
-                    .child(hint(format!("{} · {}", date_line(version, &offer.versions), about(version)), cx))
+                    .child(hint(format!("{}, {}", date_line(version, &offer.versions), about(version)), cx))
             }));
         dialog_part("Which version?", "Which version?").child(list)
     }

@@ -10,8 +10,8 @@ use gpui_kit::*;
 use udm_api::{Error, ErrorKind, Failure, explain};
 
 use crate::backend::{Opened, Opener};
-use crate::shell::window_controls::window_controls;
-use crate::theme::{TITLE_BAR, TextRole as _, dp, tokens};
+use crate::shell::title_bar::title_bar;
+use crate::theme::{TextRole as _, dp, tokens};
 use crate::ui::{ButtonExt as _, FailureDetails, ghost_logo};
 
 /// Goes on with the app once it has opened.
@@ -229,15 +229,7 @@ impl Render for StartupScreen {
             .bg(t.bg)
             .text_color(t.fg)
             .text_body()
-            .child(
-                div()
-                    .flex_none()
-                    .flex()
-                    .h(dp(TITLE_BAR))
-                    .bg(t.surface_sunken)
-                    .child(div().flex_1().h_full().window_control_area(WindowControlArea::Drag))
-                    .child(window_controls(window, cx)),
-            )
+            .child(title_bar(false, window, cx))
             .child(
                 div().relative().flex_1().min_h_0().child(ghost_logo(cx)).child(
                     div()
@@ -255,10 +247,10 @@ impl Render for StartupScreen {
                                 .max_w(dp(560.0))
                                 .m_auto()
                                 .p(dp(28.0))
-                                .rounded(px(20.0))
+                                .rounded(px(21.0))
                                 .border_1()
                                 .border_color(t.border)
-                                .bg(t.panel)
+                                .bg(t.piece)
                                 .child(content),
                         ),
                 ),

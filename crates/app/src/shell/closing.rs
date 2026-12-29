@@ -67,7 +67,7 @@ fn question<'a>(jobs: impl Iterator<Item = &'a JobInfo>) -> Option<String> {
     let others = losses.len().saturating_sub(NAMED);
     let mut text = losses.into_iter().take(NAMED).collect::<Vec<_>>().join(" ");
     if others > 0 {
-        text.push_str(&format!(" {others} more stop as well."));
+        text.push_str(&format!(" {others} more {} as well.", if others == 1 { "stops" } else { "stop" }));
     }
     Some(text)
 }
@@ -242,6 +242,6 @@ mod tests {
         ];
         let said = question(jobs.iter()).expect("asked");
         assert!(said.contains("The update of Game stops") && said.contains("The patch for Docs is not saved."));
-        assert!(said.contains("Sharing Kit") && said.ends_with("1 more stop as well."), "{said}");
+        assert!(said.contains("Sharing Kit") && said.ends_with("1 more stops as well."), "{said}");
     }
 }
