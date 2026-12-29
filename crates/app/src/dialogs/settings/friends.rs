@@ -18,7 +18,7 @@ use crate::flows::people::{Whom, person_menu, unblock};
 use crate::nav::{self, Dialog};
 use crate::panels::people::model::{SharedFolder, load_folders};
 use crate::panels::people::words;
-use crate::store::{Loaded, StoreEvent, perform_then, run};
+use crate::store::{Loadable, Loaded, StoreEvent, perform_then, run};
 use crate::theme::{TextRole as _, dp, tokens};
 use crate::ui::menu::{MenuRow, menu};
 use crate::ui::person::Disc;
@@ -205,7 +205,8 @@ impl FriendsSettings {
     /// The names of the folders that a friend can get, so that "who can see
     /// this?" has an answer.
     fn shared_with(&self, friend: &Friend, cx: &App) -> String {
-        let folders = self.folders.read(cx).ready().cloned().unwrap_or_default();
+        // Until it is known nothing is said, rather than that there is none.
+        let Some(folders) = self.folders.read(cx).ready() else { return String::new() };
         let theirs = folders.iter().filter(|folder| {
             folder.audiences.iter().any(|to| matches!(to, udm_api::Audience::Friend { id, .. } if *id == friend.id))
         });
@@ -217,20 +218,28 @@ impl FriendsSettings {
 
     /// Friends, then groups, then those who were invited and have not come yet.
     fn people(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let people = crate::app::store(cx).read(cx).people();
+        let store = crate::app::store(cx);
+        let people = match store.read(cx).people_state() {
+            Loadable::Ready(people) => people.clone(),
+            Loadable::Loading => return div().child(SkeletonRows::new(3)),
+            Loadable::Failed(failure) => {
+                let notice = ErrorNotice::new("people-error", failure.clone());
+                return div().child(notice.on_retry(move |_, cx| store.update(cx, |store, cx| store.reload(cx))));
+            }
+        };
         let mut rows: Vec<AnyElement> = Vec::new();
         for friend in people.friends.iter().filter(|friend| !friend.blocked) {
             let disc = Disc::of(&peer(friend), &people).listed();
             let line = self.shared_with(friend, cx);
             let id = format!("friend-{}", friend.id);
-            let more = person_menu(id, Whom::Friend(friend.clone()), None, Vec::new(), window, cx);
-            rows.push(person(disc, &friend.name, line, more.into_any_element(), cx));
+            let more = person_menu(id.clone(), Whom::Friend(friend.clone()), None, Vec::new(), window, cx);
+            rows.push(person(id, disc, &friend.name, line, more.into_any_element(), cx));
         }
         for group in &people.groups {
             let line = members(group);
             let id = format!("group-{}", group.id);
-            let more = person_menu(id, Whom::Group(group.clone()), None, Vec::new(), window, cx);
-            rows.push(person(Disc::group().listed(), &group.name, line, more.into_any_element(), cx));
+            let more = person_menu(id.clone(), Whom::Group(group.clone()), None, Vec::new(), window, cx);
+            rows.push(person(id, Disc::group().listed(), &group.name, line, more.into_any_element(), cx));
         }
         for invitation in people.invitations.iter().filter(|invitation| invitation.used_by.is_none()) {
             rows.push(invited(invitation, window, cx));
@@ -266,7 +275,7 @@ impl FriendsSettings {
                     .accessibility_label(format!("Unblock {name}"))
                     .on_click(move |_, window, cx| unblock(id, window, cx));
                 let disc = Disc::of(&peer(friend), &people).listed();
-                person(disc, &friend.name, String::new(), button.into_any_element(), cx)
+                person(format!("blocked-{id}"), disc, &friend.name, String::new(), button.into_any_element(), cx)
             })
             .collect();
         (!rows.is_empty()).then(|| group(Some("Blocked"), rows, cx))
@@ -311,12 +320,14 @@ fn peer(friend: &Friend) -> PeerRef {
 
 /// "5 people", without oneself.
 fn members(group: &GroupInfo) -> String {
-    let others = group.members.iter().filter(|member| !member.is_me).count();
-    udm_api::format::plural(others as u64, "person", "people")
+    match group.members.iter().filter(|member| !member.is_me).count() {
+        0 => "Nobody yet".into(),
+        others => udm_api::format::plural(others as u64, "person", "people"),
+    }
 }
 
 /// A disc, a name, one muted line and what can be done.
-fn person(disc: Disc, name: &str, line: String, control: AnyElement, cx: &App) -> AnyElement {
+fn person(id: String, disc: Disc, name: &str, line: String, control: AnyElement, cx: &App) -> AnyElement {
     let muted = tokens(cx).fg_muted;
     let words = div()
         .flex_1()
@@ -328,7 +339,7 @@ fn person(disc: Disc, name: &str, line: String, control: AnyElement, cx: &App) -
         .children((!line.is_empty()).then(|| div().truncate().text_support().text_color(muted).child(line.clone())));
     let said = if line.is_empty() { name.to_string() } else { format!("{name}, {line}") };
     div()
-        .id(SharedString::from(format!("person-{name}")))
+        .id(SharedString::from(format!("person-{id}")))
         .role(Role::ListItem)
         .aria_label(said)
         .flex()
@@ -381,7 +392,8 @@ fn invited(invitation: &IssuedInvitation, window: &mut Window, cx: &mut App) -> 
         window,
         cx,
     );
-    person(Disc::new_person().listed(), &name, format!("Invited{until}"), more.into_any_element(), cx)
+    let (id, line) = (format!("invited-{id}"), format!("Invited{until}"));
+    person(id, Disc::new_person().listed(), &name, line, more.into_any_element(), cx)
 }
 
 impl Render for FriendsSettings {

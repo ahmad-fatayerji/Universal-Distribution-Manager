@@ -3,7 +3,6 @@
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use gpui_kit::component::Disableable as _;
 use gpui_kit::component::button::Button;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -89,17 +88,24 @@ impl StorageSettings {
             .when(space.installed > 0, |bar| bar.part(Segment::Here, "Your folders", space.installed))
             .part(Segment::Kept, "Versions, add-ons and app data", space.extra)
             .when(space.other > 0, |bar| bar.other("Other files", space.other))
-            .free("Free", space.free);
-        let title = if space.reclaimable == 0 {
-            "Nothing to free up right now".to_string()
-        } else {
-            format!("{} can be freed", format::bytes(space.reclaimable))
+            .free("Free", space.free)
+            // In the order of the bar. What other programs use is not UDM's to tell.
+            .line(format!(
+                "{} in your folders, {} kept by UDM, {} free",
+                format::bytes(space.installed),
+                format::bytes(space.extra),
+                format::bytes(space.free)
+            ));
+        let title = match space.reclaimable {
+            0 => "Nothing to free up right now".to_string(),
+            bytes => format!("{} can be freed", format::bytes(bytes)),
         };
-        let button = Button::new("free-up")
-            .caption("Free up space…")
-            .disabled(space.reclaimable == 0)
-            .on_click(|_, window, cx| nav::open_dialog(Dialog::cleanup(None), window, cx));
-        group(None, [bar.into_any_element(), row(title, None, button, cx).into_any_element()], cx)
+        let button = (space.reclaimable > 0).then(|| {
+            Button::new("free-up")
+                .caption("Free up space…")
+                .on_click(|_, window, cx| nav::open_dialog(Dialog::cleanup(None), window, cx))
+        });
+        group(None, [bar.into_any_element(), row(title, None, div().children(button), cx).into_any_element()], cx)
     }
 
     fn folder_row(folder: &FolderSpace, cx: &App) -> AnyElement {
@@ -111,7 +117,7 @@ impl StorageSettings {
             .map(|(bytes, what)| format!("{} {what}", format::bytes(*bytes)))
             .collect::<Vec<_>>();
         words.extend(folder.kept_words());
-        let words = words.join(" · ");
+        let words = words.join(", ");
         let free = (folder.kept_versions > 0).then(|| {
             Button::new(("free", key))
                 .caption("Free up…")

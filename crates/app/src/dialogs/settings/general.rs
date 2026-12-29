@@ -2,7 +2,6 @@
 //! becomes of its window, and whether Windows starts it.
 
 use gpui_kit::TestSupportExt as _;
-use gpui_kit::component::menu::DropdownMenu as _;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -16,7 +15,8 @@ use crate::desktop::{self, StartState};
 use crate::flows::pick::{Pick, pick};
 use crate::store::StoreEvent;
 use crate::theme::{TextRole as _, dp, tokens};
-use crate::ui::{SkeletonRows, dropdown, menu_item};
+use crate::ui::menu::{MenuRow, menu};
+use crate::ui::{SkeletonRows, dropdown};
 
 pub struct GeneralSettings {
     /// Asked of the taskbar when the section is first shown, not for every frame.
@@ -121,22 +121,22 @@ impl GeneralSettings {
     }
 
     /// Where the create page saves a patch unless another place is chosen there.
-    fn patches(&self, settings: &Settings, cx: &mut Context<Self>) -> AnyElement {
+    fn patches(&self, settings: &Settings, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         const NEXT_TO: &str = "Next to the folder";
         let place = settings.patch_folder.as_ref().map(|folder| folder.display().to_string());
         let shown = place.clone().unwrap_or_else(|| NEXT_TO.into());
         let page = cx.weak_entity();
-        let choose = dropdown("patch-folder", shown.clone(), format!("Patches are saved in: {shown}"), cx)
-            .max_w(dp(260.0))
-            .dropdown_menu(move |menu, _, _| {
-                let page = page.clone();
-                let next_to = menu_item(NEXT_TO).checked(place.is_none());
-                menu.item(next_to.on_click(|_, _, cx| change(cx, |settings| settings.patch_folder = None))).item(
-                    menu_item("Choose folder…").on_click(move |_, window, cx| {
-                        let _ = page.update(cx, |page, cx| page.pick_patch_folder(window, cx));
-                    }),
-                )
+        let trigger =
+            dropdown("patch-folder", shown.clone(), format!("Patches are saved in: {shown}"), cx).max_w(dp(260.0));
+        let places = move |_: &mut App| {
+            let page = page.clone();
+            let next_to = MenuRow::new(NEXT_TO, |_, cx| change(cx, |settings| settings.patch_folder = None));
+            let choose = MenuRow::new("Choose folder…", move |window, cx| {
+                let _ = page.update(cx, |page, cx| page.pick_patch_folder(window, cx));
             });
+            vec![next_to.chosen(place.is_none()).into(), choose.into()]
+        };
+        let choose = menu("patch-folders", trigger, places, window, cx);
         row("Patches are saved in", None, choose, cx).into_any_element()
     }
 
@@ -154,7 +154,7 @@ impl GeneralSettings {
 }
 
 impl Render for GeneralSettings {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(settings) = current(cx) else { return SkeletonRows::new(4).into_any_element() };
         let themes = [(ThemeChoice::System, "Windows"), (ThemeChoice::Dark, "Dark"), (ThemeChoice::Light, "Light")];
         let theme =
@@ -178,7 +178,7 @@ impl Render for GeneralSettings {
             row("Text size", None, size, cx).into_any_element(),
             row("Reduce motion", None, motion, cx).into_any_element(),
         ];
-        let work = [self.patches(&settings, cx), Self::sharing(&settings, cx)];
+        let work = [self.patches(&settings, window, cx), Self::sharing(&settings, cx)];
         let work = div().flex().flex_col().child(self.kept.clone()).child(rows_after(work, cx));
         let behaviour = self.window_rows(&settings, cx);
         div()

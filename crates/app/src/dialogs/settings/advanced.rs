@@ -4,7 +4,6 @@ use std::path::PathBuf;
 
 use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{InputEvent, InputState};
-use gpui_kit::component::menu::DropdownMenu as _;
 use gpui_kit::*;
 use udm_api::{MyDevice, Preset, Settings};
 
@@ -15,7 +14,8 @@ use super::{change, current};
 use crate::pages::new_patch::PRESETS;
 use crate::store::{Loaded, StoreEvent, perform};
 use crate::theme::{dp, tokens};
-use crate::ui::{ButtonExt as _, SkeletonRows, menu_item, text_input};
+use crate::ui::menu::{MenuRow, menu};
+use crate::ui::{ButtonExt as _, SkeletonRows, dropdown, text_input};
 
 /// In KiB.
 const DEFAULT_BLOCK: u32 = 64;
@@ -126,7 +126,7 @@ impl AdvancedSettings {
         }));
     }
 
-    fn comparing(&self, settings: &Settings, cx: &App) -> Div {
+    fn comparing(&self, settings: &Settings, window: &mut Window, cx: &mut App) -> Div {
         let help = match settings.preset {
             Preset::Fast => Some("Less work for this PC, downloads can be larger."),
             Preset::Balanced => None,
@@ -136,20 +136,16 @@ impl AdvancedSettings {
             change(cx, |settings| settings.preset = value)
         });
         let current = settings.block_kib;
-        let choose = Button::new("block-size")
-            .caption(block_words(current))
-            .accessibility_label(format!("Block size: {}", block_words(current)))
-            .dropdown_caret(true)
-            .dropdown_menu(move |mut menu, _, _| {
-                for size in BLOCKS {
-                    menu = menu.item(
-                        menu_item(block_words(size))
-                            .checked(size == current)
-                            .on_click(move |_, _, cx| change(cx, |settings| settings.block_kib = size)),
-                    );
-                }
-                menu
-            });
+        let shown = block_words(current);
+        let trigger = dropdown("block-size", shown.clone(), format!("Block size: {shown}"), cx);
+        let sizes = move |_: &mut App| {
+            let row = |size: u32| {
+                let choose = move |_: &mut Window, cx: &mut App| change(cx, |settings| settings.block_kib = size);
+                MenuRow::new(block_words(size), choose).chosen(size == current).into()
+            };
+            BLOCKS.map(row).into()
+        };
+        let choose = menu("block-sizes", trigger, sizes, window, cx);
         let warning = (current != DEFAULT_BLOCK).then(|| "Another size can make downloads larger.".into());
         group(
             None,
@@ -176,12 +172,12 @@ impl AdvancedSettings {
 }
 
 impl Render for AdvancedSettings {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(settings) = current(cx) else { return SkeletonRows::new(4).into_any_element() };
         div()
             .flex()
             .flex_col()
-            .child(self.comparing(&settings, cx))
+            .child(self.comparing(&settings, window, cx))
             .child(self.connection(&settings, cx))
             .child(self.diagnostics(cx))
             .into_any_element()

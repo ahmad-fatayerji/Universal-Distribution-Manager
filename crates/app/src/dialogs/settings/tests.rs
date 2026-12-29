@@ -201,13 +201,13 @@ async fn a_search_that_runs_already_is_not_called_a_download(cx: &mut TestAppCon
     app.advance(cx, 0.5);
     app.dialog(cx, Dialog::Settings(SettingsSection::About));
     assert!(app.is_disabled(cx, "Check now"), "it is being done");
-    assert!(!app.shows(cx, "Progress"));
+    assert!(!app.shows(cx, "The update of UDM"));
     app.advance(cx, 2.0);
     app.press(cx, "escape");
     app.backend.install_app_update().expect("started");
     app.advance(cx, 0.5);
     app.dialog(cx, Dialog::Settings(SettingsSection::About));
-    assert!(app.shows(cx, "Progress"));
+    assert!(app.shows(cx, "The update of UDM"));
 }
 
 #[gpui_kit::test]
@@ -435,4 +435,16 @@ async fn patches_go_next_to_the_folder_again_on_request(cx: &mut TestAppContext)
     app.click(cx, "Patches are saved in: E:/Patches");
     app.click(cx, "Next to the folder");
     assert_eq!(app.backend.settings().expect("settings").patch_folder, None);
+}
+
+#[gpui_kit::test]
+async fn friends_that_cannot_be_read_are_not_called_nobody(cx: &mut TestAppContext) {
+    let app = App::start(cx, DemoState::Error, Start::default(), 1120.0, 1080.0).await;
+    app.dialog(cx, Dialog::Settings(SettingsSection::Friends));
+    assert!(app.tells_failure(cx), "it says that they could not be read");
+    assert!(!app.shows(cx, "Invite someone…"), "nothing is offered for a list that is not known");
+    app.backend.set_mode(DemoState::Full);
+    app.click(cx, "Try again");
+    assert!(!app.tells_failure(cx));
+    assert!(app.shows(cx, "Invite someone…"));
 }

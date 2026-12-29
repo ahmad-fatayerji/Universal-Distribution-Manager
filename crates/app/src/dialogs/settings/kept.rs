@@ -3,7 +3,6 @@
 use std::mem::discriminant;
 
 use gpui_kit::component::input::{InputEvent, InputState};
-use gpui_kit::component::menu::DropdownMenu as _;
 use gpui_kit::*;
 use udm_api::{RetentionPolicy, Settings};
 
@@ -14,7 +13,8 @@ use super::{change, current};
 use crate::pages::retention::{RETENTION, retention_words};
 use crate::store::StoreEvent;
 use crate::theme::{TextRole as _, dp};
-use crate::ui::{dropdown, menu_item, text_input};
+use crate::ui::menu::{MenuRow, menu};
+use crate::ui::{dropdown, text_input};
 
 pub struct KeptVersions {
     budget: Entity<InputState>,
@@ -71,23 +71,26 @@ impl KeptVersions {
         cx.notify();
     }
 
-    fn rows(&self, settings: &Settings, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn rows(&self, settings: &Settings, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let policy = settings.default_retention;
         let (name, meaning) = retention_words(policy);
         let named = format!("Keep previous versions: {name}");
-        let choose = dropdown("retention", name.clone(), named, cx).dropdown_menu(move |mut menu, _, _| {
-            for (choice, words, _) in RETENTION {
+        let trigger = dropdown("retention", name.clone(), named, cx);
+        let policies = move |_: &mut App| {
+            let row = |&(choice, words, _): &(RetentionPolicy, &'static str, &'static str)| {
                 // The one in use, whatever its number.
                 let same = discriminant(&choice) == discriminant(&policy);
                 let words = if same { name.clone() } else { words.to_string() };
-                menu = menu.item(menu_item(words).checked(same).on_click(move |_, _, cx| {
+                let choose = move |_: &mut Window, cx: &mut App| {
                     if !same {
                         change(cx, |settings| settings.default_retention = choice);
                     }
-                }));
-            }
-            menu
-        });
+                };
+                MenuRow::new(words, choose).chosen(same).into()
+            };
+            RETENTION.iter().map(row).collect()
+        };
+        let choose = menu("policies", trigger, policies, window, cx);
         let mut content =
             vec![row("Kept versions for new folders", Some(meaning.into()), choose, cx).into_any_element()];
         content.extend(match policy {
@@ -115,9 +118,9 @@ impl KeptVersions {
 }
 
 impl Render for KeptVersions {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(settings) = current(cx) else { return Empty.into_any_element() };
-        let rows = self.rows(&settings, cx);
+        let rows = self.rows(&settings, window, cx);
         super::rows::group(None, rows, cx).into_any_element()
     }
 }
