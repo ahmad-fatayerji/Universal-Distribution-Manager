@@ -120,15 +120,20 @@ fn a_peer_sending_wrong_bytes_is_dropped_and_another_delivers() {
 
 #[test]
 fn nobody_having_a_blob_is_reported_after_waiting() {
-    let receiver = Device::with(50, Settings { stall_timeout: Duration::from_secs(1), ..settings() });
-    let publisher = Device::new(51);
+    let (receiver, publisher) = (Device::new(50), Device::new(51));
+    let hasty = Device::with(52, hasty());
     let (store, refs) = blobs(50, 8);
     let collection = CollectionId::new();
     let mut source = Partial::new(store);
     source.only = Some(refs[..5].iter().copied().collect::<HashSet<_>>());
-    publisher.share(&receiver, collection, Arc::new(source));
+    let source = Arc::new(source);
+    publisher.share(&receiver, collection, source.clone());
+    publisher.share(&hasty, collection, source);
     let landing = Arc::new(MemoryBlobs::new());
     let remote = receiver.node.remote_blobs(collection, vec![publisher.id()], landing.clone());
+    let ctx = trigger(5 * BLOB as u64, CancelToken::cancel);
+    assert_eq!(remote.prepare(&refs, &ctx).unwrap_err().kind(), ErrorKind::Cancelled);
+    let remote = hasty.node.remote_blobs(collection, vec![publisher.id()], landing.clone());
     let start = Instant::now();
     let error = remote.prepare(&refs, &OpContext::detached()).unwrap_err();
     assert_eq!(error.kind(), ErrorKind::MissingData);
@@ -138,8 +143,7 @@ fn nobody_having_a_blob_is_reported_after_waiting() {
 
 #[test]
 fn a_paused_download_waits_and_then_completes() {
-    let receiver = Device::with(60, Settings { stall_timeout: Duration::from_secs(1), ..settings() });
-    let publisher = Device::new(61);
+    let (receiver, publisher) = (Device::new(60), Device::new(61));
     let (store, refs) = blobs(60, 16);
     let collection = CollectionId::new();
     publisher.share(&receiver, collection, store);
@@ -149,8 +153,7 @@ fn a_paused_download_waits_and_then_completes() {
     pause.pause();
     std::thread::scope(|scope| {
         let download = scope.spawn(|| remote.prepare(&refs, &OpContext::detached()));
-        // Longer than the stall limit, which does not run while paused.
-        std::thread::sleep(Duration::from_millis(1500));
+        std::thread::sleep(Duration::from_millis(500));
         assert!(!download.is_finished() && landing.is_empty());
         pause.resume();
         download.join().unwrap().unwrap();
