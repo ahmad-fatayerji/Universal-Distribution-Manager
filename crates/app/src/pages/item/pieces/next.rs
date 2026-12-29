@@ -18,6 +18,7 @@ use crate::theme::dp;
 use crate::ui::folder::Lines;
 use crate::ui::folder::lines::said;
 use crate::ui::person::{Disc, person_label};
+use crate::ui::room::Step;
 use crate::ui::{big, main_button, neutral_button, quiet_button};
 
 /// A version with a longer title gets *Get it* on its button.
@@ -113,7 +114,8 @@ fn not_now(offer: &IncomingOffer, still: &'static str, alone: bool, cx: &App) ->
     })
 }
 
-/// Its words begin on the text line where no button is before it.
+/// Its words begin on the text line where no button is before it, or where it may be
+/// on a line of its own.
 pub(in super::super) fn refuse_button(alone: bool, cx: &App) -> Button {
     quiet_button("not-now", None, "Not now", cx).when(alone, |button| button.ml(dp(-12.0)))
 }
@@ -180,8 +182,9 @@ impl ItemPage {
                 }
             }))
         });
-        let refuse =
-            offer.filter(|_| !turned_down).map(|offer| not_now(offer, "You can still get it here.", get.is_none(), cx));
+        let refuse = offer.filter(|_| !turned_down).map(|offer| {
+            not_now(offer, "You can still get it here.", get.is_none() || scene.room.step == Step::Small, cx)
+        });
         let beside = match here {
             true => Some("On this PC".to_string()),
             false if offline => None,

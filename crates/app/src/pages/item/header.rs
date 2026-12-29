@@ -16,8 +16,8 @@ use crate::pages::actions::{record_changes, remove_from_library};
 use crate::store::perform;
 use crate::theme::{dp, tokens};
 use crate::ui::menu::{MenuItem, MenuRow, commands, menu};
-use crate::ui::room::Room;
-use crate::ui::{self, ButtonExt as _, Segmented, text_input};
+use crate::ui::room::{Room, Step};
+use crate::ui::{self, ButtonExt as _, IconButton, Segmented, text_input};
 
 impl ItemPage {
     /// The parts, then *Create patch* and the menu.
@@ -38,19 +38,16 @@ impl ItemPage {
         } else {
             self.parts().into_any_element()
         };
-        div().flex().flex_none().items_center().gap(dp(24.0)).child(parts).child(
-            div()
-                .flex()
-                .items_center()
-                .gap(dp(8.0))
-                .child(
-                    Button::new("create-patch")
-                        .caption("Create patch")
-                        .off(!idle, &t)
-                        .on_click(move |_, window, cx| nav::new_patch(sides.clone(), window, cx)),
-                )
-                .child(self.more_button(item, window, cx)),
-        )
+        // With very little room it is in the menu.
+        let small = room.step == Step::Small;
+        let patch = (idle && small).then(|| sides.clone());
+        let create = (!small).then(|| {
+            let create = Button::new("create-patch").caption("Create patch").off(!idle, &t);
+            create.on_click(move |_, window, cx| nav::new_patch(sides.clone(), window, cx))
+        });
+        let more = self.more_button(item, patch, window, cx);
+        let both = div().flex().items_center().gap(dp(8.0)).children(create).child(more);
+        div().flex().flex_none().items_center().gap(dp(24.0)).child(parts).child(both)
     }
 
     fn parts(&self) -> Segmented {
@@ -146,24 +143,30 @@ impl ItemPage {
             .flex()
             .flex_1()
             .items_center()
-            .gap(dp(8.0))
+            .gap(dp(4.0))
             .on_action(cx.listener(|page, _: &Escape, window, cx| page.cancel_rename(window, cx)))
-            .child(div().flex_1().min_w(dp(200.0)).child(text_input(input, "Folder name")))
+            .child(div().flex_1().min_w(dp(120.0)).child(text_input(input, "Folder name")))
+            // A folder without a name cannot be saved.
+            .children((!empty).then(|| {
+                IconButton::new("save-name", Icons::Check, "Save name")
+                    .tooltip("Save name (Enter)")
+                    .on_click(cx.listener(|page, _, window, cx| page.finish_rename(window, cx)))
+            }))
             .child(
-                Button::new("save-name")
-                    .primary()
-                    .caption("Save name")
-                    .main_off(empty, &tokens(cx))
-                    .on_click(cx.listener(|page, _, window, cx| page.finish_rename(window, cx))),
-            )
-            .child(
-                Button::new("cancel-name")
-                    .caption("Cancel")
+                IconButton::new("cancel-name", Icons::X, "Cancel")
+                    .tooltip("Cancel (Escape)")
                     .on_click(cx.listener(|page, _, window, cx| page.cancel_rename(window, cx))),
             )
     }
 
-    fn more_button(&self, item: &LibraryItem, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    /// `patch` are the sides of a patch where the menu has *Create patch* too.
+    fn more_button(
+        &self,
+        item: &LibraryItem,
+        patch: Option<PatchSides>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let item = item.clone();
         let kept = self.detail.read(cx).ready().map(|data| keep::Kept::of(data));
         let following = self.detail.read(cx).ready().and_then(|data| data.following);
@@ -177,7 +180,13 @@ impl ItemPage {
             .rounded(px(10.0))
             .accessibility_label("More actions")
             .tooltip("More actions");
-        let entries = move |_: &mut App| entries(&item, kept, &publishers, following, &page);
+        let entries = move |_: &mut App| {
+            let create = patch.clone().map(|sides| {
+                let create = move |window: &mut Window, cx: &mut App| nav::new_patch(sides.clone(), window, cx);
+                row(Icons::FilePlusCorner, "Create patch", create).into()
+            });
+            create.into_iter().chain(entries(&item, kept, &publishers, following, &page)).collect()
+        };
         commands("folder-menu", trigger, entries, window, cx).anchor(Anchor::TopRight)
     }
 }

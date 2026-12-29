@@ -17,7 +17,7 @@ use crate::ui::folder::{FolderSurface, Lines, Piece};
 use crate::ui::menu::{MenuItem, MenuRow, name_menu};
 use crate::ui::page::PageFrame;
 use crate::ui::person::{Disc, person_label};
-use crate::ui::room::Room;
+use crate::ui::room::{Room, Step};
 use crate::ui::seam::SeamState;
 use crate::ui::{ButtonExt as _, big, dot, main_button, neutral_button};
 
@@ -168,7 +168,7 @@ impl NotHere {
         }
         let get = version.filter(|_| !offline).map(|version| self.get_button(version, cx).into_any_element());
         let refuse = open.filter(|_| !self.is_busy()).map(|_| {
-            let refuse = refuse_button(offline, cx);
+            let refuse = refuse_button(offline || room.step == Step::Small, cx);
             refuse.on_click(cx.listener(|page, _, window, cx| page.not_now(window, cx))).into_any_element()
         });
         let size = version.filter(|_| !offline).map(|version| beside_words(self.size(version), cx));

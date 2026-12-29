@@ -31,8 +31,8 @@ fn glyph(version: &VersionInfo) -> IconName {
     let unknown = version.title.is_none() && version.custom_name.is_none() && version.number.is_none();
     match version.availability {
         _ if unknown => IconName::CircleQuestionMark,
-        Availability::NeedsDownload => IconName::CloudDownload,
-        _ => IconName::RotateCcwClock,
+        Availability::Installed | Availability::Offline => IconName::RotateCcwClock,
+        Availability::NeedsDownload | Availability::Unavailable => IconName::CloudDownload,
     }
 }
 

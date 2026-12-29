@@ -15,7 +15,7 @@ use crate::ui::folder::lines::version_name;
 use crate::ui::folder::{FolderSurface, Lines, Piece};
 use crate::ui::menu::{MenuItem, MenuRow, menu, menu_below};
 use crate::ui::page::{Foot, PageFrame};
-use crate::ui::room::Room;
+use crate::ui::room::{Room, Step};
 use crate::ui::seam::SeamState;
 use crate::ui::{dot, icon, line_button, neutral_button, quiet_button};
 
@@ -27,6 +27,11 @@ fn stem(path: &std::path::Path) -> SharedString {
         .or_else(|| path.file_name())
         .map_or_else(|| path.display().to_string(), |name| name.to_string_lossy().into_owned())
         .into()
+}
+
+/// The line above says what, where all of it would not fit.
+fn drop_words(all: &'static str, room: &Room) -> SharedString {
+    if room.step == Step::Small { "Drop it here".into() } else { all.into() }
 }
 
 impl ApplyPatchPage {
@@ -48,7 +53,8 @@ impl ApplyPatchPage {
         let t = tokens(cx);
         let page = cx.entity();
         let name = self.folder_name();
-        let shown = version_name(name.clone().unwrap_or_else(|| "Drop a folder here".into()), room).truncate();
+        let shown =
+            version_name(name.clone().unwrap_or_else(|| drop_words("Drop a folder here", room)), room).truncate();
         let shown = shown.when(name.is_none(), |shown| shown.text_color(t.fg_muted));
         let title = div()
             .flex()
@@ -167,7 +173,8 @@ impl ApplyPatchPage {
             (Some(name), Some((signed, false))) => format!("Patch: {name}, {place}, {signed}"),
             (Some(name), Some((signed, true))) => format!("Patch: {name}, {place}, {signed} {TRUST}"),
         };
-        let shown = version_name(name.clone().unwrap_or_else(|| "Drop a patch here".into()), room).truncate();
+        let shown =
+            version_name(name.clone().unwrap_or_else(|| drop_words("Drop a patch here", room)), room).truncate();
         let shown = shown.when(name.is_none(), |shown| shown.text_color(t.fg_muted));
         let signed = signed.map(|(words, doubtful)| {
             let line = div().flex().gap(dp(10.0));

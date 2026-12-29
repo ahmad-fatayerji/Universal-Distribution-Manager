@@ -15,7 +15,7 @@ pub enum Step {
     Tight,
     /// Below 900 wide: the text line moves in and tiles shrink.
     Narrow,
-    /// Below 660, only reached with larger text.
+    /// Below 760, only reached with larger text.
     Small,
 }
 
@@ -56,7 +56,7 @@ impl Room {
 
     pub fn at(width: f32, height: f32) -> Self {
         let step = match () {
-            () if width < 660.0 => Step::Small,
+            () if width < 760.0 => Step::Small,
             () if width < 900.0 => Step::Narrow,
             () if width >= 1000.0 && height >= 680.0 => Step::Roomy,
             () => Step::Tight,
@@ -131,7 +131,7 @@ mod tests {
 
     #[test]
     fn margins_shrink_in_the_order_of_the_design() {
-        let steps = [(1120.0, 740.0), (1120.0, 640.0), (880.0, 740.0), (640.0, 480.0)]
+        let steps = [(1120.0, 740.0), (1120.0, 640.0), (760.0, 560.0), (661.0, 487.0)]
             .map(|(width, height)| Room::at(width, height));
         assert_eq!(steps.map(|room| room.step), [Step::Roomy, Step::Tight, Step::Narrow, Step::Small]);
         assert_eq!(steps.map(|room| room.edge), [40.0, 24.0, 24.0, 24.0]);

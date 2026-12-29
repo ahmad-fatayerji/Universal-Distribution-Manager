@@ -418,7 +418,12 @@ const LEAST_ROWS: f32 = 2.5;
 /// The least height of a folder with something below it: in a low window that must
 /// not squeeze the lines of the pieces.
 fn least_above(room: &Room) -> f32 {
-    if room.tight() { 256.0 } else { 260.0 }
+    match room.step {
+        // Every line takes two there, and the page scrolls.
+        Step::Small => 350.0,
+        Step::Roomy => 260.0,
+        _ => 256.0,
+    }
 }
 
 /// What a folder of its least height leaves below itself, on a page without a foot.
@@ -436,7 +441,11 @@ impl RenderOnce for PageFrame {
         };
         let head = match self.field {
             None => tab_head(&room, true, self.title, self.second, self.switcher, window, cx),
-            Some(field) => div().flex().items_center().min_w(dp(400.0)).pl(dp(room.text)).pr(dp(20.0)).child(field),
+            // As wide as a tab can be beside a seam.
+            Some(field) => {
+                let width = if room.narrow() { 330.0 } else { 440.0 };
+                div().flex().items_center().w(dp(width)).pl(dp(room.text)).pr(dp(20.0)).child(field)
+            }
         };
         let surface = (self.surface)(room).tab(head);
         let surface = match self.commands {
@@ -447,7 +456,7 @@ impl RenderOnce for PageFrame {
         let least = match (self.kind, room.tight()) {
             (Kind::Making, _) if room.step == Step::Small => 320.0,
             (Kind::Making, _) => 280.0,
-            _ if self.below.is_some() => least_above(&room),
+            _ if self.below.is_some() || room.step == Step::Small => least_above(&room),
             (_, true) => 216.0,
             (_, false) => 260.0,
         };

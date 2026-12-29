@@ -7,6 +7,7 @@ use udm_core::version::RelationBasis;
 
 use crate::cli::DemoState;
 use crate::nav::{Dialog, ItemTab, PatchSides, Place};
+use crate::shell::Start;
 use crate::testing::App;
 
 /// Opened on a tab of the sample item `at` in the order of `--item`, in a window
@@ -650,4 +651,15 @@ async fn an_interrupted_update_offers_both_ways_on_in_the_folder(cx: &mut TestAp
     app.backend.advance(120.0);
     cx.run_until_parked();
     assert!(!app.shows(cx, "Finish the update"));
+}
+
+#[gpui_kit::test]
+async fn with_very_little_room_create_patch_is_in_the_menu(cx: &mut TestAppContext) {
+    // As wide as the smallest window with the largest text.
+    let app = App::start(cx, DemoState::Calm, Start::default(), 585.0, 900.0).await;
+    app.go(cx, Place::Folder { id: app.meridian(), tab: ItemTab::Versions });
+    assert!(!app.shows(cx, "Create patch"));
+    app.click(cx, "More actions");
+    app.click(cx, "Create patch");
+    assert!(matches!(app.place(cx), Place::NewPatch(sides) if sides.from.is_some() && sides.to.is_some()));
 }

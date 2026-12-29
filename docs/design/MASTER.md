@@ -114,7 +114,7 @@ The owner asked for their colour "in more places and also in the background logo
 | Body, buttons, names in rows | 15 / 22; names and section labels 600, buttons 500, the main button 600 |
 | Second line of a row, path, date, keys, title bar | 13 / 18 |
 
-The text size setting (Normal 1, Large 1.15, Larger 1.3) multiplies all of it and all lengths; radii and lines stay. Everything is laid out for the window divided by it, so 760 wide at *Larger* is 585. **Below 660 in that measure** the chain of versions is left out of the rows on Home, and a running seam takes the place of the size; the buttons of a foot have a line of their own under its words; a page that is then higher than the window scrolls as a whole.
+The text size setting (Normal 1, Large 1.15, Larger 1.3) multiplies all of it and all lengths; radii and lines stay. Everything is laid out for the window divided by it, so 760 wide is 661 at *Large* and 585 at *Larger*. **Below 760 in that measure** the chain of versions is left out of the rows on Home, and a running seam takes the place of the size; the buttons of a foot have a line of their own under its words; a page that is then higher than the window scrolls as a whole.
 
 ### Radii, lines, shadows
 
@@ -138,7 +138,7 @@ All measures are design pixels: window pixels divided by the text size factor. T
 - **The text line.** On every page names, headings, rows and the foot begin on one vertical line. Tiles, the back arrow and marks stand to the left of it.
 - **Margins shrink first.** Then, below 900 wide, the text line moves to 76, tiles are 40, the parts of a folder become a menu (see [Folder page](#folder-page)), and what stands beside a button in a piece goes below it. Text wraps before anything is cut; only names and paths are shortened, in the middle, with the full text in a tooltip.
 - **Large windows.** Content is at most 1360 wide and centred. The folder is at most 560 high on the folder page and 640 on the create, offer and apply pages; the foot follows it. Rows are at most 96 high. What is left over stays empty.
-- **Very little room** (below 660 design pixels, only reached with larger text): commands beside the tab move into "…", and the chain of versions on Home is left out.
+- **Very little room** (below 760 design pixels, only reached with larger text): commands beside the tab move into "…", and the chain of versions on Home is left out.
 - A page scrolls as a whole only if its fixed parts do not fit. Otherwise only its list scrolls, and the tab, the folder and the foot stay.
 
 ## The folder and its seam
