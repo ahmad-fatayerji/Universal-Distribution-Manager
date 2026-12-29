@@ -2,7 +2,7 @@
 //! work out.
 
 use gpui_kit::TestAppContext;
-use udm_api::{Backend as _, CollectionId};
+use udm_api::{Backend as _, CollectionId, Relationship};
 
 use crate::cli::DemoState;
 use crate::nav::{Dialog, ItemTab, Place};
@@ -130,5 +130,26 @@ async fn nobody_can_be_asked_who_is_not_there(cx: &mut TestAppContext) {
     let labels = app.labels(cx).join("\n");
     for word in ["Robin", "Offer ", "offers", "Get it: "] {
         assert!(!labels.contains(word), "{word}: {labels}");
+    }
+}
+
+#[gpui_kit::test]
+async fn an_order_that_is_not_known_is_never_implied(cx: &mut TestAppContext) {
+    let said = [
+        (Relationship::Unknown, "Which one is newer is not known."),
+        (Relationship::Divergent, "Neither one is newer."),
+        (Relationship::Alternative, "Neither one is newer."),
+    ];
+    let (app, id) = meridian(cx, DemoState::Calm).await;
+    let (_, offered) = app.version("V1.4.2");
+    for (relationship, words) in said {
+        app.backend.edit_versions(id, |versions| {
+            let mut versions = versions.iter_mut().filter(|version| version.build == offered);
+            versions.next().expect("offered").relationship = relationship;
+        });
+        cx.run_until_parked();
+        let labels = app.labels(cx);
+        assert!(app.shows(cx, words), "{relationship:?}: {labels:?}");
+        assert!(!labels.iter().any(|label| label.starts_with("Update")), "{relationship:?}: {labels:?}");
     }
 }

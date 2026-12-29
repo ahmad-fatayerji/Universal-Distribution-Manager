@@ -364,3 +364,18 @@ async fn it_can_be_offered_instead_and_the_way_back_leads_here(cx: &mut TestAppC
     app.press(cx, "alt-left");
     assert!(app.shows(cx, OLD) && app.shows(cx, NEW));
 }
+
+#[gpui_kit::test]
+async fn only_versions_whose_files_are_here_can_be_chosen(cx: &mut TestAppContext) {
+    let app = App::open(cx, 900.0).await;
+    app.go(cx, both_versions(&app));
+    for (piece, file) in [(NEW, false), (OLD, true)] {
+        app.click(cx, piece);
+        let labels = app.labels(cx);
+        let offers = |words: &str| labels.iter().any(|label| label.starts_with(words));
+        assert!(offers("V1.3.9"), "{labels:?}");
+        assert!(!offers("December Update"), "its files are elsewhere: {labels:?}");
+        assert_eq!(offers("A version file from somebody"), file, "only the old side can be a file");
+        app.press(cx, "escape");
+    }
+}
