@@ -148,7 +148,9 @@ impl GroupDialog {
         match asking {
             Asking::Leave => {
                 let successor = self.successor;
-                perform(window, cx, Some("You left the group"), move |b| {
+                let alone = self.group(cx).is_some_and(|group| group.members.len() <= 1);
+                let done = if alone { "The group was deleted" } else { "You left the group" };
+                perform(window, cx, Some(done), move |b| {
                     if let Some(successor) = successor {
                         b.set_role(group, successor, Role::Owner)?;
                     }

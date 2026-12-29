@@ -243,13 +243,14 @@ async fn a_group_needs_a_name_and_leaving_it_asks_first(cx: &mut TestAppContext)
     assert!(app.shows(cx, "Invite people…"), "goes on with the group");
     assert!(app.shows(cx, "Nobody is in Book club yet"));
 
-    assert!(!app.shows(cx, "Leave group…"), "a group needs an owner, and there is nobody else");
+    assert!(!app.shows(cx, "Leave group…"), "there is nobody to leave it to");
     app.click(cx, "Delete group…");
     app.press(cx, "enter");
     assert_eq!(groups(&app).len(), before + 1, "Enter goes back");
     app.click(cx, "Delete group…");
     app.click(cx, "Delete group");
     assert_eq!(groups(&app).len(), before, "with nobody else in it, leaving ends it");
+    assert!(app.shows(cx, "The group was deleted"));
     app.dialog(cx, Dialog::Group { id: None });
     app.input(cx, "Book club");
     app.press(cx, "enter");

@@ -207,17 +207,20 @@ impl JobRun {
                 div()
                     .id("run-status")
                     .role(Role::Status)
-                    // Without the percentage, which the bar tells: a screen
+                    // Without the percentage, which the seam tells: a screen
                     // reader would announce every step of it.
                     .aria_label(label)
+                    .text_section_title()
+                    .child(label),
+            )
+            .child(
+                div()
                     .flex()
                     .items_center()
-                    .gap(dp(12.0))
-                    .text_section_title()
-                    .child(div().flex_1().min_w_0().child(label))
-                    .children(fraction.map(|done| div().tabular().child(percent(done)))),
+                    .gap(dp(14.0))
+                    .child(SmallSeam::new("run-progress", fraction, label))
+                    .children(fraction.map(|done| muted(percent(done), cx).tabular())),
             )
-            .child(SmallSeam::new("run-progress", fraction, label))
             // Keeps its height without details, so that nothing below moves.
             .child(
                 div().min_h(dp(20.0)).child(muted(details, cx).tabular()).children(warning.map(|text| muted(text, cx))),
