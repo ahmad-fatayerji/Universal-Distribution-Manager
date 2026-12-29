@@ -146,7 +146,7 @@ pub fn percent(done: f32) -> String {
 pub fn phase_amounts(progress: &Progress) -> Option<String> {
     let counted = matches!(progress.phase, Phase::Scanning | Phase::Downloading | Phase::Compressing);
     let total = progress.total_bytes.filter(|total| counted && *total > 0)?;
-    Some(format!("{} of {}", format::bytes(progress.done_bytes), format::bytes(total)))
+    Some(format::amount(progress.done_bytes, total))
 }
 
 /// "2 files are different and 1 file is missing"

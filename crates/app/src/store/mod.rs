@@ -17,8 +17,8 @@ use std::sync::Arc;
 use futures::StreamExt as _;
 use gpui_kit::{AppContext as _, Context, EventEmitter, Task};
 use udm_api::{
-    Backend, CollectionId, Event, Failure, InterruptedUpdate, JobId, JobInfo, JobState, LibraryItem, Settings,
-    SharedItem, VersionLabel,
+    Backend, CollectionId, Event, Failure, IncomingOffer, IncomingState, InterruptedUpdate, JobId, JobInfo, JobState,
+    LibraryItem, OfferId, Settings, SharedItem, VersionLabel,
 };
 
 pub use calls::{perform, perform_then, run, run_in};
@@ -29,6 +29,10 @@ pub use watch::JobWatch;
 
 /// How many opened folders are remembered.
 pub const RECENT_LIMIT: usize = 200;
+/// How many offers are remembered as seen. Those that ended go after two weeks.
+pub const SEEN_LIMIT: usize = 200;
+/// How many offers that have just come are told one by one.
+const ARRIVED_LIMIT: usize = 8;
 
 /// Data that arrives later.
 #[derive(Debug, Clone, Default)]
@@ -85,6 +89,8 @@ pub enum StoreEvent {
     /// [`AppStore::people`] was read again, because of a friend, a group, an offer or
     /// what a friend has. While somebody gets a version this comes twice a second.
     People,
+    /// Somebody offered a version to this PC. [`AppStore::people`] holds it already.
+    OfferReceived(Box<IncomingOffer>),
     Storage,
     Settings,
     /// The last change could not be saved; the saved settings are being loaded again.
@@ -152,7 +158,11 @@ pub struct AppStore {
     saving_settings: bool,
     /// Folders that were opened, the latest first. Home lists them in this order.
     recent: Vec<CollectionId>,
-    friends_news: bool,
+    /// Offers whose end was seen on the page of their folder, so that Home does not
+    /// tell it any more. The latest are last.
+    seen: Vec<OfferId>,
+    /// Offers that have just come and are not in [`AppStore::people`] yet.
+    arrived: Vec<OfferId>,
     /// Changed again while the previous change was being saved.
     unsaved_settings: bool,
     /// Jobs whose result an open dialog shows itself; see [`JobWatch`].
@@ -193,7 +203,8 @@ impl AppStore {
             people: Loadable::Loading,
             saving_settings: false,
             recent: Vec::new(),
-            friends_news: false,
+            seen: Vec::new(),
+            arrived: Vec::new(),
             unsaved_settings: false,
             watched: Rc::default(),
             pace: Default::default(),
@@ -218,23 +229,32 @@ impl AppStore {
         }
     }
 
-    /// Something arrived that the Friends page shows.
-    pub fn friends_news(&self) -> bool {
-        self.friends_news
-    }
-
-    /// The Friends page is in view.
-    pub fn friends_seen(&mut self, cx: &mut Context<Self>) {
-        if std::mem::take(&mut self.friends_news) {
-            cx.emit(StoreEvent::Sharing);
-        }
-    }
-
     pub fn recent(&self) -> &[CollectionId] {
         &self.recent
     }
 
+    pub fn seen(&self) -> &[OfferId] {
+        &self.seen
+    }
+
+    /// The page of a folder is or was in view: how its offers ended is known now.
+    pub fn mark_seen(&mut self, id: CollectionId, cx: &mut Context<Self>) {
+        let people = self.people();
+        let ended = people.offers.iter().filter(|offer| offer.item == id && offer.is_answered());
+        let before = self.seen.len();
+        for offer in ended {
+            if !self.seen.contains(&offer.id) {
+                self.seen.push(offer.id);
+            }
+        }
+        if self.seen.len() != before {
+            self.seen.drain(..self.seen.len().saturating_sub(SEEN_LIMIT));
+            cx.emit(StoreEvent::Library);
+        }
+    }
+
     pub fn mark_opened(&mut self, id: CollectionId, cx: &mut Context<Self>) {
+        self.mark_seen(id, cx);
         if self.recent.first() == Some(&id) {
             return;
         }
@@ -245,7 +265,8 @@ impl AppStore {
     }
 
     /// The order from the last time; what was opened since stays in front.
-    pub fn restore_recent(&mut self, saved: Vec<CollectionId>, cx: &mut Context<Self>) {
+    pub fn restore(&mut self, saved: Vec<CollectionId>, seen: Vec<OfferId>, cx: &mut Context<Self>) {
+        self.seen.splice(0..0, seen);
         for id in saved {
             if !self.recent.contains(&id) {
                 self.recent.push(id);
@@ -410,6 +431,7 @@ impl AppStore {
                 if nobody(&before) && nobody(&self.people) {
                     return;
                 }
+                self.tell_arrived(cx);
                 StoreEvent::People
             }
             // What is on screen is newer; saving ends with another load.
@@ -442,15 +464,37 @@ impl AppStore {
                 self.refresh(Part::People, cx);
                 cx.emit(StoreEvent::Sharing);
             }
-            Event::OffersChanged | Event::OfferReceived { .. } => self.refresh(Part::People, cx),
+            Event::OffersChanged => self.refresh(Part::People, cx),
+            Event::OfferReceived { offer, .. } => {
+                // Its version is told when it has been read. Of many at once, the latest.
+                if self.arrived.len() == ARRIVED_LIMIT {
+                    self.arrived.remove(0);
+                }
+                self.arrived.push(offer);
+                self.refresh(Part::People, cx);
+            }
             Event::VersionOffered { collection, name, version, from } => {
-                self.friends_news = true;
                 cx.emit(StoreEvent::VersionOffered { collection, name, version, from })
             }
             Event::StorageChanged => cx.emit(StoreEvent::Storage),
             Event::SettingsChanged => self.refresh(Part::Settings, cx),
             Event::AppUpdateChanged => cx.emit(StoreEvent::AppUpdate),
         }
+    }
+
+    /// Tells of the offers that can be shown now. One that is not among them is still
+    /// on its way, or was taken back.
+    fn tell_arrived(&mut self, cx: &mut Context<Self>) {
+        let people = self.people();
+        self.arrived.retain(|id| match people.incoming.iter().find(|offer| offer.id == *id) {
+            Some(offer) => {
+                if offer.state == IncomingState::Open {
+                    cx.emit(StoreEvent::OfferReceived(Box::new(offer.clone())));
+                }
+                false
+            }
+            None => true,
+        });
     }
 
     fn on_jobs_removed(&mut self, ids: &[JobId], cx: &mut Context<Self>) {

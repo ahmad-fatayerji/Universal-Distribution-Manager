@@ -38,6 +38,17 @@ impl Asked {
         Self { source, change, _changed }
     }
 
+    /// The same change for another page, which is told from now on.
+    pub fn handed_to<V: 'static>(
+        self,
+        window: &mut Window,
+        cx: &mut Context<V>,
+        changed: impl Fn(&mut V, &mut Window, &mut Context<V>) + 'static,
+    ) -> Self {
+        let _changed = cx.observe_in(&self.change, window, move |view, _, window, cx| changed(view, window, cx));
+        Self { _changed, ..self }
+    }
+
     /// Makes the change, or asks about it while the page is `in_front`.
     pub fn go_on(&self, in_front: bool, window: &mut Window, cx: &mut App) -> Next {
         let change = self.change.read(cx);

@@ -3,7 +3,7 @@
 use gpui_kit::TestAppContext;
 use udm_api::{Audience, Backend as _, BuildId, CollectionId, JobKind, Offer, OfferState, Settings};
 
-use super::model::{Facts, Row, Size, amount, says};
+use super::model::{Facts, Row, Size, says};
 use crate::cli::DemoState;
 use crate::nav::{ItemTab, OfferTo, Place};
 use crate::store::People;
@@ -339,10 +339,4 @@ fn a_size_that_is_not_known_exactly_is_not_said_as_if_it_were() {
             assert_eq!(says(facts, row, None, Size::Unknown).headline.concat(), "This version for Robin");
         },
     );
-}
-
-#[test]
-fn an_amount_says_its_unit_once_where_that_is_enough() {
-    assert_eq!(amount(600 << 20, 1_400 << 20), "600 MB of 1.4 GB");
-    assert_eq!(amount(1_100 << 20, 1_400 << 20), "1.1 of 1.4 GB");
 }

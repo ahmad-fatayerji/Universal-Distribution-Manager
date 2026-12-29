@@ -252,7 +252,7 @@ impl State {
     fn icon_says(&self, window: HWND, wparam: WPARAM, lparam: LPARAM) {
         match (lparam.0 & 0xffff) as u32 {
             NIN_SELECT | KEY_SELECT => self.send(TrayEvent::Open),
-            NIN_BALLOONUSERCLICK => self.send(TrayEvent::Settings),
+            NIN_BALLOONUSERCLICK => self.send(TrayEvent::Notice),
             WM_CONTEXTMENU => {
                 let coordinate = |shift: usize| i32::from((wparam.0 >> shift) as u16 as i16);
                 self.show_menu(window, POINT { x: coordinate(0), y: coordinate(16) });
@@ -444,7 +444,7 @@ mod tests {
         for what in [NIN_SELECT, KEY_SELECT, NIN_BALLOONUSERCLICK, 0x1234] {
             send(CALLBACK, what);
         }
-        for expected in [TrayEvent::Quit, TrayEvent::Open, TrayEvent::Open, TrayEvent::Settings] {
+        for expected in [TrayEvent::Quit, TrayEvent::Open, TrayEvent::Open, TrayEvent::Notice] {
             assert_eq!(events.try_recv().ok(), Some(expected));
         }
         assert!(events.try_recv().is_err(), "nothing else");

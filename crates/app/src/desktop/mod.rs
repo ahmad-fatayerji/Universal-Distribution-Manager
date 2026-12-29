@@ -28,6 +28,8 @@ pub use self::stand_in::StandInTray;
 pub enum TrayEvent {
     Open,
     Settings,
+    /// A click on the notification that was shown last.
+    Notice,
     Quit,
     /// There is no taskbar to put the icon in, and none came for a while.
     Lost,
@@ -44,7 +46,7 @@ pub trait Tray {
     }
     /// The line about running work, in the tooltip and the menu.
     fn show_work(&self, line: Option<&str>);
-    /// A notification of Windows. A click on it asks for the settings. `false`
+    /// A notification of Windows. A click on it is a [`TrayEvent::Notice`]. `false`
     /// where nobody would see it now.
     fn notify(&self, title: &str, text: &str) -> bool;
 }

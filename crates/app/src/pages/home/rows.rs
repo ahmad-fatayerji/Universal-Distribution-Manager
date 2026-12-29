@@ -8,18 +8,20 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use udm_api::{
-    CollectionId, InterruptedUpdate, JobId, JobInfo, JobState, LibraryItem, UpdateSource, VersionInfo, format,
+    CollectionId, IncomingOffer, InterruptedUpdate, JobId, JobInfo, JobKind, JobState, LibraryItem, PeerRef,
+    UpdateSource, VersionInfo, format,
 };
 
-use super::model::{self, Action};
+use super::model::{self, Action, Said, Who, World};
 use super::{HomePage, Line};
 use crate::flows::recovery::way_in;
 use crate::nav::{self, Dialog, PatchSides};
 use crate::pages::actions::{is_single_file, locate};
 use crate::store::{Loaded, StoreEvent, perform};
 use crate::theme::{TITLE_BAR, TextRole as _, dp, tokens};
-use crate::ui::chain::{VersionChain, chain};
+use crate::ui::chain::{Version, VersionChain, chain_with};
 use crate::ui::folder::{own_click, travel};
+use crate::ui::person::Disc;
 use crate::ui::room::{Room, Step};
 use crate::ui::seam::SmallSeam;
 use crate::ui::{IconButton, Tile, dot, get_button, key_hint, neutral_button, phase_amounts};
@@ -29,6 +31,13 @@ const HIGHEST: f32 = 96.0;
 /// The buttons at the lower edge, and the space between them and the last row.
 const LOWER: f32 = 36.0;
 const ABOVE_LOWER: f32 = 18.0;
+/// The size of the text of a page.
+const BODY: f32 = 15.0;
+/// The disc of a person with the space to the name, the space to the button, and
+/// what a button has around its words.
+const DISC: f32 = 26.0;
+const BESIDE: f32 = 16.0;
+const AROUND: f32 = 34.0;
 
 /// Between the header and the list.
 pub fn above(room: &Room) -> f32 {
@@ -91,6 +100,20 @@ fn amount(job: &JobInfo) -> (Option<f32>, Option<String>) {
     }
 }
 
+/// A row of a folder, here or not, before it is drawn.
+struct Row {
+    id: CollectionId,
+    name: SharedString,
+    tile: Tile,
+    said: Said,
+    size: u64,
+    tooltip: SharedString,
+    middle: AnyElement,
+    /// The middle is a running seam, which is worth more than the size.
+    sewn: bool,
+    right: Option<AnyElement>,
+}
+
 impl HomePage {
     /// The versions of a folder, read once it is drawn and again when the
     /// library changes.
@@ -114,7 +137,12 @@ impl HomePage {
         let row = match line {
             Line::Folder(at) => {
                 let item = self.items[at].clone();
-                self.folder(&item, &room, height, cx).into_any_element()
+                let row = self.folder(&item, &room, window, cx);
+                self.draw(row, &room, height, cx).into_any_element()
+            }
+            Line::Offered(at) => {
+                let row = offered(&self.offered[at], &room, window, cx);
+                self.draw(row, &room, height, cx).into_any_element()
             }
             Line::Interrupted(at) => orphan(&self.interrupted[at], &room, height, cx).into_any_element(),
         };
@@ -132,42 +160,84 @@ impl HomePage {
             .into_any_element()
     }
 
-    fn folder(
-        &mut self,
-        item: &LibraryItem,
-        room: &Room,
-        height: f32,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
+    /// A folder of the library.
+    fn folder(&mut self, item: &LibraryItem, room: &Room, window: &mut Window, cx: &mut Context<Self>) -> Row {
         let id = item.id;
         let versions = self.versions_of(id, cx);
-        let store = crate::app::store(cx);
-        let job = item.active_job.and_then(|job| store.read(cx).job(job)).filter(|job| job.state.is_active()).cloned();
-        let transaction = self.interrupted.iter().find(|update| update.item == Some(id)).cloned();
-        let said = model::said(item, job.as_ref());
-        let t = tokens(cx);
-        let tight = room.tight();
-        let glyph = if is_single_file(item) { IconName::File } else { IconName::Folder };
-        let offered = match &said.action {
-            Some(Action::Get { build, .. }) => Some(*build),
-            _ => None,
+        let (job, people, seen) = {
+            let store = crate::app::store(cx).read(cx);
+            let job = item.active_job.and_then(|job| store.job(job)).filter(|job| job.state.is_active());
+            (job.cloned(), store.is_social().then(|| store.people()), store.seen().to_vec())
+        };
+        let world = World { versions: &versions, people: people.as_deref(), seen: &seen };
+        let mut said = model::said(item, job.as_ref(), &world);
+        let comparing = self.asked.contains_key(&id);
+        if comparing {
+            // Nothing is changed yet, whatever the folder is.
+            said = Said::comparing();
+        }
+        let own = job.as_ref().filter(|job| job.kind != JobKind::Upload || said.who.is_none());
+        let seam = |amount: Option<f32>, name: &str| {
+            let id = SharedString::from(format!("row-seam-{id}"));
+            SmallSeam::new(id, amount, name.to_string()).tight(room.tight()).into_any_element()
+        };
+        let (middle, sewn) = match (&said.who, own) {
+            _ if comparing => (seam(None, &said.second), true),
+            (Some(Who::Gets(_, done, total)), _) => {
+                let done = if *total == 0 { None } else { Some((*done as f64 / *total as f64) as f32) };
+                (seam(done, &said.second), true)
+            }
+            (_, Some(job)) => (seam(amount(job).0, &said.second), true),
+            _ => (VersionChain(chain_with(&versions, said.next)).into_any_element(), false),
+        };
+        let right = match own {
+            _ if comparing => {
+                let stop = cx.listener(move |home, _: &ClickEvent, _, cx| {
+                    home.asked.remove(&id);
+                    cx.notify();
+                });
+                Some(working(None, Some(cross(id, &item.name).on_click(stop)), cx))
+            }
+            Some(job) => {
+                let work: JobId = job.id;
+                let stop = move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                    perform(window, cx, None, move |backend| backend.cancel_job(work));
+                };
+                let cancel = job.can_cancel.then(|| cross(id, &item.name).on_click(stop));
+                Some(working(amount(job).1, cancel, cx))
+            }
+            None => {
+                let transaction = self.interrupted.iter().find(|update| update.item == Some(id)).cloned();
+                let page = cx.weak_entity();
+                let get = move |source: UpdateSource, window: &mut Window, cx: &mut App| {
+                    let _ = page.update(cx, |home, cx| home.get(id, source, window, cx));
+                };
+                right_side(said.who.as_ref(), said.action.clone(), room, window, cx, |action| {
+                    button(action, item, transaction.as_ref(), get, cx)
+                })
+            }
         };
         let size = format::bytes(item.size);
-        let tooltip = SharedString::from(format!("{} · {size}", item.path.display()));
-        let name = format!("{}, {}, {size}", item.name, said.second);
-        let middle = match &job {
-            Some(job) => {
-                let (done, _) = amount(job);
-                SmallSeam::new(SharedString::from(format!("row-seam-{id}")), done, said.second.clone())
-                    .tight(tight)
-                    .into_any_element()
-            }
-            None => VersionChain(chain(&versions, offered)).into_any_element(),
-        };
-        let action = match &job {
-            Some(job) => Some(working(job, &item.name, cx)),
-            None => said.action.map(|action| button(id, action, item, transaction.as_ref(), cx)),
-        };
+        Row {
+            id,
+            name: item.name.clone().into(),
+            tile: Tile::new(if is_single_file(item) { IconName::File } else { IconName::Folder }, room),
+            said,
+            size: item.size,
+            tooltip: format!("{} · {size}", item.path.display()).into(),
+            middle,
+            sewn,
+            right,
+        }
+    }
+
+    fn draw(&self, row: Row, room: &Room, height: f32, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let Row { id, name, tile, said, size, tooltip, middle, sewn, right } = row;
+        let t = tokens(cx);
+        let tight = room.tight();
+        let size = if size == 0 { String::new() } else { format::bytes(size) };
+        let spoken = [name.as_ref(), &said.second, &size];
+        let spoken = spoken.into_iter().filter(|part| !part.is_empty()).collect::<Vec<&str>>().join(", ");
         let second = div()
             .flex()
             .items_center()
@@ -176,24 +246,24 @@ impl HomePage {
             .text_support()
             .text_color(t.fg_muted)
             .children(said.urgent.then(|| dot(t.warning)))
-            .child(div().min_w_0().truncate().child(said.second));
+            .child(div().min_w_0().truncate().child(said.second.clone()));
         // With very little room the name needs it more than the chain, or while
         // work runs, than the size.
         let small = room.step == Step::Small;
-        let middle = (!small || job.is_some()).then_some(middle);
-        let size = (!small || job.is_none()).then_some(size);
+        let middle = (!small || sewn).then_some(middle);
+        let size = (!small || !sewn).then_some(size);
         let coming = self.homecoming.as_ref().is_some_and(|coming| coming.id == id);
         let (rows, names) = (self.rows.clone(), self.rows.clone());
-        let (chain_width, action_width, size_width) = if tight { (130.0, 170.0, 56.0) } else { (160.0, 200.0, 64.0) };
-        frame(SharedString::from(format!("folder-{id}")), room, height, name, cx)
+        let (chain_width, size_width) = if tight { (130.0, 56.0) } else { (160.0, 64.0) };
+        frame(SharedString::from(format!("folder-{id}")), room, height, spoken, cx)
             .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
             .on_click(cx.listener(move |home, _, window, cx| home.open(id, window, cx)))
             .relative()
             .child(travel::measure(move |bounds| rows.borrow_mut().entry(id).or_default().row = bounds.dilate(px(1.0))))
-            .child(Tile::new(glyph, room))
+            .child(tile)
             .child(
                 words(room)
-                    .flex_grow(1.15)
+                    .flex_grow(if tight { 1.0 } else { 1.15 })
                     .flex_shrink(1.0)
                     .flex_basis(px(0.0))
                     .child(
@@ -204,7 +274,7 @@ impl HomePage {
                             }))
                             // On its way back from the page's tab.
                             .when(coming, |name| name.opacity(0.0))
-                            .child(div().truncate().text_item_name().child(item.name.clone())),
+                            .child(div().truncate().text_item_name().child(name)),
                     )
                     .child(second),
             )
@@ -214,9 +284,9 @@ impl HomePage {
                     .flex()
                     .justify_end()
                     .flex_none()
-                    .when(!small, |action| action.min_w(dp(action_width)))
-                    .when(!tight, |action| action.flex_grow(1.0).flex_basis(px(0.0)))
-                    .children(action),
+                    .when(!small, |right| right.min_w(dp(right_width(room))))
+                    .when(!tight, |right| right.flex_grow(1.0).flex_basis(px(0.0)))
+                    .children(right),
             )
             .children(
                 size.map(|size| div().flex_none().w(dp(size_width)).text_right().text_color(t.fg_muted).child(size)),
@@ -225,21 +295,86 @@ impl HomePage {
     }
 }
 
-/// The amount beside a running seam, and the cross that cancels.
-fn working(job: &JobInfo, folder: &str, cx: &App) -> AnyElement {
-    let t = tokens(cx);
-    let (_, amount) = amount(job);
-    let id: JobId = job.id;
-    let cancel = job.can_cancel.then(|| {
-        own_click(
-            IconButton::new(
-                SharedString::from(format!("cancel-{id}")),
-                IconName::X,
-                format!("Cancel work on {folder}"),
-            )
-            .on_click(move |_, window, cx| perform(window, cx, None, move |b| b.cancel_job(id))),
-        )
+/// A folder that somebody offers and that is not here.
+fn offered(offer: &IncomingOffer, room: &Room, window: &mut Window, cx: &App) -> Row {
+    let said = model::said_of_offer(offer);
+    let right = right_side(said.who.as_ref(), said.action.clone(), room, window, cx, |action| match action {
+        Action::Choose { item, label, name } => choose_button(item, label, name, cx),
+        _ => Empty.into_any_element(),
     });
+    Row {
+        id: offer.item,
+        name: offer.name.clone().into(),
+        tile: Tile::new(IconName::CloudDownload, room).absent(),
+        said,
+        size: offer.version.full_size,
+        tooltip: format!("{} offers it", offer.from.name).into(),
+        middle: VersionChain(vec![Version::Away]).into_any_element(),
+        sewn: false,
+        right,
+    }
+}
+
+/// The least room for the button and the person of a row.
+fn right_width(room: &Room) -> f32 {
+    if room.tight() { 246.0 } else { 260.0 }
+}
+
+/// How wide a text of the page is, in design pixels.
+fn text_width(text: &str, window: &Window) -> f32 {
+    let one = dp(1.0).to_pixels(window.rem_size());
+    let style = window.text_style();
+    let run = TextRun {
+        len: text.len(),
+        font: Font { weight: FontWeight::MEDIUM, ..style.font() },
+        color: style.color,
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    window.text_system().shape_line(text.to_string().into(), one * BODY, &[run], None).width / one
+}
+
+/// Who has the version or is getting it, and the button. Where both do not fit the
+/// name goes first, and then the button says *Get it*.
+fn right_side(
+    who: Option<&Who>,
+    action: Option<Action>,
+    room: &Room,
+    window: &Window,
+    cx: &App,
+    button: impl FnOnce(Action) -> AnyElement,
+) -> Option<AnyElement> {
+    let t = tokens(cx);
+    let people = crate::app::store(cx).read(cx).people();
+    let said = |peer: &PeerRef, words: Option<String>| {
+        let words = words.map(|words| div().min_w_0().truncate().child(words));
+        let row = div().flex().min_w_0().items_center().gap(dp(8.0)).text_color(t.fg_muted);
+        row.child(Disc::of(peer, &people)).children(words)
+    };
+    let (peer, action) = match (who, action) {
+        (Some(Who::Gets(peer, done, total)), _) => {
+            let words = (*total > 0).then(|| format::amount(*done, *total));
+            return Some(said(peer, words).into_any_element());
+        }
+        (Some(Who::Offline(peer)), _) => {
+            return Some(said(peer, Some(format!("{} is offline", peer.name))).into_any_element());
+        }
+        (Some(Who::Has(peer)), Some(action)) => (peer, action),
+        (_, action) => return action.map(button),
+    };
+    let left = right_width(room) - DISC - BESIDE;
+    let wide = |action: &Action| text_width(action.label(), window) + AROUND;
+    let named = wide(&action) + 8.0 + text_width(&peer.name, window) <= left;
+    let action = if wide(&action) <= left { action } else { action.short() };
+    let mark = said(peer, named.then(|| peer.name.clone()));
+    let row = div().flex().min_w_0().items_center().gap(dp(BESIDE)).child(mark);
+    Some(row.child(button(action.from(&peer.name))).into_any_element())
+}
+
+/// The amount beside a running seam, and the cross that cancels.
+fn working(amount: Option<String>, cancel: Option<IconButton>, cx: &App) -> AnyElement {
+    let t = tokens(cx);
     div()
         .flex()
         .items_center()
@@ -247,30 +382,41 @@ fn working(job: &JobInfo, folder: &str, cx: &App) -> AnyElement {
         .gap(dp(14.0))
         .min_w_0()
         .children(amount.map(|amount| div().truncate().text_support().text_color(t.fg_muted).child(amount)))
-        .children(cancel)
+        .children(cancel.map(own_click))
         .into_any_element()
+}
+
+fn cross(id: CollectionId, folder: &str) -> IconButton {
+    let key = SharedString::from(format!("cancel-{id}"));
+    IconButton::new(key, IconName::X, format!("Cancel work on {folder}"))
+}
+
+/// *Get …*, where the page of that folder says first where it goes.
+fn choose_button(item: CollectionId, label: String, name: String, cx: &App) -> AnyElement {
+    let key = SharedString::from(format!("choose-{item}"));
+    let button = get_button(key, label, cx).accessibility_label(name.clone()).tooltip(name);
+    own_click(button.on_click(move |_, window, cx| nav::open_folder(item, window, cx))).into_any_element()
 }
 
 /// The one button of a row.
 fn button(
-    id: CollectionId,
     action: Action,
     item: &LibraryItem,
     update: Option<&InterruptedUpdate>,
+    get: impl Fn(UpdateSource, &mut Window, &mut App) + 'static,
     cx: &App,
 ) -> AnyElement {
+    let id = item.id;
     let key = |what: &str| SharedString::from(format!("{what}-{id}"));
     let button: Button = match action {
-        Action::Get { build, label, name } => {
-            let full = SharedString::from(name.clone());
-            let short = label != name;
+        Action::Get { source, label, name } => {
+            let (full, short) = (SharedString::from(name.clone()), !name.starts_with(&label));
             get_button(key("get"), label, cx)
                 .accessibility_label(name)
                 .when(short, |button| button.tooltip(full))
-                .on_click(move |_, window, cx| {
-                    nav::open_dialog(Dialog::Preview(UpdateSource::Version { item: id, build }), window, cx)
-                })
+                .on_click(move |_, window, cx| get(source.clone(), window, cx))
         }
+        Action::Choose { item, label, name } => return choose_button(item, label, name, cx),
         Action::Recover => {
             let transaction = update.map(|update| update.id);
             let label = update.map_or("Resume or restore…", way_in);
@@ -311,6 +457,10 @@ fn orphan(update: &InterruptedUpdate, room: &Room, height: f32, cx: &App) -> imp
         .child(own_click(neutral_button("recover", way_in(update)).on_click(move |_, window, cx| open(window, cx))))
         .test_support()
 }
+
+/// How many rows as high as those of folders the ways to begin take, with their
+/// title and the line below them.
+pub const BEGINNING: usize = 4;
 
 /// Home before there is a folder: the three ways to begin.
 pub fn nothing_yet(room: &Room, cx: &App) -> Div {

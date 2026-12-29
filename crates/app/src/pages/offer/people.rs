@@ -6,10 +6,10 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use udm_api::{Offer, OfferState, PeerRef};
+use udm_api::{Offer, OfferState, PeerRef, format};
 
 use super::OfferPage;
-use super::model::{amount, member_word, members, part};
+use super::model::{member_word, members, part};
 use crate::flows::people::{Whom, person_menu};
 use crate::nav::{self, Dialog, OfferTo};
 use crate::store::{People, perform, perform_then};
@@ -271,7 +271,7 @@ impl OfferPage {
             };
             let who = person.who.name.clone();
             let seam = running.map(|(done, total)| {
-                let words = format!("{who}: {}", amount(done, total));
+                let words = format!("{who}: {}", format::amount(done, total));
                 SmallSeam::new(("member-seam", at), Some(part(done, total)), words).short()
             });
             div()

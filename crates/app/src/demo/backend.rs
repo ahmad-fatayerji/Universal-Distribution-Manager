@@ -27,7 +27,7 @@ impl Backend for DemoBackend {
             Ok(ItemDetail {
                 item: s.library_item(item),
                 retention: item.retention,
-                versions: item.versions.clone(),
+                versions: s.versions_of(item),
                 profiles: item.profiles.clone(),
                 shared_with: item.audiences.clone(),
                 following: item.following,
@@ -300,7 +300,7 @@ impl Backend for DemoBackend {
     }
 
     fn versions(&self, id: CollectionId) -> Result<Vec<VersionInfo>> {
-        self.read(|s| Ok(s.items[s.index(id)?].versions.clone()))
+        self.read(|s| Ok(s.versions_of(&s.items[s.index(id)?])))
     }
 
     fn edit_version(&self, id: CollectionId, build: BuildId, edit: VersionEdit) -> Result<()> {
@@ -850,6 +850,8 @@ impl Backend for DemoBackend {
             s.settings = settings;
             s.set_sharing(sharing);
             events.push(Event::SettingsChanged);
+            // Who can be reached decides what can be got.
+            events.push(Event::LibraryChanged);
             events.push(Event::SharingChanged);
             Ok(())
         })

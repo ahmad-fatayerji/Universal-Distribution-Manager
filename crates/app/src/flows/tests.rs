@@ -36,7 +36,8 @@ async fn an_update_is_previewed_installed_and_reported(cx: &mut TestAppContext) 
     assert!(!app.has_dialog(cx), "the page shows the work");
     let toasts = app.toasts(cx);
     app.advance(cx, 20.0);
-    assert_eq!(app.toasts(cx), toasts + 1, "nothing on Home says how it ended");
+    assert_eq!(app.toasts(cx), toasts, "its row on Home says how it ended");
+    assert!(app.labels(cx).iter().any(|label| label.starts_with("Project Meridian, V1.4.2, ")));
     let installed = app.backend.library().expect("sample library")[0].version.clone().expect("a version");
     assert_eq!(installed.title(), "V1.4.2");
 }

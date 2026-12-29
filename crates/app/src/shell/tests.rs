@@ -163,7 +163,7 @@ async fn the_create_page_of_a_removed_folder_goes_with_it(cx: &mut TestAppContex
 #[gpui_kit::test]
 async fn friends_and_activity_are_pages_that_close_again(cx: &mut TestAppContext) {
     let app = App::open(cx, 760.0).await;
-    app.click(cx, "Friends");
+    app.panel(cx, Panel::People);
     assert_eq!(panel(&app, cx), Some(Panel::People));
     app.press(cx, "ctrl-j");
     assert_eq!(panel(&app, cx), Some(Panel::Activity));
@@ -173,28 +173,18 @@ async fn friends_and_activity_are_pages_that_close_again(cx: &mut TestAppContext
 }
 
 #[gpui_kit::test]
-async fn what_friends_offer_is_a_dot_until_their_page_is_open(cx: &mut TestAppContext) {
-    let app = App::open(cx, 760.0).await;
-    assert!(!app.shows(cx, "Friends, something new"));
-    // A followed friend shares something in the meantime.
-    app.advance(cx, 600.0);
-    app.click(cx, "Friends, something new");
-    assert_eq!(panel(&app, cx), Some(Panel::People));
-    app.click(cx, "Back");
-    assert!(app.shows(cx, "Friends") && !app.shows(cx, "Friends, something new"));
-}
-
-#[gpui_kit::test]
 async fn a_version_that_came_while_one_looked_elsewhere_is_named(cx: &mut TestAppContext) {
     let app = App::start(cx, DemoState::Calm, Start::default(), 1120.0, 760.0).await;
-    app.click(cx, "Get V1.4.2");
+    app.click(cx, "Get Milestone 12 from Robin");
     app.advance(cx, 2.0);
     app.click(cx, "Update");
-    app.press(cx, "escape");
+    app.go(cx, folder(app.meridian()));
     app.advance(cx, 60.0);
-    assert!(app.shows(cx, "Project Meridian is now V1.4.2"));
+    assert!(app.shows(cx, "Orbital Sandbox is now Milestone 12"));
     app.click(cx, "Open");
-    assert_eq!(app.place(cx), folder(app.meridian()));
+    let library = app.backend.library().expect("library");
+    let orbital = library.iter().find(|item| item.name == "Orbital Sandbox").expect("in the sample");
+    assert_eq!(app.place(cx), folder(orbital.id));
 }
 
 #[gpui_kit::test]

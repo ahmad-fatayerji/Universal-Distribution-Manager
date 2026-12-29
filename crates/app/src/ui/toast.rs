@@ -97,10 +97,9 @@ pub fn toast_info(window: &mut Window, cx: &mut App, text: impl Into<SharedStrin
 
 /// News with a place to look at. It goes away by itself as well: that place, and
 /// Home, go on saying it.
-pub fn toast_news(window: &mut Window, cx: &mut App, text: impl Into<SharedString>, place: Place) {
+pub fn toast_news(window: &mut Window, cx: &mut App, title: SharedString, text: SharedString, place: Place) {
     let view: Act = Rc::new(move |window: &mut Window, cx: &mut App| nav::go(place.clone(), window, cx));
-    Toast { tone: Tone::Info, title: None, text: text.into(), action: Some(("Open", view)), passes: true }
-        .show(window, cx);
+    Toast { tone: Tone::Info, title: Some(title), text, action: Some(("Open", view)), passes: true }.show(window, cx);
 }
 
 /// Something that waits to be opened. It stays until it is answered: nothing else

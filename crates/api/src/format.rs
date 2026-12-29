@@ -21,6 +21,15 @@ pub fn speed(bytes_per_second: u64) -> String {
     format!("{}/s", bytes(bytes_per_second))
 }
 
+/// How much of it is done: `0.6 of 1.4 GB`, `600 MB of 1.4 GB`.
+pub fn amount(done: u64, total: u64) -> String {
+    let (done, total) = (bytes(done.min(total)), bytes(total));
+    match (done.rsplit_once(' '), total.rsplit_once(' ')) {
+        (Some((number, unit)), Some((_, other))) if unit == other => format!("{number} of {total}"),
+        _ => format!("{done} of {total}"),
+    }
+}
+
 /// `less than a minute`, `4 min`, `2 h 10 min`.
 pub fn duration(seconds: u64) -> String {
     let minutes = seconds.div_ceil(60);
@@ -69,6 +78,8 @@ mod tests {
         assert_eq!(bytes(1536), "1.5 KB");
         assert_eq!(bytes(1024 * 1024 - 1), "1.0 MB");
         assert_eq!(bytes(107_374_182_400), "100 GB");
+        assert_eq!(amount(600 << 20, 1_400 << 20), "600 MB of 1.4 GB");
+        assert_eq!(amount(1_100 << 20, 1_400 << 20), "1.1 of 1.4 GB");
         assert_eq!(duration(0), "less than a minute");
         assert_eq!(duration(61), "2 min");
         assert_eq!(duration(7800), "2 h 10 min");

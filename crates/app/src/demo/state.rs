@@ -94,6 +94,7 @@ impl State {
         match mode {
             DemoState::Private => state.settings.sharing_enabled = false,
             DemoState::Alone => {
+                state.items.iter_mut().flat_map(|item| &mut item.versions).for_each(|version| version.peers.clear());
                 state.friends.clear();
                 state.groups.clear();
                 state.shared.clear();
@@ -186,6 +187,18 @@ impl State {
                 debug_assert_eq!(job.info.collection, Some(item));
             }
         }
+        let anybody = self.settings.sharing_enabled && !self.friends.is_empty();
+        if anybody {
+            self.seed_transfers(meridian);
+        }
+        if let Some((id, _)) = self.named("Field Recordings") {
+            self.start(JobKind::Scan, Some(id), "Field Recordings".into(), 45.0, 9 * GB, Effect::Scan(id), &mut silent);
+        }
+    }
+
+    /// One upload that waits, and one download that runs.
+    fn seed_transfers(&mut self, meridian: Option<CollectionId>) {
+        let mut silent = Vec::new();
         let upload = self.start(
             JobKind::Upload,
             meridian,
@@ -200,9 +213,6 @@ impl State {
         if let Some(job) = self.jobs.iter_mut().find(|j| j.info.id == upload) {
             job.info.state = JobState::Paused(job.progress());
             job.again = Some(Again::Same(Box::new(Effect::Nothing)));
-        }
-        if let Some((id, _)) = self.named("Field Recordings") {
-            self.start(JobKind::Scan, Some(id), "Field Recordings".into(), 45.0, 9 * GB, Effect::Scan(id), &mut silent);
         }
         if let Some((id, _)) = self.named("Orbital Sandbox")
             && let Ok(preview) = self.preview(UpdateSource::Version { item: id, build: seed::build(9, 1) })
@@ -293,6 +303,21 @@ impl State {
 
     pub(super) fn at_path(&self, folder: &Path) -> Option<CollectionId> {
         self.items.iter().find(|item| item.info.path == folder).map(|item| item.info.id)
+    }
+
+    /// The versions of an item. Without sharing nobody can be reached.
+    pub(super) fn versions_of(&self, item: &Item) -> Vec<VersionInfo> {
+        let mut versions = item.versions.clone();
+        for version in &mut versions {
+            if !self.settings.sharing_enabled {
+                version.peers.iter_mut().for_each(|peer| peer.presence = Presence::Offline);
+            }
+            let is_out_of_reach = version.peers.iter().all(|peer| peer.presence == Presence::Offline);
+            if version.availability == Availability::NeedsDownload && is_out_of_reach {
+                version.availability = Availability::Unavailable;
+            }
+        }
+        versions
     }
 
     pub(super) fn library_item(&self, item: &Item) -> LibraryItem {

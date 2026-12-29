@@ -32,7 +32,7 @@ pub(in super::super) struct Next<'a> {
 }
 
 /// Whether an offer is for that folder, or for one that it looks like.
-fn is_for(offer: &IncomingOffer, item: &LibraryItem) -> bool {
+pub(crate) fn is_for(offer: &IncomingOffer, item: &LibraryItem) -> bool {
     offer.item == item.id || matches!(&offer.folder, OfferedFolder::LooksLike(path) if *path == item.path)
 }
 

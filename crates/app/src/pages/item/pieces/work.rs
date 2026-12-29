@@ -70,7 +70,7 @@ impl Work {
 }
 
 /// The kinds of work that the seam of the folder page is sewn for.
-pub(in super::super) fn is_change(kind: JobKind) -> bool {
+pub(crate) fn is_change(kind: JobKind) -> bool {
     matches!(
         kind,
         JobKind::Download | JobKind::SwitchVersion | JobKind::InstallPatch | JobKind::SwitchProfile | JobKind::Recovery
@@ -78,8 +78,8 @@ pub(in super::super) fn is_change(kind: JobKind) -> bool {
 }
 
 /// What a change is, in the words of the folder page.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Doing {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Doing {
     Getting,
     /// Everything it needs is here.
     Changing,
@@ -89,7 +89,7 @@ enum Doing {
 }
 
 impl Doing {
-    fn of(job: &JobInfo, coming: Option<&VersionInfo>) -> Self {
+    pub(crate) fn of(job: &JobInfo, coming: Option<&VersionInfo>) -> Self {
         let update = job.update.as_ref();
         match update.map(|update| &update.source) {
             Some(UpdateSource::Restore { .. }) => return Self::Restoring,
@@ -119,6 +119,12 @@ impl ItemPage {
         self.work.before = None;
         self.work.asked = Some(Asked::new(source, window, cx, |page: &mut Self, window, cx| page.go_on(window, cx)));
         cx.notify();
+    }
+
+    /// Goes on with what was asked for on Home.
+    pub(crate) fn take_over(&mut self, asked: Asked, window: &mut Window, cx: &mut Context<Self>) {
+        self.work.asked = Some(asked.handed_to(window, cx, |page: &mut Self, window, cx| page.go_on(window, cx)));
+        self.go_on(window, cx);
     }
 
     /// The page is shown: what was asked for may need an answer now.

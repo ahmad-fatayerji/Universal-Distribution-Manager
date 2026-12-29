@@ -18,8 +18,10 @@ use udm_api::{
     TransactionId, VersionInfo,
 };
 
+pub(crate) use self::next::is_for;
 pub(super) use self::next::{beside_words, get_label, next_version, refuse_button};
-pub(super) use self::work::{Work, is_change};
+pub(super) use self::work::Work;
+pub(crate) use self::work::{Doing, is_change};
 use super::versions::date_line;
 use super::{Below, ItemPage, Surface, faint_logo, words};
 use crate::nav::{self, PatchSides};

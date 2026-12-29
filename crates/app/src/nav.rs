@@ -9,7 +9,7 @@ use udm_api::{
     TransactionId, UpdateSource,
 };
 
-use crate::flows::change::Change;
+use crate::flows::change::{Asked, Change};
 use crate::shell::Shell;
 
 actions!(
@@ -292,6 +292,11 @@ pub fn open_folder(id: CollectionId, window: &mut Window, cx: &mut App) {
     with_shell(window, cx, move |shell, window, cx| shell.open_folder(id, window, cx));
 }
 
+/// The same, with a change that was asked for on Home and is being compared.
+pub fn hand_over(asked: Asked, id: CollectionId, window: &mut Window, cx: &mut App) {
+    with_shell(window, cx, move |shell, window, cx| shell.hand_over(asked, id, window, cx));
+}
+
 pub fn new_patch(sides: PatchSides, window: &mut Window, cx: &mut App) {
     go(Place::NewPatch(sides), window, cx);
 }
@@ -328,11 +333,6 @@ pub fn open_dialog(dialog: Dialog, window: &mut Window, cx: &mut App) {
 /// The settings lie over the page; it stays as it is.
 pub fn open_settings(section: SettingsSection, window: &mut Window, cx: &mut App) {
     open_dialog(Dialog::Settings(section), window, cx);
-}
-
-/// Goes to the page, or back from it if it is the one shown.
-pub fn toggle_panel(panel: Panel, window: &mut Window, cx: &mut App) {
-    with_shell(window, cx, move |shell, window, cx| shell.toggle_panel(panel, window, cx));
 }
 
 #[cfg(test)]

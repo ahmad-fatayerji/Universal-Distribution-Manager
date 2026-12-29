@@ -3,8 +3,8 @@
 //! that applies is said.
 
 use udm_api::{
-    Audience, BuildId, CollectionId, DeviceId, FriendVersion, GroupId, InvitationId, Offer, OfferState, PeerRef,
-    Presence, Relationship, VersionInfo, peer_names,
+    Audience, BuildId, CollectionId, DeviceId, FriendVersion, GroupId, InvitationId, Offer, OfferId, OfferState,
+    PeerRef, Presence, Relationship, VersionInfo, peer_names,
 };
 
 use crate::nav::OfferTo;
@@ -48,10 +48,10 @@ impl<'a> Offered<'a> {
         self.0.iter().find_map(|offer| offer.invitation)
     }
 
-    /// The offer to a group that somebody has still to answer, and how many have
-    /// the version.
-    fn group(&self) -> Option<(GroupId, usize, usize)> {
-        self.0.iter().filter(|offer| !offer.is_answered()).find_map(|offer| {
+    /// The offer to a group, and how many have the version: one that somebody has
+    /// still to answer, or one that has ended.
+    fn group(&self, open: bool) -> Option<(GroupId, usize, usize)> {
+        self.0.iter().filter(|offer| offer.is_answered() != open).find_map(|offer| {
             let group = offer.audience.iter().find_map(|audience| match audience {
                 Audience::Group { id, .. } => Some(*id),
                 Audience::Friend { .. } => None,
@@ -128,7 +128,7 @@ pub fn beside_offer(
     offered
         .about(getting, |names, many| format!("{names} {} getting it", are(many)))
         .or_else(|| {
-            let (group, have, all) = offered.group()?;
+            let (group, have, all) = offered.group(true)?;
             Some(FriendLine { whom: Whom::Group, words: how_many(have, all), to: OfferTo::Group(group) })
         })
         .or_else(|| offered.about(offered.who(is_offered), |names, _| format!("Offered to {names}")))
@@ -149,51 +149,48 @@ pub fn beside_offer(
         .or_else(older)
 }
 
-#[allow(dead_code)] // For Home, which is built next.
 /// What became of an offer, after the version in a row of Home: "3 of 5 have it".
-/// What has ended is said until the folder was opened, for which `seen` stands.
-pub fn on_home(item: CollectionId, installed: BuildId, offers: &[Offer], seen: bool) -> Option<String> {
+/// What has ended is said until the folder was opened, which put its offers into
+/// `seen`.
+pub fn on_home(item: CollectionId, installed: BuildId, offers: &[Offer], seen: &[OfferId]) -> Option<String> {
     let offered = Offered::of(offers, item, installed);
-    let names = |is: &dyn Fn(OfferState) -> bool| {
+    let line = |is: &dyn Fn(OfferState) -> bool, words: &dyn Fn(&str, bool) -> String| {
         let who = offered.who(is);
-        (!who.is_empty()).then(|| (peer_names(&who), who.len() > 1))
+        (!who.is_empty()).then(|| words(&peer_names(&who), who.len() > 1))
     };
-    if let Some((names, many)) = names(&|state| matches!(state, OfferState::Getting { .. })) {
-        return Some(format!("{names} {} getting it", if many { "are" } else { "is" }));
-    }
-    if let Some((_, have, all)) = offered.group() {
-        let words = how_many(have, all);
-        return Some(match have {
-            0 => "nobody has it yet".into(),
-            _ if have == all => format!("all {all} have it"),
-            _ => words,
-        });
-    }
-    if let Some((names, _)) = names(&is_offered) {
-        return Some(format!("offered to {names}"));
-    }
-    if let Some((names, _)) = names(&|state| state == OfferState::NotReached) {
-        return Some(format!("waits for {names}"));
-    }
-    if offered.invitation().is_some() {
-        return Some("invitation not used yet".into());
-    }
-    if seen {
-        return None;
-    }
-    if let Some((names, _)) = names(&|state| state == OfferState::NotNow) {
-        return Some(format!("{names} said not now"));
-    }
-    names(&|state| state == OfferState::HasIt)
-        .map(|(names, many)| format!("{names} {} it too", if many { "have" } else { "has" }))
+    let count = |(_, have, all): (GroupId, usize, usize)| match have {
+        0 => "nobody has it yet".to_string(),
+        _ if have == all => format!("all {all} have it"),
+        _ => how_many(have, all),
+    };
+    let open = offered.group(true).map(count).or_else(|| {
+        line(&|state| matches!(state, OfferState::Getting { .. }), &|names, many| {
+            format!("{names} {} getting it", if many { "are" } else { "is" })
+        })
+    });
+    open.or_else(|| line(&is_offered, &|names, _| format!("offered to {names}")))
+        .or_else(|| line(&|state| state == OfferState::NotReached, &|names, _| format!("waits for {names}")))
+        .or_else(|| offered.invitation().map(|_| "invitation not used yet".into()))
+        .or_else(|| {
+            let ended = Offered(offered.0.iter().filter(|offer| !seen.contains(&offer.id)).copied().collect());
+            let who = |state| ended.who(|is| is == state);
+            let (refused, have) = (who(OfferState::NotNow), who(OfferState::HasIt));
+            let has = if have.len() > 1 { "have" } else { "has" };
+            match (ended.group(false), refused.is_empty(), have.is_empty()) {
+                (Some(group), ..) => Some(count(group)),
+                (None, false, _) => Some(format!("{} said not now", peer_names(&refused))),
+                (None, true, false) => Some(format!("{} {has} it too", peer_names(&have))),
+                (None, true, true) => None,
+            }
+        })
 }
 
-#[allow(dead_code)] // For Home, which is built next.
-/// How far somebody is who is getting this folder's version from here.
-pub fn getting(item: CollectionId, offers: &[Offer]) -> Option<(PeerRef, u64, u64)> {
-    let people = offers.iter().filter(|offer| offer.item == item).flat_map(|offer| &offer.people);
-    people.into_iter().find_map(|person| match person.state {
-        OfferState::Getting { done_bytes, total_bytes } => Some((person.who.clone(), done_bytes, total_bytes)),
-        _ => None,
+/// How far somebody is who is getting the installed version from here.
+pub fn getting(item: CollectionId, installed: BuildId, offers: &[Offer]) -> Option<(PeerRef, u64, u64)> {
+    Offered::of(offers, item, installed).0.into_iter().flat_map(|offer| &offer.people).find_map(|person| {
+        match person.state {
+            OfferState::Getting { done_bytes, total_bytes } => Some((person.who.clone(), done_bytes, total_bytes)),
+            _ => None,
+        }
     })
 }

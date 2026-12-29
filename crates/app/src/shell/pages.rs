@@ -7,7 +7,7 @@ use udm_api::{CollectionId, JobId, JobInfo, JobState, PatchBase, PatchTarget};
 use crate::nav::{ItemTab, PatchSides, Place};
 use crate::pages::apply_patch::ApplyPatchPage;
 use crate::pages::home::HomePage;
-use crate::pages::item::ItemPage;
+use crate::pages::item::{ItemPage, is_change};
 use crate::pages::new_patch::NewPatchPage;
 use crate::pages::offer::OfferPage;
 use crate::panels::{ActivityPanel, PeoplePanel};
@@ -233,8 +233,10 @@ impl Pages {
     /// to its result starts anew the next time.
     fn leave(&mut self, focus: Option<FocusHandle>, cx: &mut App) {
         let Some(at) = self.at(self.shown) else { return };
-        if let View::Folder(folder) = &self.kept[at].view {
-            folder.clone().update(cx, |folder, _| folder.left());
+        match &self.kept[at].view {
+            View::Folder(folder) => folder.clone().update(cx, |folder, _| folder.left()),
+            View::Home(home) => home.clone().update(cx, |home, _| home.left()),
+            _ => {}
         }
         // An empty form may have something to begin with the next time.
         let empty = matches!(&self.kept[at].view, View::NewPatch(page) if page.read(cx).is_empty());
@@ -286,6 +288,9 @@ impl Pages {
             Some(at) => {
                 let page = &mut self.kept[at];
                 page.used = self.clock;
+                if let View::Home(home) = &page.view {
+                    home.update(cx, |home, cx| home.in_front(window, cx));
+                }
                 if let (View::Folder(view), Place::Folder { tab, .. }) = (&page.view, &place) {
                     view.update(cx, |view, cx| view.show(*tab, window, cx));
                     page.opened = place.clone();
@@ -364,6 +369,8 @@ impl Pages {
     pub fn shows(&self, job: &JobInfo, cx: &App) -> bool {
         match self.view() {
             Some(View::Folder(page)) => page.read(cx).tells(job),
+            // The row of the folder has its new version. What went wrong, it does not say.
+            Some(View::Home(_)) => matches!(job.state, JobState::Completed(_)) && is_change(job.kind),
             Some(view) => view.job(cx) == Some(job.id),
             None => false,
         }

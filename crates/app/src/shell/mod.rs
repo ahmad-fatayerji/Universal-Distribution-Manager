@@ -3,6 +3,7 @@
 
 mod closing;
 mod drop_hint;
+mod news;
 mod old_frame;
 mod pages;
 pub mod session;
@@ -21,7 +22,7 @@ use std::time::Duration;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::live_region::LiveRegion;
 use gpui_kit::*;
-use udm_api::{CollectionId, JobInfo, JobKind, JobState, Settings, TextScale, ThemeChoice};
+use udm_api::{BuildId, CollectionId, JobInfo, JobKind, JobState, Settings, TextScale, ThemeChoice};
 
 pub use start::{DIALOG_NAMES, Start};
 pub use startup::{Ready, StartupScreen};
@@ -35,6 +36,7 @@ use self::pages::View;
 use self::session::Session;
 use crate::backend::Lifecycle;
 use crate::dialogs::Opened;
+use crate::flows::change::Asked;
 use crate::instance::Request;
 use crate::nav::{self, Arrival, Dialog, Panel, PatchSides, Place, SettingsSection};
 use crate::store::{AppStore, StoreEvent, run_in};
@@ -90,6 +92,11 @@ pub struct Shell {
     /// What the tray says about running work, and the wait until it may change.
     work_line: Option<String>,
     telling: Option<Task<()>>,
+    /// Where a click on the last notification of Windows leads.
+    notice: Option<Place>,
+    /// The version of a friend that was told last, so that the offer that comes with
+    /// it is not told as well.
+    told: Option<(CollectionId, BuildId, String)>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -149,6 +156,8 @@ impl Shell {
             unshown: start.hidden,
             work_line: None,
             telling: None,
+            notice: None,
+            told: None,
             _subscriptions,
         };
         let this = cx.weak_entity();
@@ -162,7 +171,7 @@ impl Shell {
     }
 
     fn restore(&mut self, session: Session, window: &mut Window, cx: &mut Context<Self>) {
-        crate::app::store(cx).update(cx, |store, cx| store.restore_recent(session.recent, cx));
+        crate::app::store(cx).update(cx, |store, cx| store.restore(session.recent, session.seen, cx));
         self.pages.replace(Place::Home, window, cx);
         self.arrived(window, cx);
     }
@@ -243,6 +252,9 @@ impl Shell {
     fn come_home(&mut self, from: Option<CollectionId>, cx: &mut Context<Self>) {
         if let Some(View::Home(home)) = self.pages.view() {
             home.update(cx, |home, cx| home.arrive(from, cx));
+            if let Some(from) = from {
+                crate::app::store(cx).update(cx, |store, cx| store.mark_seen(from, cx));
+            }
         }
     }
 
@@ -250,6 +262,14 @@ impl Shell {
     pub fn open_folder(&mut self, id: CollectionId, window: &mut Window, cx: &mut Context<Self>) {
         let tab = self.pages.part_of(id);
         self.go(Place::Folder { id, tab }, window, cx);
+    }
+
+    /// Opens the page of a folder, which goes on with what was asked for on Home.
+    pub fn hand_over(&mut self, asked: Asked, id: CollectionId, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_folder(id, window, cx);
+        if let Some(View::Folder(folder)) = self.pages.view() {
+            folder.update(cx, |folder, cx| folder.take_over(asked, window, cx));
+        }
     }
 
     /// The same kind of page for another folder, in the stead of this one.
@@ -278,9 +298,6 @@ impl Shell {
         let store = crate::app::store(cx);
         if let Some(id) = self.pages.folder() {
             store.update(cx, |store, cx| store.mark_opened(id, cx));
-        }
-        if matches!(self.pages.current(), Place::Friends { .. }) {
-            store.update(cx, |store, cx| store.friends_seen(cx));
         }
         match self.pages.take_focus() {
             // Where the focus was when the page was left.
@@ -316,18 +333,6 @@ impl Shell {
             Some(View::ApplyPatch(page)) => page.update(cx, |page, cx| page.focus(window, cx)),
             Some(View::Offer(page)) => page.update(cx, |page, cx| page.focus(window, cx)),
             _ => self.page_focus.focus(window, cx),
-        }
-    }
-
-    pub fn toggle_panel(&mut self, panel: Panel, window: &mut Window, cx: &mut Context<Self>) {
-        let there = match self.pages.current() {
-            Place::Friends { .. } => panel == Panel::People,
-            Place::Activity => panel == Panel::Activity,
-            _ => false,
-        };
-        match there {
-            true => self.back(window, cx),
-            false => self.open_panel(panel, window, cx),
         }
     }
 
@@ -412,7 +417,7 @@ impl Shell {
     fn remember(&mut self, cx: &mut Context<Self>) {
         let Some(path) = self.session.clone() else { return };
         let store = crate::app::store(cx);
-        let text = Session::write(store.read(cx).recent());
+        let text = Session::write(store.read(cx).recent(), store.read(cx).seen());
         if text == self.saved {
             return;
         }
@@ -453,29 +458,16 @@ impl Shell {
                 // Whoever shows the job already says how it ended.
                 let on_screen = (store.read(cx).is_watched(job.id) && !self.pages.hide(job.id, cx))
                     || self.pages.shows(job, cx)
-                    || (*self.pages.current() == Place::Activity && job.kind.is_transfer());
+                    || (*self.pages.current() == Place::Activity && job.kind.is_transfer())
+                    // What a friend does stands where the offer does, and in Activity.
+                    || job.kind == JobKind::Upload;
                 self.job_ended(job, on_screen, window, cx);
             }
-            StoreEvent::Sharing => {
-                if matches!(self.pages.current(), Place::Friends { .. }) {
-                    crate::app::store(cx).update(cx, |store, cx| store.friends_seen(cx));
-                }
-                cx.notify();
-            }
+            StoreEvent::Sharing => cx.notify(),
             StoreEvent::VersionOffered { collection, name, version, from } => {
-                if matches!(self.pages.current(), Place::Friends { .. }) {
-                    crate::app::store(cx).update(cx, |store, cx| store.friends_seen(cx));
-                }
-                let wanted = store.read(cx).settings().ready().is_none_or(|settings| settings.notify_versions);
-                if wanted {
-                    let what = version.title.as_deref().unwrap_or("a version without a name");
-                    let text = format!("{from} shared {what} of {name}");
-                    self.announce(text.clone(), cx);
-                    let place = Place::Folder { id: *collection, tab: Default::default() };
-                    ui::toast_news(window, cx, text, place);
-                }
-                cx.notify();
+                self.version_shared((*collection, name), version, from, window, cx);
             }
+            StoreEvent::OfferReceived(offer) => self.offer_arrived(offer, window, cx),
             _ => {}
         }
     }

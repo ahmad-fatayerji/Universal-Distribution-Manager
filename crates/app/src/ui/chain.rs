@@ -41,6 +41,19 @@ pub fn chain(versions: &[VersionInfo], offered: Option<BuildId>) -> Vec<Version>
     chain
 }
 
+/// The same where the folder may know nothing of the version on offer, because it
+/// only looks like the one it is offered for.
+pub fn chain_with(versions: &[VersionInfo], offered: Option<BuildId>) -> Vec<Version> {
+    let mut links = chain(versions, offered);
+    let unknown = offered.is_some_and(|build| !versions.iter().any(|version| version.build == build));
+    // Without any versions they are only not read yet.
+    if unknown && !versions.is_empty() && !matches!(links.last(), Some(Version::Away | Version::Ahead)) {
+        links.truncate(LIMIT - 1);
+        links.push(Version::Away);
+    }
+    links
+}
+
 #[derive(IntoElement)]
 pub struct VersionChain(pub Vec<Version>);
 

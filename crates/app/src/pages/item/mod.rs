@@ -13,6 +13,7 @@ mod tests;
 mod versions;
 mod words;
 
+pub(crate) use pieces::{Doing, is_change, is_for};
 pub(crate) use versions::{date_line, files_here, version_before};
 pub(crate) use words::{day, source_words};
 
@@ -25,7 +26,7 @@ use gpui_kit::*;
 use udm_api::{BuildId, CollectionId, FriendVersion, ItemDetail, JobInfo, LibraryItem, PackageInfo, UpdateSource};
 
 use self::not_here::{Linked, NotHere};
-use self::pieces::{Work, is_change};
+use self::pieces::Work;
 use self::profiles::ProfilesTab;
 use self::versions::VersionsTab;
 use crate::nav::{self, ItemTab};

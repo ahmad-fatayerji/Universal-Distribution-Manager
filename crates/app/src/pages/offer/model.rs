@@ -297,18 +297,9 @@ fn state_word(state: OfferState) -> String {
     match state {
         OfferState::NotReached => "Waits".into(),
         OfferState::Offered | OfferState::AppTooOld => "Offered".into(),
-        OfferState::Getting { done_bytes, total_bytes } => amount(done_bytes, total_bytes),
+        OfferState::Getting { done_bytes, total_bytes } => format::amount(done_bytes, total_bytes),
         OfferState::HasIt => "Has it".into(),
         OfferState::NotNow => "Not now".into(),
-    }
-}
-
-/// "0.6 of 1.4 GB"
-pub fn amount(done: u64, total: u64) -> String {
-    let (done, total) = (format::bytes(done.min(total)), format::bytes(total));
-    match (done.rsplit_once(' '), total.rsplit_once(' ')) {
-        (Some((number, unit)), Some((_, other))) if unit == other => format!("{number} of {total}"),
-        _ => format!("{done} of {total}"),
     }
 }
 
@@ -447,7 +438,7 @@ pub fn says(facts: &Facts, row: Row, title: Option<&str>, size: Size) -> Says {
                     .line(format!("{name} decides when to get it. Keep UDM open until then."))
                     .seam(SeamState::Waiting),
                 OfferState::Getting { done_bytes, total_bytes } => Says::new(format!("{name} is getting it"))
-                    .line(amount(done_bytes, total_bytes))
+                    .line(format::amount(done_bytes, total_bytes))
                     .seam(SeamState::Sewing(part(done_bytes, total_bytes))),
                 OfferState::NotNow => Says::new(format!("{name} said not now"))
                     .line(format!("{name} can still get it for as long as you offer it.")),
@@ -458,7 +449,7 @@ pub fn says(facts: &Facts, row: Row, title: Option<&str>, size: Size) -> Says {
             match (with, state) {
                 (None, _) => says.take_back(offer),
                 (Some(group), OfferState::Getting { done_bytes, total_bytes }) => {
-                    says.line(format!("{}. Offered with {group}.", amount(done_bytes, total_bytes)))
+                    says.line(format!("{}. Offered with {group}.", format::amount(done_bytes, total_bytes)))
                 }
                 (Some(group), _) => says.line(format!("Offered with {group}.")),
             }

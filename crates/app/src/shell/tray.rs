@@ -10,7 +10,7 @@ use udm_api::{JobInfo, JobKind, JobState};
 
 use super::Shell;
 use crate::desktop::{self, TrayEvent, behaviour};
-use crate::nav::{Dialog, SettingsSection};
+use crate::nav::{Dialog, Place, SettingsSection};
 
 const NOTICE_TITLE: &str = "UDM is still running";
 const NOTICE: &str = "It is in the tray, beside the clock. You can change this in Settings, General.";
@@ -23,7 +23,7 @@ const LINE_STANDS: Duration = Duration::from_secs(1);
 const LONGEST_LINE: usize = 80;
 
 /// On one line, however long a name is and whatever is in it.
-fn one_line(text: &str) -> String {
+pub(super) fn one_line(text: &str) -> String {
     let mut line: String = text.chars().map(|letter| if letter.is_control() { ' ' } else { letter }).collect();
     if line.encode_utf16().count() > LONGEST_LINE {
         while line.encode_utf16().count() >= LONGEST_LINE {
@@ -69,6 +69,7 @@ impl Shell {
         if store.read(cx).settings().ready().is_some_and(|settings| !settings.tray_told)
             && desktop::get(cx).tray.notify(NOTICE_TITLE, NOTICE)
         {
+            self.notice = None;
             store.update(cx, |store, cx| store.change_settings(|settings| settings.tray_told = true, cx));
         }
         cx.notify();
@@ -115,18 +116,30 @@ impl Shell {
     pub fn tray_event(&mut self, event: TrayEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
             TrayEvent::Open => self.show(window, cx),
-            TrayEvent::Settings => {
-                self.show(window, cx);
-                // Not over something that is being filled in, nor on the way out.
-                let typing = self.opened.as_ref().is_some_and(|open| open.holds_work(cx));
-                if !(self.is_closing() || typing && window.has_active_dialog(cx)) {
-                    self.open_dialog(Dialog::Settings(SettingsSection::General), window, cx);
-                }
+            TrayEvent::Settings => self.show_from_tray(None, window, cx),
+            TrayEvent::Notice => {
+                let place = self.notice.take();
+                self.show_from_tray(place, window, cx);
             }
             TrayEvent::Quit => self.quit(window, cx),
             // Nobody could reach it any more.
             TrayEvent::Lost if self.hidden => self.show(window, cx),
             TrayEvent::Lost => {}
+        }
+    }
+
+    /// Shows the window with a page, or else with the settings, as the notice about
+    /// the tray says.
+    fn show_from_tray(&mut self, place: Option<Place>, window: &mut Window, cx: &mut Context<Self>) {
+        self.show(window, cx);
+        // Not over something that is being filled in, nor on the way out.
+        let typing = self.opened.as_ref().is_some_and(|open| open.holds_work(cx));
+        if self.is_closing() || typing && window.has_active_dialog(cx) {
+            return;
+        }
+        match place {
+            Some(place) => self.go(place, window, cx),
+            None => self.open_dialog(Dialog::Settings(SettingsSection::General), window, cx),
         }
     }
 
