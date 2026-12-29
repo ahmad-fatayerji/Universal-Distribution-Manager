@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use udm_api::{Backend, Channel, ErrorKind, JobState, LinkTarget, ShareRequest, VersionEdit};
 use udm_core::testkit::{TEST_CHUNKING, Tree, random_bytes};
 use udm_core::version::{MetadataSource, VersionFact};
-use udm_core::{BlobRef, BlobSource, ChunkRef, FileEntry, RelPath, TrackedScope};
+use udm_core::{BlobRef, BlobSource, ChunkRef, ContentHash, FileEntry, RelPath, TrackedScope};
 use udm_network::Host;
 use udm_sharing::InviteScope;
 use udm_storage::{Collection, VersionEvent};
@@ -662,12 +662,15 @@ fn to_group(id: GroupId) -> Audience {
     Audience::Group { id, name: String::new() }
 }
 
-/// A friend of `test` who is away, so that nothing real comes in between.
+/// A friend of `test` who is not there and never was, so that nothing real comes
+/// in between, not even the end of a connection.
 fn absent_friend(test: &TestEngine, name: &str) -> DeviceId {
-    let friend = person(name);
-    accept(test, &friend, None);
-    let id = id_of(&friend);
-    friend.engine.close();
+    // As inviting somebody does.
+    let settings = test.engine.settings().unwrap();
+    test.engine.save_settings(udm_api::Settings { sharing_enabled: true, ..settings }).unwrap();
+    let id = DeviceId(ContentHash::of(name.as_bytes()).0);
+    friends::remember_device(test.inner(), id, Some(name), true).unwrap();
+    refresh(test.inner()).unwrap();
     id
 }
 

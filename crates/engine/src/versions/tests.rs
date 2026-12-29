@@ -225,7 +225,7 @@ fn a_shared_item_without_a_folder_has_versions_and_kept_ones_are_available() {
     t.inner().db.save_collection(&collection).unwrap();
     let alex = friend(&t, "Alex", 1, false);
     let offered = offer(&t, shared, &tree(3), &[alex]);
-    let listed = t.engine.versions(shared).unwrap();
+    let listed = t.compared(shared);
     assert_eq!(listed.len(), 1);
     assert_eq!(
         (listed[0].build, listed[0].is_current, listed[0].download_bytes),
@@ -343,7 +343,9 @@ fn what_can_be_collected_at_any_moment_is_not_shown_as_available() {
         .collect();
     let availability = || {
         t.inner().versions.forget();
-        version(&t, id, other).availability
+        let compared = t.compared(id).into_iter().find(|version| version.build == other).expect("listed");
+        assert_eq!(compared.download_bytes, Some(0));
+        compared.availability
     };
     // Stored for nobody, as between a version being dropped and the next
     // collection.
@@ -351,7 +353,6 @@ fn what_can_be_collected_at_any_moment_is_not_shown_as_available() {
         store.put(chunk, &blobs.read(chunk).unwrap()).unwrap();
     }
     store.flush().unwrap();
-    assert_eq!(version(&t, id, other).download_bytes, Some(0));
     assert_eq!(availability(), Availability::Unavailable);
     // Held by a download that may be given up.
     let transaction = TransactionId::new();

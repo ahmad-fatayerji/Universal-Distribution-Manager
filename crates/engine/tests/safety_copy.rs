@@ -42,7 +42,8 @@ fn info(t: &TestEngine, id: CollectionId, tree: &Tree) -> Option<VersionInfo> {
 
 #[track_caller]
 fn is_offline(t: &TestEngine, id: CollectionId, tree: &Tree) -> bool {
-    info(t, id, tree).is_some_and(|version| version.availability == Availability::Offline)
+    let versions = t.compared(id);
+    versions.iter().any(|version| version.build == build(tree) && version.availability == Availability::Offline)
 }
 
 /// What a launcher or an installer does: the folder holds `new` afterwards.
@@ -743,7 +744,7 @@ fn walk(seed: u64) {
         history.push((what, next, dice[2] % 4));
         let here = format!("seed {seed}, step {step}: {history:?}");
         let offline = |t: &TestEngine| {
-            let versions = t.engine.versions(id).unwrap();
+            let versions = t.compared(id);
             let there = versions.iter().filter(|version| version.availability == Availability::Offline);
             there.map(|there| (0..VERSIONS).find(|n| build(&version(*n)) == there.build).unwrap()).collect::<Vec<_>>()
         };

@@ -124,6 +124,17 @@ impl TestEngine {
         folder
     }
 
+    /// The versions of an item, once each has been compared with what is here. A
+    /// slow computer does that in the background, and shows no version as
+    /// available before. Not for versions without a file list here.
+    #[track_caller]
+    pub fn compared(&self, item: CollectionId) -> Vec<udm_api::VersionInfo> {
+        wait_for("the versions to be compared", || {
+            let versions = self.engine.versions(item).unwrap();
+            versions.iter().all(|version| version.download_bytes.is_some()).then_some(versions)
+        })
+    }
+
     /// The final state of a job.
     #[track_caller]
     pub fn finish(&self, job: JobId) -> JobState {

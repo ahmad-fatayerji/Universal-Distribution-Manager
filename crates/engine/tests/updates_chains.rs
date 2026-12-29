@@ -20,7 +20,7 @@ fn number(wanted: udm_core::BuildId) -> u64 {
 
 /// The versions besides the installed one that are shown as available offline.
 fn offline(t: &TestEngine, id: CollectionId) -> Vec<u64> {
-    let versions = t.engine.versions(id).unwrap();
+    let versions = t.compared(id);
     let kept = versions.iter().filter(|version| version.availability == Availability::Offline);
     kept.map(|version| number(version.build)).collect()
 }
