@@ -200,10 +200,14 @@ async fn an_invitation_is_created_and_copied(cx: &mut TestAppContext) {
     let app = open(cx, DemoState::Full).await;
     app.dialog(cx, Dialog::Invite { group: None });
     app.press(cx, "enter");
-    app.click(cx, "Copy invitation");
     let copied = cx.read_from_clipboard().and_then(|item| item.text()).expect("copied");
-    assert!(copied.starts_with("udm1") && copied.len() > 300, "{copied}");
-    assert!(app.shows(cx, "Copied"), "the button says so");
+    assert!(copied.contains("udm1") && copied.len() > 300, "{copied}");
+    assert!(copied.contains("Paste invitation"), "it says what to do with it: {copied}");
+    cx.write_to_clipboard(ClipboardItem::new_string("other".into()));
+    app.click(cx, "Copy again");
+    assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()), Some(copied));
+    app.click(cx, "Done");
+    assert!(!app.has_dialog(cx));
 }
 
 #[gpui_kit::test]
@@ -212,56 +216,57 @@ async fn an_invitation_that_cannot_be_made_can_be_tried_again(cx: &mut TestAppCo
     app.dialog(cx, Dialog::Invite { group: None });
     assert!(!app.tells_failure(cx));
     app.backend.set_mode(DemoState::Error);
-    app.click(cx, "Create invitation");
+    app.click(cx, "Copy invitation");
     assert!(app.tells_failure(cx), "what went wrong is in the dialog");
     app.backend.set_mode(DemoState::Full);
-    app.click(cx, "Create invitation");
-    assert!(app.shows(cx, "Copy invitation"));
+    app.click(cx, "Copy invitation");
+    assert!(app.shows(cx, "Copy again"));
 }
 
 #[gpui_kit::test]
 async fn an_invitation_is_shown_before_it_is_accepted(cx: &mut TestAppContext) {
     let app = open(cx, DemoState::Full).await;
     let friends = app.friends().len();
-    let toasts = app.toasts_from_before(cx);
     app.dialog(cx, Dialog::AcceptInvitation { text: Some("udm1-expired".into()) });
-    assert!(app.is_disabled(cx, "Accept invitation"), "it has expired");
+    assert!(app.shows(cx, "This invitation has expired"));
+    assert!(app.shows(cx, "Ask Morgan for a new one."));
+    assert!(!app.shows(cx, "Accept"), "it has expired");
     app.press(cx, "enter");
     app.finish_jobs(cx);
     assert_eq!(app.friends().len(), friends);
 
+    cx.write_to_clipboard(ClipboardItem::new_string("hello".into()));
     app.dialog(cx, Dialog::AcceptInvitation { text: None });
-    app.input(cx, "hello");
-    assert!(app.is_disabled(cx, "Accept invitation"), "nothing to accept");
+    assert!(app.shows(cx, "There is no invitation to paste"));
+    assert!(!app.shows(cx, "Accept"), "nothing to accept");
     cx.write_to_clipboard(ClipboardItem::new_string("  udm1-friend\n".into()));
-    app.click(cx, "Paste");
+    app.click(cx, "Try again");
+    assert!(app.shows(cx, "Morgan invites you"));
     assert_eq!(app.friends().len(), friends, "pasting accepts nothing");
-    app.click(cx, "Accept invitation");
+    app.click(cx, "Accept");
     assert!(app.shows(cx, "Stop waiting"), "the other side has to confirm");
+    assert!(app.shows(cx, "Morgan's PC has to have UDM open now."));
     app.finish_jobs(cx);
     assert_eq!(app.friends().len(), friends + 1);
-    assert_eq!(app.toasts(cx), toasts, "the dialog says it already");
-    app.press(cx, "enter");
-    assert!(!app.has_dialog(cx), "Enter presses Done");
+    assert!(!app.has_dialog(cx), "the window goes");
 }
 
 #[gpui_kit::test]
 async fn a_whole_chat_message_can_be_pasted_and_a_huge_one_changes_nothing(cx: &mut TestAppContext) {
     let app = open(cx, DemoState::Full).await;
     let own = app.backend.create_invitation(None, Role::Member).expect("made").text;
-    app.dialog(cx, Dialog::AcceptInvitation { text: None });
     let paste = |cx: &mut TestAppContext, text: String| {
         cx.write_to_clipboard(ClipboardItem::new_string(text));
-        app.click(cx, "Paste");
+        app.dialog(cx, Dialog::AcceptInvitation { text: None });
     };
-    // The field has one line, so that the words end up right beside it.
     paste(cx, format!("Paste invitation:\n{own}\nsee you"));
-    assert!(app.shows(cx, "This is your own invitation. Send it to a friend, it works on their PC."));
+    assert!(app.shows(cx, "This is your own invitation"));
+    assert!(app.shows(cx, "Send it to a friend, it works on their PC."));
     paste(cx, "udm1-friend ".repeat(1 << 18));
-    assert!(app.is_disabled(cx, "Accept invitation"));
-    assert!(!app.shows(cx, "This is your own invitation. Send it to a friend, it works on their PC."));
+    assert!(app.shows(cx, "There is no invitation to paste"));
+    assert!(!app.shows(cx, "Accept"));
     paste(cx, "Hello,\nudm1-friend\nbye".into());
-    assert!(!app.is_disabled(cx, "Accept invitation"));
+    assert!(app.shows(cx, "Accept"));
 }
 
 #[gpui_kit::test]
@@ -269,16 +274,17 @@ async fn an_invitation_that_is_not_for_oneself_cannot_be_accepted(cx: &mut TestA
     let app = open(cx, DemoState::Full).await;
     let own = app.backend.create_invitation(None, Role::Member).expect("made").text;
     let cases = [
-        (own.as_str(), "This is your own invitation. Send it to a friend, it works on their PC."),
-        ("udm1-robin", "You and Robin are friends already. There is nothing to accept."),
-        ("udm1-crew", "You are in Friday Crew already. There is nothing to accept."),
-        ("udm1-priya", "You have blocked Priya. Unblock them first to accept it."),
+        (own.as_str(), "This is your own invitation"),
+        ("udm1-robin", "You and Robin are friends already"),
+        ("udm1-crew", "You are in Friday Crew already"),
+        ("udm1-priya", "You have blocked Priya"),
     ];
     for (text, said) in cases {
         app.dialog(cx, Dialog::AcceptInvitation { text: Some(text.into()) });
         assert!(app.shows(cx, said), "{said}");
-        assert!(app.is_disabled(cx, "Accept invitation"), "{said}");
+        assert!(!app.shows(cx, "Accept"), "{said}");
     }
+    assert!(app.shows(cx, "Unblock…"), "the last one can be unblocked here");
 }
 
 #[gpui_kit::test]
@@ -339,10 +345,10 @@ async fn an_invitation_asks_for_a_role_only_in_a_group(cx: &mut TestAppContext) 
     let app = open(cx, DemoState::Full).await;
     app.dialog(cx, Dialog::Invite { group: None });
     assert!(!app.shows(cx, "Details: what they may do"), "friends have no roles");
-    app.click(cx, "Into the group Friday Crew");
+    let crew = app.backend.groups().expect("groups").remove(0).id;
+    app.dialog(cx, Dialog::Invite { group: Some(crew) });
     app.click(cx, "Details: what they may do");
     app.click(cx, "Publisher");
-    app.click(cx, "Create invitation");
     app.click(cx, "Copy invitation");
     let copied = cx.read_from_clipboard().and_then(|item| item.text()).expect("copied");
     let info = app.backend.inspect_invitation(&copied).expect("an invitation");

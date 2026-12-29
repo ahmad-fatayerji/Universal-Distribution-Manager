@@ -123,11 +123,6 @@ impl Notice {
         Self::new(id, Icons::Info, Tone::Info, title)
     }
 
-    /// Something has worked.
-    pub fn success(id: impl Into<ElementId>, title: impl Into<SharedString>) -> Self {
-        Self::new(id, Icons::CircleCheck, Tone::Success, title)
-    }
-
     fn new(id: impl Into<ElementId>, icon: Icons, tone: Tone, title: impl Into<SharedString>) -> Self {
         Self { id: id.into(), icon, tone, title: title.into(), text: None, actions: Vec::new() }
     }

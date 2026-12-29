@@ -1,23 +1,20 @@
-//! Inviting a friend, or somebody into a group: choose who and what they may
-//! do, then send the text the app made.
+//! Inviting a friend, or people into a group. The invitation goes to the
+//! clipboard and is never shown: nobody can read or type it.
 
 use std::sync::Arc;
 
-use gpui_kit::assets::IconName as Icons;
+use gpui_kit::TestSupportExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::radio::{Radio, RadioGroup};
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use udm_api::{Failure, GroupId, GroupInfo, Invitation, Role};
 
 use super::{DialogView, close_button};
-use crate::panels::people::sharing_is_off;
+use crate::flows::invitation::{self, Into as Whom};
 use crate::panels::people::words;
-use crate::store::{Loadable, Loaded, StoreEvent, run};
-use crate::theme::{TextRole as _, dp, tokens};
-use crate::ui::{
-    ButtonExt as _, Disclosure, ErrorNotice, Notice, SkeletonRows, answer_footer, dialog_body, dialog_part, hint,
-};
+use crate::store::{Loaded, StoreEvent, run};
+use crate::theme::{dp, tokens};
+use crate::ui::{ButtonExt as _, Disclosure, ErrorNotice, answer_footer, dialog_body, dialog_part, hint};
 
 pub struct InviteDialog {
     groups: Entity<Loaded<Arc<Vec<GroupInfo>>>>,
@@ -29,23 +26,14 @@ pub struct InviteDialog {
     invitation: Option<Invitation>,
     failure: Option<Failure>,
     creating: Option<Task<()>>,
-    copied: bool,
     primary: FocusHandle,
-    _subscriptions: Vec<Subscription>,
+    _subscription: Subscription,
 }
 
 impl InviteDialog {
     pub fn new(group: Option<GroupId>, _window: &mut Window, cx: &mut Context<Self>) -> Self {
         let groups = Loaded::new(cx, |b| b.groups().map(Arc::new), |event| matches!(event, StoreEvent::Sharing));
-        let store = crate::app::store(cx);
-        let _subscriptions = vec![
-            cx.observe(&groups, |_, _, cx| cx.notify()),
-            cx.subscribe(&store, |_, _, event: &StoreEvent, cx| {
-                if matches!(event, StoreEvent::Settings) {
-                    cx.notify();
-                }
-            }),
-        ];
+        let _subscription = cx.observe(&groups, |_, _, cx| cx.notify());
         Self {
             groups,
             group,
@@ -54,25 +42,29 @@ impl InviteDialog {
             invitation: None,
             failure: None,
             creating: None,
-            copied: false,
             primary: cx.focus_handle(),
-            _subscriptions,
+            _subscription,
         }
     }
 
+    /// Makes an invitation and puts it on the clipboard. It works once, so every
+    /// person gets one of their own.
     fn create(&mut self, cx: &mut Context<Self>) {
-        if self.invitation.is_some() || self.creating.is_some() {
+        if self.creating.is_some() {
             return;
         }
-        let (group, role) = (self.group, self.role);
+        let into = self.group.map_or(Whom::Friends, |group| Whom::Group(group, self.role));
         self.failure = None;
         self.creating = Some(run(
             cx,
-            move |b| b.create_invitation(group, role),
+            move |b| invitation::invite(b, into, None, None),
             |dialog, result, cx| {
                 dialog.creating = None;
                 match result {
-                    Ok(invitation) => dialog.invitation = Some(invitation),
+                    Ok(made) => {
+                        invitation::copy(&made, cx);
+                        dialog.invitation = Some(made);
+                    }
                     Err(failure) => dialog.failure = Some(failure),
                 }
                 cx.notify();
@@ -81,40 +73,79 @@ impl InviteDialog {
         cx.notify();
     }
 
-    fn copy(&mut self, cx: &mut Context<Self>) {
-        let Some(invitation) = &self.invitation else { return };
-        cx.write_to_clipboard(ClipboardItem::new_string(invitation.text.clone()));
-        self.copied = true;
-        cx.notify();
+    /// What may be chosen for them, in the group that is invited into.
+    fn roles(&self, cx: &App) -> &'static [Role] {
+        let groups = self.groups.read(cx).ready();
+        let group = groups.and_then(|groups| groups.iter().find(|group| Some(group.id) == self.group));
+        group.map_or(&[][..], |group| words::below(group.my_role))
+    }
+}
+
+impl DialogView for InviteDialog {
+    fn title(&self, _cx: &App) -> SharedString {
+        if self.group.is_some() { "Invite people" } else { "Invite someone" }.into()
     }
 
-    fn form(&self, groups: &[GroupInfo], cx: &mut Context<Self>) -> Div {
-        let manageable: Vec<&GroupInfo> = groups.iter().filter(|g| !words::below(g.my_role).is_empty()).collect();
-        let selected = match self.group {
-            None => Some(0),
-            Some(id) => manageable.iter().position(|group| group.id == id).map(|at| at + 1),
-        };
-        // Without a group of their own there is nothing to ask.
-        let only_friends = manageable.is_empty();
-        let targets: Vec<Option<GroupId>> =
-            std::iter::once(None).chain(manageable.iter().map(|group| Some(group.id))).collect();
-        let who = RadioGroup::vertical("who")
-            .gap(dp(0.0))
-            .selected_index(selected)
-            .on_change(cx.listener(move |dialog, at: &usize, _, cx| {
-                dialog.group = targets.get(*at).copied().flatten();
-                // What may be given is not the same in every group.
-                dialog.role = Role::Member;
-                cx.notify();
-            }))
-            .child(Radio::new("friend").label("A friend").py(dp(8.0)))
-            .children(manageable.iter().map(|group| {
-                Radio::new(SharedString::from(format!("group-{}", group.id)))
-                    .label(format!("Into the group {}", group.name))
-                    .py(dp(8.0))
+    fn holds_work(&self, _cx: &App) -> bool {
+        self.creating.is_some()
+    }
+
+    fn footer(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let failure = self.failure.clone().map(|failure| ErrorNotice::new("action-failed", failure));
+        if self.invitation.is_some() {
+            let again = Button::new("copy-again").caption("Copy again").on_click(cx.listener(|dialog, _, _, cx| {
+                if let Some(made) = &dialog.invitation {
+                    invitation::copy(made, cx);
+                }
             }));
-        let group = manageable.iter().find(|group| Some(group.id) == self.group);
-        let roles = group.map_or(&[][..], |group| words::below(group.my_role));
+            // The next person needs one of their own.
+            let next = self.group.is_some().then(|| {
+                Button::new("invite-next")
+                    .caption("Invite another")
+                    .loading(self.creating.is_some())
+                    .on_click(cx.listener(|dialog, _, _, cx| dialog.create(cx)))
+            });
+            let done = close_button("Done").primary().track_focus(&self.primary);
+            return answer_footer(failure, None, next.into_iter().chain([again, done]), cx);
+        }
+        let create = Button::new("copy")
+            .primary()
+            .caption("Copy invitation")
+            .loading(self.creating.is_some())
+            .main_off(self.creating.is_some(), &tokens(cx))
+            .track_focus(&self.primary)
+            .on_click(cx.listener(|dialog, _, _, cx| dialog.create(cx)));
+        answer_footer(failure, None, [close_button("Cancel"), create], cx)
+    }
+
+    fn confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.invitation {
+            Some(_) => gpui_kit::component::WindowExt::close_dialog(window, cx),
+            None => self.create(cx),
+        }
+    }
+
+    fn initial_focus(&self, _cx: &App) -> Option<FocusHandle> {
+        Some(self.primary.clone())
+    }
+}
+
+impl Render for InviteDialog {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let said = |id: &'static str, text: String| {
+            let label: SharedString = text.into();
+            div().id(id).role(gpui_kit::Role::Status).aria_label(label.clone()).child(label).test_support()
+        };
+        if let Some(made) = &self.invitation {
+            let until = words::day(made.expires).map_or_else(|| "it ends".to_string(), |day| day.to_string());
+            let text = format!("Copied. Paste it in a chat. It can be used once, until {until}, by whoever has it.");
+            return dialog_body().child(said("copied", text));
+        }
+        let body = dialog_body();
+        if self.group.is_none() {
+            return body.child(said("about", "Send it to a friend in a chat. They paste it into their UDM.".into()));
+        }
+        let roles = self.roles(cx);
         let may = RadioGroup::vertical("role")
             .gap(dp(4.0))
             .selected_index(roles.iter().position(|role| *role == self.role))
@@ -137,122 +168,12 @@ impl InviteDialog {
                 dialog.details = !dialog.details;
                 cx.notify();
             }));
-        div()
-            .flex()
-            .flex_col()
-            .gap(dp(16.0))
-            .map(|form| match only_friends {
-                true => form.child(hint("You get a text to send to a friend. No account is needed.", cx)),
-                false => form.child(dialog_part("Who are you inviting?", "Who are you inviting?").child(who)),
-            })
-            .when(!roles.is_empty(), |form| {
-                form.child(details)
-                    .when(open, |form| form.child(dialog_part("What may they do?", "What may they do?").child(may)))
-            })
-    }
-
-    fn result(&self, invitation: &Invitation, cx: &mut Context<Self>) -> Div {
-        let t = tokens(cx);
-        let expires = words::day(invitation.expires).map_or_else(|| "soon".to_string(), |day| format!("on {day}"));
-        div()
-            .flex()
-            .flex_col()
-            .gap(dp(12.0))
-            .child(div().child("Send this text to them, for example in a chat. They paste it into their UDM."))
-            .child(
-                div()
-                    .id("invitation-text")
-                    .role(gpui_kit::Role::Group)
-                    .aria_label(format!("Invitation text: {}", invitation.text))
-                    .p(dp(12.0))
-                    .rounded(dp(6.0))
-                    .bg(t.surface_sunken)
-                    .border_1()
-                    .border_color(t.border_strong)
-                    .text_support()
-                    .child(invitation.text.clone()),
-            )
-            .child(Notice::warning("treat-as-password", "Treat it like a password").text(format!(
-                "Whoever has this text can use it instead of them. It works once, and expires {expires}."
-            )))
-    }
-
-    fn sharing_off(&self, cx: &App) -> Option<Notice> {
-        let store = crate::app::store(cx);
-        sharing_is_off(cx).then(|| {
-            Notice::info("sharing-off", "Sharing is off")
-                .text("They cannot reach this PC until you turn it on.")
-                .action(Button::new("turn-on").caption("Turn on sharing").on_click(move |_, _, cx| {
-                    store.update(cx, |store, cx| store.change_settings(|s| s.sharing_enabled = true, cx));
-                }))
-        })
-    }
-}
-
-impl DialogView for InviteDialog {
-    fn title(&self, _cx: &App) -> SharedString {
-        "Invite someone".into()
-    }
-
-    fn holds_work(&self, _cx: &App) -> bool {
-        // An invitation is shown once.
-        self.creating.is_some() || (self.invitation.is_some() && !self.copied)
-    }
-
-    fn footer(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        if self.invitation.is_some() {
-            let copy = Button::new("copy")
-                .primary()
-                .icon(if self.copied { Icons::Check } else { Icons::Copy })
-                .caption(if self.copied { "Copied" } else { "Copy invitation" })
-                .track_focus(&self.primary)
-                .on_click(cx.listener(|dialog, _, _, cx| dialog.copy(cx)));
-            let done = self.copied.then_some("Copied. Now send it to them.");
-            return answer_footer(None, done, [close_button("Done"), copy], cx);
-        }
-        let create = Button::new("create")
-            .primary()
-            .caption("Create invitation")
-            .loading(self.creating.is_some())
-            .main_off(self.groups.read(cx).ready().is_none(), &tokens(cx))
-            .track_focus(&self.primary)
-            .on_click(cx.listener(|dialog, _, _, cx| dialog.create(cx)));
-        answer_footer(
-            self.failure.clone().map(|failure| ErrorNotice::new("action-failed", failure)),
-            None,
-            [close_button("Cancel"), create],
-            cx,
-        )
-    }
-
-    fn confirm(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        match self.invitation {
-            Some(_) => self.copy(cx),
-            None => self.create(cx),
-        }
-    }
-
-    fn initial_focus(&self, _cx: &App) -> Option<FocusHandle> {
-        Some(self.primary.clone())
-    }
-}
-
-impl Render for InviteDialog {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let body = match &self.invitation {
-            Some(invitation) => self.result(&invitation.clone(), cx),
-            None => match self.groups.read(cx).value().clone() {
-                Loadable::Loading => div().child(SkeletonRows::new(2)),
-                Loadable::Failed(failure) => {
-                    let groups = self.groups.clone();
-                    div().child(
-                        ErrorNotice::new("invite-groups", failure)
-                            .on_retry(move |_, cx| groups.update(cx, |groups, cx| groups.reload(cx))),
-                    )
-                }
-                Loadable::Ready(groups) => self.form(&groups, cx),
-            },
-        };
-        dialog_body().child(body).children(self.sharing_off(cx))
+        body.child(said(
+            "about",
+            "People in the group see who else is in it, and may get what is offered to it.".into(),
+        ))
+        .child(said("once", "Send it to one person in a chat. The next one needs a new invitation.".into()))
+        .child(details)
+        .children(open.then(|| dialog_part("What may they do?", "What may they do?").child(may)))
     }
 }

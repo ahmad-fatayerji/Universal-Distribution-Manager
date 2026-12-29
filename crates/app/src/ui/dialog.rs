@@ -1,6 +1,7 @@
 //! What every dialog is made of, so that the flows and the dialogs about people
 //! and versions look alike.
 
+use gpui_kit::TestSupportExt as _;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::dialog::{Dialog, DialogEntrance};
 use gpui_kit::*;
@@ -29,8 +30,18 @@ pub fn dialog_frame(dialog: Dialog, holds_work: bool, window: &Window, cx: &App)
 }
 
 /// "Add folder", "Go back to V1.4.0"
-pub fn dialog_title(title: impl Into<SharedString>) -> Div {
-    div().flex_1().min_w_0().text_page_title().child(title.into())
+pub fn dialog_title(title: impl Into<SharedString>) -> impl IntoElement {
+    let title: SharedString = title.into();
+    div()
+        .id("dialog-title")
+        .role(Role::Heading)
+        .aria_level(1)
+        .aria_label(title.clone())
+        .flex_1()
+        .min_w_0()
+        .text_page_title()
+        .child(title)
+        .test_support()
 }
 
 /// The column of a dialog's body.

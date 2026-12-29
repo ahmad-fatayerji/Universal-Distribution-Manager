@@ -31,35 +31,34 @@ fn wait_to_see(app: &Real, cx: &mut TestAppContext, label: &str) {
     });
 }
 
-/// The text of an invitation made in the open dialog.
+/// The invitation made in the open dialog, as it was copied.
 fn invitation(app: &Real, cx: &mut TestAppContext) -> String {
-    wait_for_button(app, cx, "Create invitation");
-    app.click(cx, "Create invitation");
     wait_for_button(app, cx, "Copy invitation");
     app.click(cx, "Copy invitation");
+    wait_to_see(app, cx, "Copy again");
     let copied = cx.read_from_clipboard().and_then(|item| item.text()).expect("copied");
     app.click(cx, "Done");
     copied
 }
 
-/// Pastes the invitation, accepts it and waits for the end that says `accepted`.
+/// Pastes the invitation, accepts it and waits until the window has gone.
 #[track_caller]
-fn accept(app: &Real, cx: &mut TestAppContext, text: &str, accepted: &str) {
+fn accept(app: &Real, cx: &mut TestAppContext, text: &str) {
     cx.write_to_clipboard(ClipboardItem::new_string(text.into()));
     app.dialog(cx, Dialog::AcceptInvitation { text: None });
-    app.click(cx, "Paste");
-    wait_for_button(app, cx, "Accept invitation");
-    app.click(cx, "Accept invitation");
-    wait_to_see(app, cx, accepted);
-    app.click(cx, "Done");
+    wait_for_button(app, cx, "Accept");
+    app.click(cx, "Accept");
+    wait(app, cx, "the connection", |app, cx| {
+        cx.executor().advance_clock(Duration::from_millis(100));
+        !app.has_dialog(cx)
+    });
 }
 
 /// Ada invites Ben, who accepts.
 fn befriend(ada: (&Real, &mut TestAppContext), ben: (&Real, &mut TestAppContext)) {
     ada.0.dialog(ada.1, Dialog::Invite { group: None });
     let text = invitation(ada.0, ada.1);
-    let accepted = "Accepted. You and Ada are now friends. What Ada shares appears under Shared with you.";
-    accept(ben.0, ben.1, &text, accepted);
+    accept(ben.0, ben.1, &text);
 }
 
 /// Shares the folder with Ben for the first time, or once more.
@@ -180,8 +179,7 @@ async fn a_group_changes_its_owner_before_the_first_one_leaves(
     hers.click(ada_cx, "Details: what they may do");
     hers.click(ada_cx, "Publisher");
     let text = invitation(&hers, ada_cx);
-    let accepted = "Accepted. You joined Crew. What Ada and the others share appears under Shared with you.";
-    accept(&his, ben_cx, &text, accepted);
+    accept(&his, ben_cx, &text);
 
     let group = ada.engine.groups().expect("groups")[0].id;
     hers.dialog(ada_cx, Dialog::Group { id: Some(group) });
