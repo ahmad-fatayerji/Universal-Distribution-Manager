@@ -150,6 +150,7 @@ pub fn version(item: u8, n: u8, title: Option<&str>, full_size: u64) -> VersionI
         conflicts: Vec::new(),
         is_current: false,
         relationship: Relationship::Unknown,
+        order_from: None,
         channel: None,
         peers: Vec::new(),
         availability: Availability::Offline,
@@ -185,8 +186,10 @@ fn offered(mut v: VersionInfo, peers: &[u8], download: u64) -> VersionInfo {
     v
 }
 
+/// The order comes from Robin, who has released them.
 fn related(mut v: VersionInfo, relationship: Relationship) -> VersionInfo {
     v.relationship = relationship;
+    v.order_from = matches!(relationship, Relationship::Newer(_) | Relationship::Older(_)).then(|| peer(1).name);
     v
 }
 
@@ -200,7 +203,7 @@ fn with_history(mut versions: Vec<VersionInfo>) -> Vec<VersionInfo> {
         let day = CalendarDate::from_unix(latest - i64::from(week) * 7 * DAY).expect("sample dates are valid");
         let mut version = version(2, week + 1, Some(&name), size);
         version.dates.released = Some(resolved(day, Confidence::Official));
-        version.relationship = Relationship::Older(RelationBasis::ReleaseHistory);
+        version = related(version, Relationship::Older(RelationBasis::ReleaseHistory));
         if week > 3 {
             return offered(version, &[1], 40 * GB);
         }

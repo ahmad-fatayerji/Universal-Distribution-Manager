@@ -386,6 +386,7 @@ fn offer_waiting(test: &TestEngine, item: CollectionId, invitation: InvitationId
         build: build_of(test, item),
         audience: Vec::new(),
         invitation: Some(invitation),
+        follows: Vec::new(),
         text: None,
         allow_uploads: true,
     };
@@ -667,6 +668,7 @@ fn offer_to(test: &TestEngine, item: CollectionId, audience: Audience) -> OfferI
         build,
         audience: vec![audience],
         invitation: None,
+        follows: Vec::new(),
         text: None,
         allow_uploads: true,
     };
@@ -1025,6 +1027,7 @@ fn there_is_room_for_a_new_offer_once_an_old_one_is_answered() {
         build,
         audience: vec![to_friend(sam)],
         invitation: None,
+        follows: Vec::new(),
         text: None,
         allow_uploads: true,
     };

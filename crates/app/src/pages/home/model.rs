@@ -2,12 +2,12 @@
 //! drawn.
 
 use udm_api::{
-    BuildId, CollectionId, IncomingOffer, IncomingState, ItemStatus, JobInfo, JobKind, JobState, LibraryItem, OfferId,
-    PeerRef, Presence, Relationship, UNKNOWN_VERSION, UpdateSource, VersionInfo, peer_names,
+    BuildId, CollectionId, IncomingOffer, IncomingState, ItemDetail, ItemStatus, JobInfo, JobKind, JobState,
+    LibraryItem, OfferId, PeerRef, Presence, Relationship, UNKNOWN_VERSION, UpdateSource, VersionInfo, peer_names,
 };
 
 use crate::pages::friend_lines::{getting, on_home};
-use crate::pages::item::{Doing, files_here, is_change, is_for};
+use crate::pages::item::{Doing, files_here, is_change, is_for, is_own_writing, verbs};
 use crate::store::People;
 
 /// Longer names of versions do not fit on the button.
@@ -51,8 +51,28 @@ pub struct World<'a> {
     pub people: Option<&'a People>,
     /// Offers whose end was already seen on the page of their folder.
     pub seen: &'a [OfferId],
-    /// The launcher, if it says that it has updated the folder.
-    pub updated_by: Option<&'a str>,
+    /// What has changed in the folder, once that is read.
+    pub changed: Option<&'a Changed>,
+}
+
+/// Why a folder is not as it was recorded. A launcher is only named where it says
+/// so itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Changed {
+    UpdatedBy(String),
+    /// A program has only written what it writes for itself, which is no news.
+    OwnFiles,
+    Files,
+}
+
+impl Changed {
+    pub fn of(detail: &ItemDetail) -> Self {
+        match detail.changes.as_ref().and_then(|changes| changes.updated_by.clone()) {
+            Some(launcher) => Self::UpdatedBy(launcher),
+            None if is_own_writing(detail) => Self::OwnFiles,
+            None => Self::Files,
+        }
+    }
 }
 
 /// The one thing to do from a row.
@@ -63,6 +83,8 @@ pub enum Action {
         source: UpdateSource,
         label: String,
         name: String,
+        /// The label without the name of the version.
+        short: &'static str,
     },
     /// The page of that folder says first where it goes.
     Choose {
@@ -86,7 +108,7 @@ impl Action {
     /// Without the name of the version on the button.
     pub fn short(mut self) -> Self {
         match &mut self {
-            Self::Get { label, .. } => *label = "Get it".into(),
+            Self::Get { label, short, .. } => *label = (*short).into(),
             Self::Choose { label, .. } => *label = "Get it…".into(),
             Self::Recover | Self::Find => {}
         }
@@ -144,6 +166,7 @@ impl Said {
 struct Coming<'a> {
     build: BuildId,
     title: Option<&'a str>,
+    relationship: Relationship,
     from: Vec<&'a PeerRef>,
     /// The folder it is offered for, if this one only looks like it.
     elsewhere: Option<CollectionId>,
@@ -158,10 +181,12 @@ fn coming<'a>(item: &'a LibraryItem, world: &World<'a>) -> Option<Coming<'a>> {
     let known = |build: BuildId| world.versions.iter().find(|version| version.build == build);
     let has = |build: BuildId| known(build).is_some_and(|version| version.is_current);
     let offers = world.people.map_or(&[][..], |people| &people.incoming);
+    let order = |offer: &IncomingOffer| {
+        known(offer.version.build).map_or(offer.version.relationship, |version| version.relationship)
+    };
     let offered = offers.iter().filter(|offer| {
         let is_open = matches!(offer.state, IncomingState::Open | IncomingState::Getting);
-        let order = known(offer.version.build).map_or(offer.version.relationship, |version| version.relationship);
-        is_open && is_for(offer, item) && !is_older(order) && !has(offer.version.build)
+        is_open && is_for(offer, item) && !is_older(order(offer)) && !has(offer.version.build)
     });
     if let Some(offer) = offered.max_by_key(|offer| offer.received) {
         let known = known(offer.version.build);
@@ -169,6 +194,7 @@ fn coming<'a>(item: &'a LibraryItem, world: &World<'a>) -> Option<Coming<'a>> {
         return Some(Coming {
             build: offer.version.build,
             title: offer.version.title.as_deref(),
+            relationship: order(offer),
             from: std::iter::once(&offer.from).chain(others).collect(),
             elsewhere: (offer.item != item.id).then_some(offer.item),
             here: known.is_some_and(files_here),
@@ -187,6 +213,7 @@ fn coming<'a>(item: &'a LibraryItem, world: &World<'a>) -> Option<Coming<'a>> {
     Some(Coming {
         build: version.build,
         title: version.title.as_deref(),
+        relationship: *relationship,
         from: known.into_iter().flat_map(|version| &version.peers).collect(),
         elsewhere: None,
         here,
@@ -194,16 +221,12 @@ fn coming<'a>(item: &'a LibraryItem, world: &World<'a>) -> Option<Coming<'a>> {
 }
 
 /// The button for a version: its name if that fits, and all of it for a screen
-/// reader. `more` is there if its page comes first.
-fn get_words(verb: &str, title: Option<&str>, more: &str) -> (String, String) {
-    let (whole, short) = match verb {
-        "Get" => ("Get", "Get it"),
-        _ => ("Update to", "Update"),
-    };
-    let name = format!("{whole} {}", title.unwrap_or("it"));
+/// reader.
+fn get_words((verb, alone): (&str, &str), title: Option<&str>) -> (String, String) {
+    let name = format!("{verb} {}", title.unwrap_or("it"));
     match title {
-        Some(title) if title.chars().count() <= BUTTON_NAME => (format!("{name}{more}"), name),
-        _ => (format!("{short}{more}"), name),
+        Some(title) if title.chars().count() <= BUTTON_NAME => (name.clone(), name),
+        _ => (alone.into(), name),
     }
 }
 
@@ -218,13 +241,15 @@ fn offer_of(item: &LibraryItem, coming: Coming) -> (Option<Who>, Option<Action>)
     }
     let action = match coming.elsewhere {
         Some(item) => {
-            let (label, name) = get_words("Get", coming.title, "…");
-            Action::Choose { item, label, name }
+            // Its page comes first.
+            let (label, name) = get_words(verbs(Relationship::Unknown, false), coming.title);
+            Action::Choose { item, label: format!("{label}…"), name }
         }
         None => {
-            let (label, name) = get_words(if coming.here { "Update" } else { "Get" }, coming.title, "");
+            let words = verbs(coming.relationship, coming.here);
+            let (label, name) = get_words(words, coming.title);
             let source = UpdateSource::Version { item: item.id, build: coming.build };
-            Action::Get { source, label, name }
+            Action::Get { source, label, name, short: words.1 }
         }
     };
     (nearest.filter(|_| !coming.here).map(|peer| Who::Has((*peer).clone())), Some(action))
@@ -326,16 +351,13 @@ pub fn said(item: &LibraryItem, job: Option<&JobInfo>, world: &World) -> Said {
     if item.status == ItemStatus::Preparing {
         return Said::quiet("Not read yet");
     }
-    let changed = item.status == ItemStatus::ChangedLocally;
-    let second = match (changed, item.origin.as_deref(), news()) {
-        (true, _, _) if world.updated_by.is_some() => {
-            with(&format!("updated by {}", world.updated_by.unwrap_or_default()))
-        }
-        (true, Some(launcher), _) => with(&format!("probably updated by {launcher}")),
-        (true, None, _) => with("files changed"),
-        (false, _, Some(news)) => with(&news),
-        (false, ..) if installed.is_none() && item.file_count == 0 => "Nothing downloaded yet".into(),
-        (false, ..) => installed.unwrap_or(UNKNOWN_VERSION).into(),
+    let changed = world.changed.filter(|_| item.status == ItemStatus::ChangedLocally);
+    let second = match (changed, news()) {
+        (Some(Changed::UpdatedBy(launcher)), _) => with(&format!("updated by {launcher}")),
+        (Some(Changed::Files), _) => with("files changed"),
+        (_, Some(news)) => with(&news),
+        _ if installed.is_none() && item.file_count == 0 => "Nothing downloaded yet".into(),
+        _ => installed.unwrap_or(UNKNOWN_VERSION).into(),
     };
     let coming = coming(item, world);
     let next = coming.as_ref().map(|coming| coming.build);
@@ -387,7 +409,7 @@ mod tests {
     };
     use udm_core::version::RelationBasis;
 
-    use super::{Action, People, Relationship, Who, World, not_here, order, said};
+    use super::{Action, Changed, People, Relationship, Who, World, not_here, order, said};
     use crate::cli::DemoState;
     use crate::demo::DemoBackend;
 
@@ -470,11 +492,14 @@ mod tests {
         let plain = said(&folder, None, &nobody);
         assert_eq!((plain.second.as_str(), plain.urgent, plain.action), ("V2", false, None));
         folder.status = ItemStatus::ChangedLocally;
-        assert_eq!(said(&folder, None, &nobody).second, "V2, files changed");
         folder.origin = Some("Steam".into());
-        assert_eq!(said(&folder, None, &nobody).second, "V2, probably updated by Steam");
-        let told = World { updated_by: Some("Steam"), ..World::default() };
-        assert_eq!(said(&folder, None, &told).second, "V2, updated by Steam");
+        let line = |changed: Option<Changed>| {
+            said(&folder, None, &World { changed: changed.as_ref(), ..World::default() }).second
+        };
+        assert_eq!(line(None), "V2", "nothing is said before it is known");
+        assert_eq!(line(Some(Changed::Files)), "V2, files changed");
+        assert_eq!(line(Some(Changed::UpdatedBy("Steam".into()))), "V2, updated by Steam");
+        assert_eq!(line(Some(Changed::OwnFiles)), "V2", "it has only been played");
         folder.status = ItemStatus::NeedsRecovery;
         assert_eq!(said(&folder, None, &nobody).action, Some(Action::Recover));
         assert!(said(&folder, None, &nobody).urgent);
@@ -526,7 +551,7 @@ mod tests {
             _ => None,
         };
         folder.status = offered(Some("V3"), Relationship::Newer(RelationBasis::ReleaseHistory));
-        assert_eq!(get(&folder, &world), Some(("Get V3".into(), "Get V3".into())));
+        assert_eq!(get(&folder, &world), Some(("Update to V3".into(), "Update to V3".into())));
         assert_eq!(get(&folder, &World::default()), None, "without sharing nobody can send it");
         folder.status = offered(Some("The long winter update"), Relationship::Unknown);
         assert_eq!(get(&folder, &world), Some(("Get it".into(), "Get The long winter update".into())));

@@ -617,7 +617,16 @@ impl NewPatchPage {
     fn offer_to(&self, who: &PeerRef, window: &mut Window, cx: &mut App) {
         let Some((item, build)) = self.offered(cx) else { return };
         let (audience, to) = (vec![Audience::Friend { id: who.id, name: who.name.clone() }], who.id);
-        let request = OfferRequest { item, build, audience, invitation: None, text: None, allow_uploads: true };
+        // An order that is known goes along by itself; here nobody is asked for one.
+        let request = OfferRequest {
+            item,
+            build,
+            audience,
+            invitation: None,
+            follows: Vec::new(),
+            text: None,
+            allow_uploads: true,
+        };
         perform_then(
             window,
             cx,

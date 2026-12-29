@@ -76,8 +76,15 @@ fn the_text_of_an_invitation_is_readable_nowhere_and_is_dropped_once_it_is_over(
     let group = alex.engine.create_group("Crew").unwrap();
     let [used, open] = [(); 2].map(|()| alex.engine.create_invitation(None, Role::Member).unwrap());
     let into_group = alex.engine.create_invitation(Some(group), Role::Member).unwrap();
-    let request =
-        OfferRequest { item, build, audience: Vec::new(), invitation: Some(used.id), text: None, allow_uploads: true };
+    let request = OfferRequest {
+        item,
+        build,
+        audience: Vec::new(),
+        invitation: Some(used.id),
+        follows: Vec::new(),
+        text: None,
+        allow_uploads: true,
+    };
     alex.engine.offer(request).unwrap();
     assert!(!format!("{used:?} {:?}", alex.engine.invitations().unwrap()).contains("udm1"));
     for text in [&used.text, &open.text] {

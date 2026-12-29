@@ -77,12 +77,22 @@ fn order_sentence(relationship: Relationship) -> Option<&'static str> {
     }
 }
 
+/// What getting a version is called, before its name and alone. That it is an
+/// update is only said if it is known to be newer.
+pub(crate) fn verbs(relationship: Relationship, here: bool) -> (&'static str, &'static str) {
+    match relationship {
+        Relationship::Newer(_) => ("Update to", "Update"),
+        _ if here => ("Switch to", "Switch"),
+        _ => ("Get", "Get it"),
+    }
+}
+
 /// What the button says, and all of what it stands for.
-pub(in super::super) fn get_label(version: &VersionInfo, verb: &str, on: &str) -> (String, String) {
-    let whole = format!("{verb} {on}{}", version.title());
+pub(in super::super) fn get_label(version: &VersionInfo, (verb, alone): (&str, &str)) -> (String, String) {
+    let whole = format!("{verb} {}", version.title());
     match &version.title {
         Some(title) if title.chars().count() <= BUTTON_NAME => (whole.clone(), whole),
-        _ => (format!("{verb} it"), whole),
+        _ => (alone.into(), whole),
     }
 }
 
@@ -121,8 +131,7 @@ pub(in super::super) fn refuse_button(alone: bool, cx: &App) -> Button {
 }
 
 impl ItemPage {
-    /// `leads` while the installed piece has the main button.
-    pub(super) fn available(&self, scene: &Scene, next: Next, leads: bool, cx: &mut Context<Self>) -> (Lines, bool) {
+    pub(super) fn available(&self, scene: &Scene, next: Next, cx: &mut Context<Self>) -> (Lines, bool) {
         let id: CollectionId = scene.item.id;
         let Next { version, offer, elsewhere } = next;
         let here = !elsewhere && files_here(version);
@@ -158,19 +167,14 @@ impl ItemPage {
             lines = lines.note(text);
         }
 
-        let (verb, on) = match (here, version.relationship) {
-            (false, _) => ("Get", ""),
-            (true, Relationship::Newer(_)) => ("Update", "to "),
-            (true, _) => ("Switch", "to "),
-        };
-        let (mut text, spoken) = get_label(version, verb, on);
+        let (mut text, spoken) = get_label(version, verbs(version.relationship, here));
         if elsewhere {
             text.push('…');
         }
         let build = version.build;
         let offered_as = offer.map(|offer| offer.item).filter(|_| elsewhere);
         let get = (!offline && version.availability != Availability::Unavailable).then(|| {
-            let button = match leads || turned_down {
+            let button = match turned_down {
                 true => neutral_button("get-next", text),
                 false => main_button("get-next", text),
             };

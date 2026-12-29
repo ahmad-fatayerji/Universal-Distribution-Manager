@@ -35,8 +35,15 @@ fn a_new_offer_replaces_the_one_to_the_same_people_and_can_be_taken_back() {
     let item = meridian(&backend);
     let old = backend.offers().unwrap()[0].clone();
     let build = backend.item(item).unwrap().versions.iter().find(|version| version.is_current).unwrap().build;
-    let request =
-        OfferRequest { item, build, audience: old.audience, invitation: None, text: None, allow_uploads: true };
+    let request = OfferRequest {
+        item,
+        build,
+        audience: old.audience,
+        invitation: None,
+        follows: Vec::new(),
+        text: None,
+        allow_uploads: true,
+    };
     let id = backend.offer(request).unwrap();
     let offers = backend.offers().unwrap();
     assert!(offers.iter().any(|offer| offer.id == id) && offers.iter().all(|offer| offer.id != old.id));

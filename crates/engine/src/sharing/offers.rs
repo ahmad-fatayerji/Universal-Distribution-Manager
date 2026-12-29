@@ -105,7 +105,12 @@ pub(super) fn offer(engine: &Arc<Inner>, request: OfferRequest) -> Result<OfferI
         if !records.received.contains(&collection) {
             records.own.insert(collection);
         }
+        records.last_shared.insert(collection, request.build);
     })?;
+    refresh(engine)?;
+    // Before anybody hears of the offer, so that they never read it without.
+    let follows = publish::confirm_order(engine, collection, request.build, &request.follows)?;
+    publish::sign_order(engine, collection, request.build, &follows)?;
     let current = facts(engine)?;
     let covered: BTreeSet<DeviceId> = audience.iter().flat_map(|to| to.people(&current)).collect();
     let sent = Sent {

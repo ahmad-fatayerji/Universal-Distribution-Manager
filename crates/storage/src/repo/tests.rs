@@ -565,6 +565,8 @@ fn a_collection_goes_on_under_the_id_of_a_shared_one_with_everything_it_has() {
     let owners = [crate::Owner::Version { collection: new, build: build(1) }, crate::Owner::ProfileOriginals(new)];
     assert!(store.freed_by_releasing(&owners, &[]).unwrap() > 0, "they belong to the new id now");
 
+    db.withdraw_order_by(new, friend).unwrap();
+    assert_eq!(db.claims(new, build(1)).unwrap().len(), 3, "what versions are called has nothing to do with it");
     db.withdraw_statements_by(new, friend).unwrap();
     let left = db.claims(new, build(1)).unwrap();
     assert_eq!(left.len(), 2, "own statements and releases stay");

@@ -181,7 +181,8 @@ pub trait Backend: Send + Sync + 'static {
     fn remove_friend(&self, device: DeviceId) -> Result<()>;
     fn set_blocked(&self, device: DeviceId, blocked: bool) -> Result<()>;
     /// Exactly what would become visible to whom, before anything is shared.
-    fn preview_share(&self, id: CollectionId) -> Result<SharePreview>;
+    /// `None` is the installed version.
+    fn preview_share(&self, id: CollectionId, build: Option<BuildId>) -> Result<SharePreview>;
     /// "Share my version". Adds to those who have access already; only
     /// [`Self::stop_sharing`] takes access away.
     fn share(&self, request: ShareRequest) -> Result<JobId>;

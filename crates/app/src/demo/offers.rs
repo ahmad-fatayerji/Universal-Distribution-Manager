@@ -188,6 +188,12 @@ impl State {
             self.check_waits(invitation)?;
         }
         let version = self.version_here(request.item, request.build)?.label();
+        for &before in &request.follows {
+            match self.relate_versions(request.item, request.build, RelationChoice::Newer, before) {
+                Err(error) if error.kind() != ErrorKind::Conflict => return Err(error),
+                _ => {}
+            }
+        }
         let name = self.items[self.index(request.item)?].info.name.clone();
         let mut people: Vec<PeerRef> = Vec::new();
         for audience in &request.audience {

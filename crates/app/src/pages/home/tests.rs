@@ -19,9 +19,16 @@ fn row(app: &App, cx: &mut TestAppContext, folder: &str) -> String {
 }
 
 #[gpui_kit::test]
+async fn a_game_that_only_saved_its_own_files_is_as_usual(cx: &mut TestAppContext) {
+    let app = calm(cx).await;
+    assert_eq!(row(&app, cx, "Skyline Racers"), "Skyline Racers, Season 3, 64 GB");
+    assert!(row(&app, cx, "Team Templates").contains("files changed"));
+}
+
+#[gpui_kit::test]
 async fn getting_a_version_from_home_stays_there(cx: &mut TestAppContext) {
     let app = calm(cx).await;
-    app.click(cx, "Get Milestone 12 from Robin");
+    app.click(cx, "Update to Milestone 12 from Robin");
     app.advance(cx, 3.0);
     assert!(matches!(app.open_dialog(cx), Some(Dialog::Decide(_))), "the old version would be lost");
     app.click(cx, "Update");
@@ -36,14 +43,14 @@ async fn getting_a_version_from_home_stays_there(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 async fn a_comparison_can_be_stopped_and_goes_on_where_the_folder_is_opened(cx: &mut TestAppContext) {
     let app = calm(cx).await;
-    app.click(cx, "Get Milestone 12 from Robin");
+    app.click(cx, "Update to Milestone 12 from Robin");
     assert!(row(&app, cx, "Orbital Sandbox").contains("Comparing"));
     app.click(cx, "Cancel work on Orbital Sandbox");
     app.advance(cx, 5.0);
     assert!(!app.has_dialog(cx), "nothing is asked any more");
     assert!(row(&app, cx, "Orbital Sandbox").contains("Milestone 11"));
 
-    app.click(cx, "Get Milestone 12 from Robin");
+    app.click(cx, "Update to Milestone 12 from Robin");
     let compared = row(&app, cx, "Orbital Sandbox");
     app.click(cx, &compared);
     assert!(matches!(app.place(cx), Place::Folder { .. }));
@@ -54,7 +61,7 @@ async fn a_comparison_can_be_stopped_and_goes_on_where_the_folder_is_opened(cx: 
 #[gpui_kit::test]
 async fn a_question_waits_until_home_is_in_front_again(cx: &mut TestAppContext) {
     let app = calm(cx).await;
-    app.click(cx, "Get Milestone 12 from Robin");
+    app.click(cx, "Update to Milestone 12 from Robin");
     app.go(cx, Place::Activity);
     app.advance(cx, 5.0);
     assert!(!app.has_dialog(cx), "nothing pops up over another page");

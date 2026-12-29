@@ -6,6 +6,11 @@
 //!
 //! A bundle is complete: it replaces whatever the same device said about the
 //! same collection in an older one, which is how a statement is withdrawn.
+//!
+//! Whoever is offered nothing but one version gets an *order* instead: how that
+//! version compares with others. It replaces the older statements about the order
+//! only, so what the versions are called, which came with the offers, stays.
+//!
 //! Ignore a bundle whose `issued_unix` is not later than the one already held,
 //! or somebody could bring withdrawn statements back by repeating an old one.
 
@@ -30,6 +35,14 @@ const BUNDLE: RecordType = RecordType {
     what: "shared version information",
 };
 
+/// An app from before it takes it for a damaged bundle and leaves all as it is.
+const ORDER: RecordType = RecordType {
+    magic: *b"UDMORDER",
+    context: "udm version order v1",
+    max_bytes: BUNDLE.max_bytes,
+    what: "the order of shared versions",
+};
+
 #[derive(Debug, Serialize, Deserialize)]
 struct Body {
     collection: CollectionId,
@@ -49,6 +62,8 @@ pub struct ReceivedMetadata {
     pub from: DeviceId,
     /// By the sender's clock. Orders the bundles of one device.
     pub issued_unix: i64,
+    /// It is complete about the order only and says nothing else.
+    pub order_only: bool,
     pub claims: Vec<VersionClaim>,
     pub relations: Vec<BuildRelation>,
 }
@@ -59,6 +74,27 @@ impl MetadataBundle {
     /// history, are left out: releases travel as releases. Refuses what a
     /// recipient would refuse.
     pub fn sign(
+        identity: &Identity,
+        collection: CollectionId,
+        claims: &[VersionClaim],
+        relations: &[BuildRelation],
+        now_unix: i64,
+    ) -> Result<SignedBytes> {
+        Self::sign_as(&BUNDLE, identity, collection, claims, relations, now_unix)
+    }
+
+    /// The same for what this device says about the order alone.
+    pub fn sign_order(
+        identity: &Identity,
+        collection: CollectionId,
+        relations: &[BuildRelation],
+        now_unix: i64,
+    ) -> Result<SignedBytes> {
+        Self::sign_as(&ORDER, identity, collection, &[], relations, now_unix)
+    }
+
+    fn sign_as(
+        record: &RecordType,
         identity: &Identity,
         collection: CollectionId,
         claims: &[VersionClaim],
@@ -78,7 +114,7 @@ impl MetadataBundle {
             .collect();
         check_counts(claims.len(), relations.len())?;
         claims.iter().try_for_each(check_texts)?;
-        BUNDLE.sign(identity, &Body { collection, from, issued_unix: now_unix, claims, relations })
+        record.sign(identity, &Body { collection, from, issued_unix: now_unix, claims, relations })
     }
 
     /// Verifies a bundle and keeps what concerns builds in `held`. A bundle that
@@ -86,8 +122,13 @@ impl MetadataBundle {
     /// are cut back to it, so that nobody can make a statement permanently the
     /// most recent one.
     pub fn receive(signed: &SignedBytes, held: &HashSet<BuildId>, now_unix: i64) -> Result<ReceivedMetadata> {
-        let body: Body = BUNDLE.open(signed)?;
-        require_signer(signed, body.from, BUNDLE.what)?;
+        let order_only = signed.payload.starts_with(&ORDER.magic);
+        let record = if order_only { &ORDER } else { &BUNDLE };
+        let body: Body = record.open(signed)?;
+        require_signer(signed, body.from, record.what)?;
+        if order_only && !body.claims.is_empty() {
+            return Err(Error::malformed("the order of shared versions says more than that"));
+        }
         check_counts(body.claims.len(), body.relations.len())?;
         if body.issued_unix > now_unix.saturating_add(CLOCK_SLACK) {
             return Err(Error::malformed("shared version information is dated in the future"));
@@ -118,7 +159,8 @@ impl MetadataBundle {
                 relations.push(BuildRelation { recorded_unix, ..relation });
             }
         }
-        Ok(ReceivedMetadata { collection: body.collection, from, issued_unix: body.issued_unix, claims, relations })
+        let (collection, issued_unix) = (body.collection, body.issued_unix);
+        Ok(ReceivedMetadata { collection, from, issued_unix, order_only, claims, relations })
     }
 }
 

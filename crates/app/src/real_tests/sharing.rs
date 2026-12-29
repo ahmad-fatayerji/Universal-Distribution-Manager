@@ -57,12 +57,25 @@ fn befriend(ada: (&Real, &mut TestAppContext), ben: (&Real, &mut TestAppContext)
     accept(ben.0, ben.1, &text);
 }
 
-/// Offers the installed version to Ben, which gets a name on the way.
-fn offer(app: &Real, cx: &mut TestAppContext, item: CollectionId, name: &str) {
+/// Offers the installed version to Ben, which gets a name on the way. Whether it
+/// is `newer` than another one is only said if there is one, with a tick that is
+/// off.
+fn offer(app: &Real, cx: &mut TestAppContext, item: CollectionId, name: &str, newer: Option<(&str, bool)>) {
     app.go(cx, Place::Offer { item, build: None, to: None });
     wait_for_button(app, cx, "Offer to Ben");
     app.tab_to(cx, "Name");
     app.input(cx, name);
+    match newer {
+        Some((than, said)) => {
+            let than = format!("Newer than {than}");
+            wait_to_see(app, cx, &than);
+            assert!(!app.is_checked(cx, &than), "nobody has said it yet");
+            if said {
+                app.click(cx, &than);
+            }
+        }
+        None => assert!(!app.labels(cx).iter().any(|label| label.starts_with("Newer than"))),
+    }
     app.click(cx, "Offer to Ben");
     wait_to_see(app, cx, "Offered to Ben");
 }
@@ -76,7 +89,7 @@ async fn a_friend_gets_a_shared_folder_and_then_its_update(ada_cx: &mut TestAppC
     ben.add(&ben.folder("Tools", &Tree::new().file("tool.exe", random_bytes(8, 20_000))));
     let (hers, his) = (open(ada_cx, &ada).await, open(ben_cx, &ben).await);
     befriend((&hers, ada_cx), (&his, ben_cx));
-    offer(&hers, ada_cx, id, "V1");
+    offer(&hers, ada_cx, id, "V1", None);
 
     wait_to_see(&his, ben_cx, "Get V1 from Ada");
     his.click(ben_cx, "Get V1 from Ada");
@@ -95,14 +108,29 @@ async fn a_friend_gets_a_shared_folder_and_then_its_update(ada_cx: &mut TestAppC
         std::fs::remove_file(folder.join(gone)).expect("removed");
     }
     ada.done(ada.engine.scan(id).expect("started"));
-    offer(&hers, ada_cx, id, "V2");
+    offer(&hers, ada_cx, id, "V2", Some(("V1", false)));
     wait_for("the update", || matches!(ben.item(id).status, ItemStatus::OtherVersionAvailable { .. }).then_some(()));
     his.go(ben_cx, Place::Folder { id, tab: ItemTab::Versions });
+    // Ada has not said that it is newer, so it is not called an update.
     wait_to_see(&his, ben_cx, "Get V2");
-    his.click(ben_cx, "Get V2");
-    // Ada never said that it is newer, so it is not called an update.
-    wait_for_button(&his, ben_cx, "Get it");
-    his.click(ben_cx, "Get it");
+    assert!(his.shows(ben_cx, "Which one is newer is not known."));
+    assert!(!his.shows(ben_cx, "Update to V2"));
+
+    // Once she says so it is one.
+    hers.click(ada_cx, "Take it back");
+    wait_for_button(&hers, ada_cx, "Offer to Ben");
+    hers.click(ada_cx, "Newer than V1");
+    hers.click(ada_cx, "Offer to Ben");
+    wait_to_see(&his, ben_cx, "Update to V2");
+    assert!(!his.shows(ben_cx, "Which one is newer is not known."));
+    assert!(his.shows(ben_cx, "Details of V1"), "what he has keeps its name, though nobody offers it any more");
+    let versions = ben.engine.versions(id).expect("versions");
+    let next = versions.iter().find(|version| !version.is_current).expect("V2");
+    let order = crate::pages::item::order_words(next);
+    assert_eq!(order.as_deref(), Some("Newer than the installed one, according to Ada"));
+    his.click(ben_cx, "Update to V2");
+    wait_for_button(&his, ben_cx, "Update");
+    his.click(ben_cx, "Update");
     // The page itself says that it is done.
     wait_to_see(&his, ben_cx, "Offer V2 to a friend");
     assert_folder(&copy, &v2());
@@ -114,7 +142,7 @@ async fn what_is_no_longer_shared_is_no_longer_offered(ada_cx: &mut TestAppConte
     let id = ada.add(&ada.folder("Game", &v1()));
     let (hers, his) = (open(ada_cx, &ada).await, open(ben_cx, &ben).await);
     befriend((&hers, ada_cx), (&his, ben_cx));
-    offer(&hers, ada_cx, id, "V1");
+    offer(&hers, ada_cx, id, "V1", None);
     wait_to_see(&his, ben_cx, "Get V1 from Ada");
 
     assert!(!hers.shows(ada_cx, "Ben, Online, not shared yet"));

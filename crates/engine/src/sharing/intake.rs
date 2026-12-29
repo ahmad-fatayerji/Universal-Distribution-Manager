@@ -286,8 +286,10 @@ impl Intake {
             let newer = heard != Some(received.issued_unix);
             let mut new = newer;
             engine.db.batch(|| {
-                if newer {
-                    engine.db.withdraw_statements_by(id, self.device)?;
+                match received.order_only {
+                    _ if !newer => {}
+                    true => engine.db.withdraw_order_by(id, self.device)?,
+                    false => engine.db.withdraw_statements_by(id, self.device)?,
                 }
                 for claim in received.claims {
                     new |= record(engine, id, claim)?;

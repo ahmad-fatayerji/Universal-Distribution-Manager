@@ -7,6 +7,7 @@ use udm_api::{
 };
 use udm_core::version::Field;
 
+use crate::pages::item::verbs;
 use crate::ui::{date_words, local_day, local_offset_seconds, time_at};
 
 /// One line of the page below its top.
@@ -108,9 +109,7 @@ pub fn action_label(version: &VersionInfo) -> Option<&'static str> {
     let here = matches!(version.availability, Availability::Offline | Availability::Installed);
     Some(match version.relationship {
         Relationship::Older(_) => "Go back",
-        _ if !here => "Get it",
-        Relationship::Newer(_) => "Update",
-        _ => "Switch",
+        order => verbs(order, here).1,
     })
 }
 
@@ -255,6 +254,7 @@ mod tests {
             conflicts: Vec::new(),
             is_current: false,
             relationship,
+            order_from: None,
             channel: None,
             peers: Vec::new(),
             availability: Availability::NeedsDownload,

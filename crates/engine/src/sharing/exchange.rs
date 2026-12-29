@@ -13,7 +13,7 @@ use super::intake::Intake;
 use super::node::{self, Running};
 use super::wire::{self, Answer, Ask, Card, Member, Reply, Request};
 use super::worker::Task;
-use super::{book, display_name, facts, friends, groups, refresh as refresh_facts, releases, serve, social};
+use super::{book, cards, display_name, facts, friends, groups, refresh as refresh_facts, releases, serve, social};
 use crate::{Inner, items, versions};
 
 /// Messages taken for one device's shared items, at most.
@@ -36,7 +36,7 @@ fn card_size(card: &Card) -> usize {
 /// The cards after `after`, as many as fit into `room`. All of it goes by one
 /// state of the facts: an offer that ends in between would otherwise look like
 /// an item that is shared as a whole.
-pub(super) fn cards(
+pub(super) fn page(
     engine: &Arc<Inner>,
     current: &Facts,
     device: DeviceId,
@@ -50,10 +50,15 @@ pub(super) fn cards(
     for &collection in &shared[from..] {
         let offering = serve::offering(engine, collection)?;
         let Some(card) = &offering.card else { continue };
-        // Who was offered one version hears nothing about the others.
-        let bare =
-            current.only(device, collection).map(|_| Card { metadata: None, releases: Vec::new(), ..card.clone() });
-        let card = bare.as_ref().unwrap_or(card);
+        // Who was offered one version hears of the others only what it follows.
+        let narrow = match current.only(device, collection) {
+            Some(build) => {
+                let metadata = cards::order_of(engine, collection, build)?;
+                Some(Card { metadata, releases: Vec::new(), ..card.clone() })
+            }
+            None => None,
+        };
+        let card = narrow.as_ref().unwrap_or(card);
         // One that is too large by itself goes without what can be missed.
         let shortened = (card_size(card) > room).then(|| Card { metadata: None, releases: Vec::new(), ..card.clone() });
         let card = shortened.as_ref().unwrap_or(card);
@@ -96,7 +101,7 @@ fn answer_exchange(engine: &Arc<Inner>, device: DeviceId, ask: Ask) -> Result<An
     let me = facts(engine)?.me;
     let groups = groups::missing(engine, me, device, &ask.groups)?;
     let used: usize = groups.iter().flat_map(|news| &news.entries).map(wire::size_of_signed).sum();
-    let (cards, more) = cards(engine, &*facts(engine)?, device, ask.after, wire::ROOM - used)?;
+    let (cards, more) = page(engine, &*facts(engine)?, device, ask.after, wire::ROOM - used)?;
     // Whoever asks has something to tell, too.
     if !engine.sharing.queue.is_fresh(device) {
         engine.sharing.queue.push(Task::Refresh(device));

@@ -1,7 +1,8 @@
 //! The offer page as a person uses it, and what it says.
 
 use gpui_kit::TestAppContext;
-use udm_api::{Audience, Backend as _, BuildId, CollectionId, JobKind, Offer, OfferState, Settings};
+use udm_api::{Audience, Backend as _, BuildId, CollectionId, JobKind, Offer, OfferState, Relationship, Settings};
+use udm_core::version::RelationBasis;
 
 use super::model::{Facts, Row, Size, says};
 use crate::cli::DemoState;
@@ -150,6 +151,65 @@ async fn a_version_without_a_name_can_get_one_here(cx: &mut TestAppContext) {
         app.click(cx, "Offer anyway");
     }
     assert_eq!(offers_of(&app, build)[0].version.title.as_deref(), Some("Harbour fix"));
+}
+
+/// What an offer has said about the installed version and that one.
+fn order(app: &App, title: &str) -> Relationship {
+    let versions = app.backend.versions(app.meridian()).expect("versions");
+    versions.iter().find(|version| version.title() == title).expect("known").relationship
+}
+
+#[gpui_kit::test]
+async fn an_order_that_is_known_is_ticked_and_one_that_is_not_waits_to_be_said(cx: &mut TestAppContext) {
+    let app = App::open(cx, 900.0).await;
+    for offer in app.backend.offers().expect("offers") {
+        app.backend.withdraw_offer(offer.id).expect("taken back");
+    }
+    let friends = app.backend.friends().expect("friends");
+    let sam = friends.iter().find(|friend| friend.name == "Sam").expect("a sample friend").id;
+    app.go(cx, Place::Offer { item: app.meridian(), build: None, to: Some(OfferTo::Friend(sam)) });
+    // Its release says it.
+    assert!(app.is_checked(cx, "Newer than V1.4.0"));
+
+    let unknown = |app: &App, cx: &mut TestAppContext| {
+        app.backend.edit_versions(app.meridian(), |versions| {
+            versions.iter_mut().for_each(|version| {
+                if !version.is_current {
+                    (version.relationship, version.order_from) = (Relationship::Unknown, None);
+                }
+            });
+        });
+        cx.run_until_parked();
+    };
+    unknown(&app, cx);
+    assert!(!app.is_checked(cx, "Newer than V1.4.0"));
+    app.click(cx, "Offer to Sam");
+    assert_eq!(order(&app, "V1.4.0"), Relationship::Unknown, "nobody has said it");
+    assert!(!app.shows(cx, "Newer than V1.4.0"), "what went out is not asked about");
+
+    app.click(cx, "Take it back");
+    app.click(cx, "Newer than V1.4.0");
+    app.click(cx, "Offer to Sam");
+    assert_eq!(order(&app, "V1.4.0"), Relationship::Older(RelationBasis::Person));
+
+    // It is known from now on, and can be taken back like it was said.
+    app.click(cx, "Take it back");
+    assert!(app.is_checked(cx, "Newer than V1.4.0"));
+    app.click(cx, "Newer than V1.4.0");
+    app.click(cx, "Offer to Sam");
+    assert_eq!(order(&app, "V1.4.0"), Relationship::Unknown);
+}
+
+#[gpui_kit::test]
+async fn another_version_is_compared_with_what_was_before_it(cx: &mut TestAppContext) {
+    let app = App::open(cx, 900.0).await;
+    app.go(cx, page(&app, "V1.4.1"));
+    app.click(cx, "Someone new…");
+    assert!(app.shows(cx, "Newer than V1.4.0"));
+    app.click(cx, "Version: V1.4.1");
+    app.click_containing(cx, "V1.4.0, ");
+    assert!(app.shows(cx, "Version: V1.4.0") && !app.shows(cx, "Newer than V1.4.0"), "{:?}", app.labels(cx));
+    assert!(!app.shows(cx, "Newer than V1.4.1"), "it is known to be older");
 }
 
 #[gpui_kit::test]
@@ -311,7 +371,7 @@ fn with_sample<R>(change: impl FnOnce(&mut People), read: impl FnOnce(&Facts) ->
     };
     change(&mut people);
     let have = backend.friend_versions(item).expect("friend versions");
-    let shared_with = backend.preview_share(item).expect("preview").shared_with;
+    let shared_with = backend.preview_share(item, None).expect("preview").shared_with;
     read(&Facts { item, build, versions: &versions, have: &have, shared_with: &shared_with, people: &people })
 }
 

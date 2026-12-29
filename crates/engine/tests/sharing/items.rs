@@ -47,11 +47,11 @@ fn a_shared_version_is_received_updated_and_answered() {
     let private = alex.add(&alex.folder("Diary", &game(90)));
     befriend(&alex, &sam);
 
-    let dialog = alex.engine.preview_share(item).unwrap();
+    let dialog = alex.engine.preview_share(item, None).unwrap();
     assert_eq!((dialog.changed_files, dialog.audiences.len()), (None, 1));
     assert!(dialog.shared_with.is_empty() && !dialog.uploads_allowed);
     share(&alex, item, vec![friend(&sam)], "1.0", &[]);
-    let dialog = alex.engine.preview_share(item).unwrap();
+    let dialog = alex.engine.preview_share(item, None).unwrap();
     assert_eq!(dialog.shared_with.len(), 1, "who has it already");
     assert!(dialog.uploads_allowed);
     let shared = offered(&sam, "Game");

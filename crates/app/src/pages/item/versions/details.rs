@@ -74,7 +74,7 @@ impl VersionsTab {
         if let Some(scanned) = dates.scanned {
             facts = facts.row("Last scanned", words::day(scanned));
         }
-        if let Some(order) = words::order_words(&version.relationship).filter(|_| !version.is_current) {
+        if let Some(order) = words::order_words(version).filter(|_| !version.is_current) {
             facts = facts.row("Order", order);
         }
         // Stable says nothing.
@@ -189,7 +189,12 @@ impl VersionsTab {
             facts = facts.row("Release date", self.provenance(released, cx));
         }
         if let Relationship::Newer(basis) | Relationship::Older(basis) = version.relationship {
-            facts = facts.row("Order known", basis_label(basis));
+            let by = match version.order_from.as_deref() {
+                Some(words::ME) => ", by you".into(),
+                Some(who) => format!(", by {who}"),
+                None => String::new(),
+            };
+            facts = facts.row("Order known", format!("{}{by}", basis_label(basis)));
         }
         let files = format::plural(version.file_count, "file", "files");
         let fingerprint: String = version.build.0.iter().map(|byte| format!("{byte:02x}")).collect();

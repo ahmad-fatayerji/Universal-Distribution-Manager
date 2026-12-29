@@ -47,6 +47,16 @@ impl<T: Send + 'static> Loaded<T> {
         self.value.ready()
     }
 
+    /// Reads something else from now on. What was there stays until that is read.
+    pub fn read_instead(
+        &mut self,
+        load: impl Fn(&dyn Backend) -> udm_api::Result<T> + Send + Sync + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        self.load = Arc::new(load);
+        self.reload(cx);
+    }
+
     /// Reads the data again, e.g. from a "Try again" button.
     pub fn reload(&mut self, cx: &mut Context<Self>) {
         if !self.pace.start() {

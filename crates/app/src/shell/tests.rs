@@ -169,7 +169,7 @@ async fn activity_is_a_page_that_closes_again(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 async fn a_version_that_came_while_one_looked_elsewhere_is_named(cx: &mut TestAppContext) {
     let app = App::start(cx, DemoState::Calm, Start::default(), 1120.0, 760.0).await;
-    app.click(cx, "Get Milestone 12 from Robin");
+    app.click(cx, "Update to Milestone 12 from Robin");
     app.advance(cx, 2.0);
     app.click(cx, "Update");
     app.go(cx, folder(app.meridian()));

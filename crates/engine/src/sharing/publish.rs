@@ -4,8 +4,8 @@
 use std::sync::Arc;
 
 use udm_api::{
-    Audience, Channel, Event, JobId, JobKind, JobOutcome, RelationChoice, SharePreview, ShareRequest, UnixTime,
-    VersionEdit, VersionLabel,
+    Audience, Channel, Event, JobId, JobKind, JobOutcome, Predecessor, RelationChoice, SharePreview, ShareRequest,
+    UnixTime, VersionEdit, VersionInfo,
 };
 use udm_core::release::ReleaseRecord;
 use udm_core::version::{MetadataSource, VersionDescription, describe};
@@ -25,7 +25,6 @@ use crate::jobs::{self, JobContext, JobSpec, Step};
 use crate::patches::estimate;
 use crate::{Inner, now_unix, versions};
 
-const PAGE: u32 = 500;
 /// Most versions this one can be said to follow.
 const MAX_PREDECESSORS: usize = 64;
 /// Parts of file names that suggest something private.
@@ -71,15 +70,15 @@ pub(crate) fn looks_private(path: &RelPath) -> bool {
     PRIVATE_NAMES.iter().any(|part| name.contains(part)) || PRIVATE_ENDINGS.iter().any(|end| name.ends_with(end))
 }
 
-/// The best date that can be offered: what is known, or what the folder itself
-/// suggests.
+/// The best date that can be offered: what is known, or, for the installed
+/// version, what the folder itself suggests.
 fn suggested_date(
     engine: &Inner,
     item: &ItemRecord,
     build: BuildId,
 ) -> Result<Option<udm_core::version::Resolved<CalendarDate>>> {
     let mut claims = engine.db.claims(item.id(), build)?;
-    if item.is_present() {
+    if item.is_present() && item.installation.base_build == Some(build) {
         let scope = item.rules()?;
         let path = item.path();
         let request = DetectRequest { path: &path, build, scope: Some(&scope), steam: None, now_unix: now_unix() };
@@ -91,40 +90,39 @@ fn suggested_date(
     Ok(describe(build, &claims).release_date)
 }
 
-/// What this version probably follows: what was shared last, otherwise what this
-/// folder held most recently before it. Never one that is known to be newer.
-fn predecessor(engine: &Inner, id: CollectionId, build: BuildId) -> Result<Option<BuildId>> {
+/// What a version probably follows: of those that this folder held before, the
+/// one that was shared last, otherwise the one that was there most recently.
+/// Never one that is known to be newer. When things happened here says nothing
+/// about their order, so unless that is known the user has to confirm it.
+fn predecessor(
+    engine: &Inner,
+    id: CollectionId,
+    version: &VersionInfo,
+    versions: &[VersionInfo],
+) -> Result<Option<Predecessor>> {
     let graph = engine.db.version_graph(id)?.0;
-    let possible = |before: &BuildId| {
-        *before != build && matches!(graph.relationship(build, *before), Relationship::Unknown | Relationship::Newer(_))
-    };
-    let shared = book(engine).read(|records| records.last_shared.get(&id).copied())?;
-    if let Some(shared) = shared.filter(possible) {
-        return Ok(Some(shared));
-    }
-    let mut latest = None;
-    let mut offset = 0;
-    loop {
-        let page = engine.db.known_versions(id, offset, PAGE)?;
-        offset += page.len() as u32;
-        let last = page.len() < PAGE as usize;
-        for known in page.into_iter().filter(|known| possible(&known.build)) {
-            // A launcher updates a folder without this app installing anything.
-            latest = latest.max(known.installed.max(known.scanned).map(|at| (at, known.build)));
-        }
-        if last {
-            return Ok(latest.map(|(_, build)| build));
-        }
-    }
+    let possible = versions.iter().filter_map(|before| {
+        // A launcher updates a folder without this app installing anything.
+        let held = before.dates.installed.max(before.dates.scanned)?;
+        let known = match graph.relationship(version.build, before.build) {
+            Relationship::Newer(basis) => Some(basis),
+            Relationship::Unknown if before.dates.first_seen <= version.dates.first_seen => None,
+            _ => return None,
+        };
+        Some((before.dates.shared, held, before, known))
+    });
+    let likely = possible.max_by_key(|(shared, held, before, _)| (*shared, *held, before.build));
+    Ok(likely.map(|(_, _, before, known)| Predecessor { version: before.label(), known }))
 }
 
-pub(super) fn preview(engine: &Inner, id: CollectionId) -> Result<SharePreview> {
+pub(super) fn preview(engine: &Inner, id: CollectionId, build: Option<BuildId>) -> Result<SharePreview> {
     let item = items::find(engine, id)?;
     let preparing = || Error::new(ErrorKind::NotPossible, "this item is still being prepared");
-    let build = item.installation.base_build.ok_or_else(preparing)?;
-    let version = versions::list(engine, id)?.into_iter().find(|version| version.build == build);
-    let version = version.ok_or_else(preparing)?;
-    let base = items::base(engine, &item)?.ok_or_else(preparing)?;
+    let build = build.or(item.installation.base_build).ok_or_else(preparing)?;
+    let versions = versions::list(engine, id)?;
+    let unknown = || Error::new(ErrorKind::NotFound, "this version is not known");
+    let version = versions.iter().find(|version| version.build == build).cloned().ok_or_else(unknown)?;
+    let base = items::manifest(engine, &item, build)?.ok_or_else(preparing)?;
     let last = book(engine).read(|records| records.last_shared.get(&id).copied())?;
     let compared = match last {
         Some(last) => match items::manifest(engine, &item, last)? {
@@ -133,10 +131,7 @@ pub(super) fn preview(engine: &Inner, id: CollectionId) -> Result<SharePreview> 
         },
         None => None,
     };
-    let suggested_predecessor: Option<VersionLabel> = match predecessor(engine, id, build)? {
-        Some(before) => Some(versions::version_label(engine, id, before)?),
-        None => None,
-    };
+    let suggested_predecessor = predecessor(engine, id, &version, &versions)?;
     let private = base.files.iter().map(|file| &file.path).filter(|path| looks_private(path));
     let shared_with = audiences(engine, id)?;
     Ok(SharePreview {
@@ -235,17 +230,8 @@ fn publish(engine: &Arc<Inner>, request: ShareRequest, job: &JobContext) -> Resu
     let build = items::scan::record(engine, id, job)?.build;
     let edit: VersionEdit = request.version.clone();
     versions::edit::edit_version(engine, id, build, edit)?;
-    let mut follows = Vec::new();
-    for &before in request.follows.iter().filter(|before| **before != build).take(MAX_PREDECESSORS) {
-        job.checkpoint()?;
-        match versions::edit::relate_versions(engine, id, build, RelationChoice::Newer, before) {
-            Ok(()) => follows.push(before),
-            // Going back to earlier content: it is already known to come
-            // before, so it cannot also come after. The share still counts.
-            Err(error) if error.kind() == ErrorKind::Conflict => {}
-            Err(error) => return Err(error),
-        }
-    }
+    job.checkpoint()?;
+    let follows = confirm_order(engine, id, build, &request.follows)?;
     admit(engine, &request)?;
     // Read once: the others are told the same date that is shown here.
     let now = now_unix();
@@ -268,6 +254,56 @@ fn publish(engine: &Arc<Inner>, request: ShareRequest, job: &JobContext) -> Resu
         engine.sharing.queue.push(Task::News(device));
     }
     engine.emit(Event::SharingChanged);
+    Ok(())
+}
+
+/// Notes that `build` is newer than each of `before`, which the user has said.
+/// Returns those for which that can be true.
+pub(super) fn confirm_order(
+    engine: &Inner,
+    id: CollectionId,
+    build: BuildId,
+    before: &[BuildId],
+) -> Result<Vec<BuildId>> {
+    let mut follows = Vec::new();
+    for &before in before.iter().filter(|before| **before != build).take(MAX_PREDECESSORS) {
+        match versions::edit::relate_versions(engine, id, build, RelationChoice::Newer, before) {
+            Ok(()) => follows.push(before),
+            // Going back to earlier content: it is already known to come
+            // before, so it cannot also come after. The share still counts.
+            Err(error) if error.kind() == ErrorKind::Conflict => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(follows)
+}
+
+/// Signs the order that goes out with an offer. Without one there is nothing to
+/// sign, unless that takes back what was signed about the version before.
+pub(super) fn sign_order(engine: &Inner, id: CollectionId, build: BuildId, follows: &[BuildId]) -> Result<()> {
+    let current = facts(engine)?;
+    if !current.may_publish(current.me, id) {
+        return Ok(());
+    }
+    let channel = releases::known(engine, id)?.last_of(current.me, build).map(|last| last.channel);
+    if channel.is_none() && follows.is_empty() {
+        return Ok(());
+    }
+    release(engine, id, build, follows, channel.unwrap_or(Channel::Stable), now_unix())
+}
+
+/// Signs again what this device has signed about a build, if the user has
+/// changed what it says since. The signed words count more than any others, so
+/// everybody else would go on reading the old ones.
+pub(super) fn renew(engine: &Inner, id: CollectionId, build: BuildId) -> Result<()> {
+    let current = facts(engine)?;
+    if !current.may_publish(current.me, id) {
+        return Ok(());
+    }
+    let known = releases::known(engine, id)?;
+    let Some(last) = known.last_of(current.me, build) else { return Ok(()) };
+    release(engine, id, build, &last.predecessors, last.channel, now_unix())?;
+    items::description_changed(engine, id);
     Ok(())
 }
 

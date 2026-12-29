@@ -7,17 +7,18 @@ use std::time::Duration;
 
 use udm_api::{
     Audience, Backend, ConflictChoice, Event, IncomingOffer, IncomingState, InstallRequest, JobKind, JobState,
-    LinkTarget, OfferAnswer, OfferRequest, OfferState, OfferedFolder, PatchBase, PatchTarget, RetentionPolicy, Role,
-    Settings,
+    LinkTarget, OfferAnswer, OfferRequest, OfferState, OfferedFolder, PatchBase, PatchTarget, RelationChoice,
+    RetentionPolicy, Role, Settings, VersionEdit, VersionInfo,
 };
 use udm_core::testkit::{Tree, random_bytes};
-use udm_core::{BuildId, CollectionId, JobId, OfferId};
+use udm_core::version::{RelationBasis, Relationship};
+use udm_core::{BuildId, CollectionId, ErrorKind, JobId, OfferId};
 use udm_engine::testing::{TestEngine, assert_folder, wait_for};
 
 use super::support::*;
 
 fn request(item: CollectionId, build: BuildId, audience: Vec<Audience>) -> OfferRequest {
-    OfferRequest { item, build, audience, invitation: None, text: None, allow_uploads: true }
+    OfferRequest { item, build, audience, invitation: None, follows: Vec::new(), text: None, allow_uploads: true }
 }
 
 /// Offers what the item holds now.
@@ -117,6 +118,106 @@ fn an_offer_reaches_a_friend_and_its_sender_sees_what_becomes_of_it() {
         arrivals += usize::from(matches!(event, Event::OfferReceived { from, .. } if from == "Alex"));
     }
     assert_eq!(arrivals, 1);
+}
+
+fn version_of(test: &TestEngine, item: CollectionId, build: BuildId) -> Option<VersionInfo> {
+    test.engine.versions(item).ok()?.into_iter().find(|version| version.build == build)
+}
+
+/// How a version compares with the installed one, once somebody has said so.
+#[track_caller]
+fn wait_order(test: &TestEngine, item: CollectionId, build: BuildId, wanted: Relationship, from: Option<&str>) {
+    wait_for(&format!("{wanted:?} from {from:?}"), || {
+        let version = version_of(test, item, build)?;
+        (version.relationship == wanted && version.order_from.as_deref() == from).then_some(())
+    });
+}
+
+/// Alex and Sam, who has got a first version from an offer.
+fn with_a_first_version(seed: u64) -> (TestEngine, TestEngine, CollectionId, BuildId) {
+    let (alex, sam, item) = two(seed);
+    let first = current(&alex, item).build;
+    let name = VersionEdit { name: Some("Season 1".into()), ..VersionEdit::default() };
+    alex.engine.edit_version(item, first, name).unwrap();
+    offer(&alex, item, vec![friend(&sam)]);
+    link(&sam, &incoming(&sam), &sam.path("Game"));
+    install(&sam, item, first);
+    (alex, sam, item, first)
+}
+
+#[test]
+fn the_next_version_is_newer_for_a_friend_once_its_sender_has_said_so() {
+    let (alex, sam, item, first) = with_a_first_version(440);
+    assert_eq!(alex.engine.preview_share(item, None).unwrap().suggested_predecessor, None);
+    let second = record_change(&alex, item, "Game", &patched(&game(440), 1441));
+    let suggested = |build| alex.engine.preview_share(item, Some(build)).unwrap().suggested_predecessor;
+    let before = suggested(second).expect("what was offered last");
+    assert_eq!((before.version.build, before.known), (first, None), "only a suggestion");
+
+    // Not confirmed, so nobody is told that it is newer.
+    offer(&alex, item, vec![friend(&sam)]);
+    wait_for("the next version", || (incoming(&sam).version.build == second).then_some(()));
+    wait_order(&sam, item, second, Relationship::Unknown, None);
+    assert_eq!(suggested(second).unwrap().known, None, "offering it says nothing about it either");
+    // What he got before keeps its name, though nobody offers it any more.
+    let installed = || version_of(&sam, item, first).unwrap().title;
+    assert_eq!(installed().as_deref(), Some("Season 1"));
+
+    let mut confirmed = request(item, second, vec![friend(&sam)]);
+    confirmed.follows = vec![first];
+    alex.engine.offer(confirmed).unwrap();
+    let signed = Relationship::Newer(RelationBasis::ReleaseHistory);
+    wait_order(&sam, item, second, signed, Some("Alex"));
+    assert_eq!(suggested(second).unwrap().known, Some(RelationBasis::ReleaseHistory));
+    assert_eq!(suggested(first), None, "the older one does not follow the newer one");
+    assert_eq!(alex.engine.preview_share(item, Some(BuildId([9; 32]))).unwrap_err().kind(), ErrorKind::NotFound);
+
+    // What was signed does not stand in the way of a better name.
+    let name = VersionEdit { name: Some("Season 3".into()), ..VersionEdit::default() };
+    alex.engine.edit_version(item, second, name).unwrap();
+    let title = || version_of(&sam, item, second)?.title;
+    wait_for("the name", || (title()? == "Season 3").then_some(()));
+    wait_order(&sam, item, second, signed, Some("Alex"));
+
+    // And it can be taken back.
+    alex.engine.relate_versions(item, second, RelationChoice::Clear, first).unwrap();
+    offer(&alex, item, vec![friend(&sam)]);
+    wait_order(&sam, item, second, Relationship::Unknown, None);
+    assert_eq!(suggested(second).unwrap().known, None);
+    assert_eq!(installed().as_deref(), Some("Season 1"));
+}
+
+#[test]
+fn an_order_set_by_hand_goes_along_and_a_contradiction_does_not() {
+    let (alex, sam, item, first) = with_a_first_version(445);
+    let by_hand = Relationship::Newer(RelationBasis::Person);
+    let second = record_change(&alex, item, "Game", &patched(&game(445), 1446));
+    alex.engine.relate_versions(item, second, RelationChoice::Newer, first).unwrap();
+    assert_eq!(
+        alex.engine.preview_share(item, None).unwrap().suggested_predecessor.unwrap().known,
+        Some(RelationBasis::Person)
+    );
+    offer(&alex, item, vec![friend(&sam)]);
+    wait_order(&sam, item, second, by_hand, Some("Alex"));
+
+    // Sam publishes nothing here, but his word goes along with his name.
+    wait_for("the next version to be there", || (!version_of(&sam, item, second)?.peers.is_empty()).then_some(()));
+    install(&sam, item, second);
+    let third = record_change(&sam, item, "Game", &patched(&game(445), 1447));
+    let mut confirmed = request(item, third, vec![friend(&alex)]);
+    confirmed.follows = vec![second];
+    sam.engine.offer(confirmed).unwrap();
+    wait_order(&alex, item, third, by_hand, Some("Sam"));
+
+    // Once an offer has said it, offering the older one does not turn it round.
+    let mut confirmed = request(item, second, vec![friend(&sam)]);
+    confirmed.follows = vec![first];
+    alex.engine.offer(confirmed).unwrap();
+    assert_eq!(record_change(&alex, item, "Game", &game(445)), first);
+    let mut wrong = request(item, first, vec![friend(&sam)]);
+    wrong.follows = vec![second];
+    alex.engine.offer(wrong).unwrap();
+    wait_order(&alex, item, second, Relationship::Newer(RelationBasis::ReleaseHistory), Some("You"));
 }
 
 #[test]

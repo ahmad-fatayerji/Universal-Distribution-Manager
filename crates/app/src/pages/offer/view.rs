@@ -299,7 +299,11 @@ impl OfferPage {
                 Some(text) => Piece::lines(lines.note(text)),
                 None => Piece::lines(lines),
             },
-            None if free && self.can_write(cx) => Piece::lines(lines.action([self.line_field(cx)])),
+            None if free && self.can_write(cx) => {
+                let words = [Some(self.line_field(cx)), self.newer_tick(build, cx)];
+                let words = div().flex().flex_col().items_start().gap(dp(6.0)).children(words.into_iter().flatten());
+                Piece::lines(lines.action([words.into_any_element()]))
+            }
             None => Piece::lines(lines),
         }
     }
@@ -330,7 +334,9 @@ impl OfferPage {
 
     fn choose_version(&mut self, build: BuildId, window: &mut Window, cx: &mut Context<Self>) {
         self.wanted = Some(build);
-        self.failure = None;
+        (self.failure, self.newer) = (None, None);
+        let item = self.item;
+        self.access.update(cx, |access, cx| access.read_instead(move |b| b.preview_share(item, Some(build)), cx));
         self.learnt(window, cx);
     }
 }

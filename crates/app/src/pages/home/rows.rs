@@ -12,7 +12,7 @@ use udm_api::{
     LibraryItem, PeerRef, UpdateSource, VersionInfo, format,
 };
 
-use super::model::{self, Action, Said, Who, World};
+use super::model::{self, Action, Changed, Said, Who, World};
 use super::{HomePage, Line};
 use crate::flows::add_folder::stop_adding;
 use crate::flows::recovery::way_in;
@@ -128,23 +128,21 @@ impl HomePage {
         loaded.read(cx).ready().cloned().unwrap_or_default()
     }
 
-    /// The launcher of a changed folder, if it says that it has updated it. Only
-    /// asked for folders that a launcher has and that are changed.
-    fn updated_by(&mut self, item: &LibraryItem, cx: &mut Context<Self>) -> Option<String> {
-        if item.status != ItemStatus::ChangedLocally || item.origin.is_none() {
+    /// What has changed in a folder, once that was read.
+    fn changed(&mut self, item: &LibraryItem, cx: &mut Context<Self>) -> Option<Changed> {
+        if item.status != ItemStatus::ChangedLocally {
             return None;
         }
         let id = item.id;
-        let (loaded, _) = self.updaters.entry(id).or_insert_with(|| {
-            let load =
-                move |backend: &dyn Backend| Ok(backend.item(id)?.changes.and_then(|changes| changes.updated_by));
+        let (loaded, _) = self.changed.entry(id).or_insert_with(|| {
+            let load = move |backend: &dyn Backend| Ok(Changed::of(&backend.item(id)?));
             let loaded = Loaded::new(cx, load, move |event| {
                 matches!(event, StoreEvent::Library) || matches!(event, StoreEvent::Item(changed) if *changed == id)
             });
             let watch = cx.observe(&loaded, |_, _, cx| cx.notify());
             (loaded, watch)
         });
-        loaded.read(cx).ready().cloned().flatten()
+        loaded.read(cx).ready().cloned()
     }
 
     /// A line of the list with the space under it.
@@ -184,14 +182,13 @@ impl HomePage {
     fn folder(&mut self, item: &LibraryItem, room: &Room, window: &mut Window, cx: &mut Context<Self>) -> Row {
         let id = item.id;
         let versions = self.versions_of(id, cx);
-        let updated_by = self.updated_by(item, cx);
+        let changed = self.changed(item, cx);
         let (job, people, seen) = {
             let store = crate::app::store(cx).read(cx);
             let job = item.active_job.and_then(|job| store.job(job)).filter(|job| job.state.is_active());
             (job.cloned(), store.is_social().then(|| store.people()), store.seen().to_vec())
         };
-        let world =
-            World { versions: &versions, people: people.as_deref(), seen: &seen, updated_by: updated_by.as_deref() };
+        let world = World { versions: &versions, people: people.as_deref(), seen: &seen, changed: changed.as_ref() };
         let mut said = model::said(item, job.as_ref(), &world);
         let comparing = self.asked.contains_key(&id);
         if comparing {
@@ -446,7 +443,7 @@ fn button(
     let id = item.id;
     let key = |what: &str| SharedString::from(format!("{what}-{id}"));
     let button: Button = match action {
-        Action::Get { source, label, name } => {
+        Action::Get { source, label, name, .. } => {
             let (full, short) = (SharedString::from(name.clone()), !name.starts_with(&label));
             get_button(key("get"), label, cx)
                 .accessibility_label(name)

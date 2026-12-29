@@ -5,6 +5,7 @@
 mod file;
 mod invite;
 mod model;
+mod order;
 mod people;
 #[cfg(test)]
 mod tests;
@@ -16,11 +17,12 @@ use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::*;
 use udm_api::{
     Audience, BuildId, CollectionId, DeviceId, Failure, FriendVersion, Invitation, Offer, OfferId, OfferRequest,
-    PatchBase, PatchTarget, SharePreview, VersionEdit, VersionInfo,
+    PatchBase, PatchTarget, Predecessor, SharePreview, VersionEdit, VersionInfo,
 };
 
 use self::file::FileFor;
 use self::model::{Facts, Row, Size, Standing};
+use self::order::Order;
 use crate::dialogs::private_files::{Agreed, PrivateFilesDialog};
 use crate::flows::invitation::{self, Into as For, Offered, invite};
 use crate::nav::{self, OfferTo, PatchSides, Place};
@@ -69,6 +71,9 @@ pub struct OfferPage {
     /// The line that goes with the offer, while it is written.
     text: Entity<InputState>,
     writing: bool,
+    /// What the user says about a version and the one before it: whether it is
+    /// newer.
+    newer: Option<((BuildId, BuildId), bool)>,
     /// The name of a version that has none.
     name: Entity<InputState>,
     /// What an invitation says who it is from.
@@ -106,7 +111,7 @@ impl OfferPage {
         };
         let versions = Loaded::new(cx, move |backend| backend.versions(item), is_mine);
         let have = Loaded::new(cx, move |backend| backend.friend_versions(item), is_mine);
-        let access = Loaded::new(cx, move |backend| backend.preview_share(item), is_mine);
+        let access = Loaded::new(cx, move |backend| backend.preview_share(item, wanted), is_mine);
         let [text, name, my_name] = ["For example: the crash is fixed", "For example: December Update", "Your name"]
             .map(|hint| cx.new(|cx| InputState::new(window, cx).placeholder(hint)));
         let mut _subscriptions = vec![
@@ -153,6 +158,7 @@ impl OfferPage {
             ahead: None,
             text,
             writing: false,
+            newer: None,
             name,
             my_name,
             coming: None,
@@ -547,8 +553,7 @@ impl OfferPage {
             },
         };
         let (item, name) = (self.item, self.new_name(build, cx));
-        let text = Self::typed(&self.text, cx);
-        let request = OfferRequest { item, build, audience, invitation, text, allow_uploads: true };
+        let (order, text) = (self.order(build, cx), Self::typed(&self.text, cx));
         self.failure = None;
         self.asking = Some(run_in(
             window,
@@ -557,7 +562,8 @@ impl OfferPage {
                 if let Some(name) = name {
                     backend.edit_version(item, build, VersionEdit { name: Some(name), ..VersionEdit::default() })?;
                 }
-                backend.offer(request)
+                let follows = Order::tell(order, backend, item, build)?;
+                backend.offer(OfferRequest { item, build, audience, invitation, follows, text, allow_uploads: true })
             },
             |page, offered, window, cx| {
                 page.asking = None;
@@ -592,7 +598,7 @@ impl OfferPage {
         let Some(build) = self.asked_for(cx) else { return };
         let my_name = Self::typed(&self.my_name, cx).filter(|_| !self.sharing(cx));
         let (item, name) = (self.item, self.new_name(build, cx));
-        let offered = Offered { item, build, text: Self::typed(&self.text, cx) };
+        let (order, text) = (self.order(build, cx), Self::typed(&self.text, cx));
         self.failure = None;
         self.asking = Some(run_in(
             window,
@@ -601,7 +607,8 @@ impl OfferPage {
                 if let Some(name) = name {
                     backend.edit_version(item, build, VersionEdit { name: Some(name), ..VersionEdit::default() })?;
                 }
-                invite(backend, For::Friends, my_name.as_deref(), Some(offered))
+                let follows = Order::tell(order, backend, item, build)?;
+                invite(backend, For::Friends, my_name.as_deref(), Some(Offered { item, build, follows, text }))
             },
             |page, made, window, cx| {
                 page.asking = None;

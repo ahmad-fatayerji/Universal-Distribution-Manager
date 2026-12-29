@@ -10,6 +10,8 @@ use udm_api::{Backend, BuildId, CollectionId, GroupId, Invitation, OfferRequest,
 pub struct Offered {
     pub item: CollectionId,
     pub build: BuildId,
+    /// Versions that it is newer than, as in [`OfferRequest`].
+    pub follows: Vec<BuildId>,
     pub text: Option<String>,
 }
 
@@ -32,12 +34,13 @@ pub fn invite(backend: &dyn Backend, into: Into, name: Option<&str>, offered: Op
             Into::Friends => backend.create_invitation(None, Role::Member)?,
             Into::Group(group, role) => backend.create_invitation(Some(group), role)?,
         };
-        if let Some(Offered { item, build, text }) = offered {
+        if let Some(Offered { item, build, follows, text }) = offered {
             let request = OfferRequest {
                 item,
                 build,
                 audience: Vec::new(),
                 invitation: Some(invitation.id),
+                follows,
                 text,
                 allow_uploads: true,
             };
@@ -82,7 +85,7 @@ mod tests {
         let item = backend.library().expect("sample library")[0].id;
         let versions = backend.versions(item).expect("sample versions");
         let build = versions.iter().find(|version| version.is_current).expect("one is installed").build;
-        Offered { item, build, text: None }
+        Offered { item, build, follows: Vec::new(), text: None }
     }
 
     #[test]

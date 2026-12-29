@@ -563,8 +563,14 @@ pub(crate) fn set_blocked(engine: &Inner, device: DeviceId, blocked: bool) -> Re
     friends::set_blocked(engine, device, blocked)
 }
 
-pub(crate) fn preview_share(engine: &Inner, id: CollectionId) -> Result<SharePreview> {
-    publish::preview(engine, id)
+pub(crate) fn preview_share(engine: &Inner, id: CollectionId, build: Option<BuildId>) -> Result<SharePreview> {
+    publish::preview(engine, id, build)
+}
+
+/// What the user says about a version changed. Whoever has it signed from here
+/// is to read the new words.
+pub(crate) fn renew_release(engine: &Inner, id: CollectionId, build: BuildId) -> Result<()> {
+    publish::renew(engine, id, build)
 }
 
 pub(crate) fn share(engine: &Arc<Inner>, request: ShareRequest) -> Result<JobId> {

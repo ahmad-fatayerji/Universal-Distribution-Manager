@@ -17,14 +17,7 @@ use crate::pages::friend_lines::{Whom, beside_offer};
 use crate::theme::tokens;
 use crate::ui::folder::Lines;
 use crate::ui::person::{Disc, discs, person_line};
-use crate::ui::{ButtonExt as _, big, main_button, neutral_button};
-
-/// What the installed piece says and offers to do.
-pub(super) struct Installed {
-    pub lines: Lines,
-    /// It has the main button.
-    pub leads: bool,
-}
+use crate::ui::{ButtonExt as _, big, neutral_button};
 
 /// "48 GB on this PC", and what became of the safety copy.
 pub(super) fn size_words(scene: &Scene, cx: &App) -> AnyElement {
@@ -38,7 +31,7 @@ pub(super) fn size_words(scene: &Scene, cx: &App) -> AnyElement {
 }
 
 impl ItemPage {
-    pub(super) fn installed(&self, scene: &Scene, cx: &mut Context<Self>) -> Installed {
+    pub(super) fn installed(&self, scene: &Scene, cx: &mut Context<Self>) -> Lines {
         let item = scene.item;
         let id = item.id;
         let damage = {
@@ -68,26 +61,17 @@ impl ItemPage {
         // A folder that a program only wrote its own files into is as usual; the
         // line below it says that. Keeping them is never something to be done.
         let own_writing = own_files::is_own_writing(scene.data) && damage.is_none();
-        let told_apart = scene.data.changes.as_ref().is_some_and(|changes| changes.updated_by.is_none());
         if item.status == ItemStatus::ChangedLocally && !own_writing {
-            let label = match &item.origin {
-                Some(launcher) if !told_apart => format!("Probably updated by {launcher}"),
-                _ => "Installed, files changed".into(),
-            };
             let record = item.clone();
-            let keep = match told_apart {
-                true => neutral_button("record", "Keep as a new version"),
-                false => main_button("record", "Keep as a new version"),
-            };
-            let keep = big(keep).on_click(move |_, window, cx| record_changes(&record, window, cx));
+            let keep = big(neutral_button("record", "Keep as a new version"))
+                .on_click(move |_, window, cx| record_changes(&record, window, cx));
             let buttons = [keep.into_any_element()].into_iter().chain(keep::can_restore(scene.data).then(restore));
-            let lines = scene.installed_lines(SharedString::from(label), cx);
-            let note = damage.or_else(problem);
-            return Installed { lines: settled(lines, note, buttons.collect()), leads: !told_apart };
+            let lines = scene.installed_lines("Installed, files changed", cx);
+            return settled(lines, damage.or_else(problem), buttons.collect());
         }
         if damage.is_some() {
             let lines = scene.installed_lines(warned("Some files are different", cx), cx);
-            return Installed { lines: settled(lines, damage, vec![restore()]), leads: false };
+            return settled(lines, damage, vec![restore()]);
         }
         let label = self.work.installed_by();
         let lines = scene.installed_lines(label.map_or_else(|| "Installed".into(), SharedString::from), cx);
@@ -95,13 +79,13 @@ impl ItemPage {
             let review = big(neutral_button("review-addons", "Review"))
                 .accessibility_label("Review add-ons")
                 .on_click(move |_, window, cx| nav::go(Place::Folder { id, tab: ItemTab::Profiles }, window, cx));
-            return Installed { lines: settled(lines, Some(off), vec![review.into_any_element()]), leads: false };
+            return settled(lines, Some(off), vec![review.into_any_element()]);
         }
         let (mut controls, friends) = self.who_gets_it(scene, cx);
         controls.extend(keep::copy_again(item, &scene.data.copy, cx).map(IntoElement::into_any_element));
         // Where a line about friends stands in the size's place, a copy that is
         // behind still says so.
-        Installed { lines: settled(lines, problem().filter(|_| friends), controls), leads: false }
+        settled(lines, problem().filter(|_| friends), controls)
     }
 
     /// *Offer…* and one line about friends while there is somebody, else how much

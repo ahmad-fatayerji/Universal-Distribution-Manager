@@ -21,8 +21,8 @@ use udm_api::{
     RecoveryAction, TransactionId, VersionInfo,
 };
 
-pub(crate) use self::next::is_for;
 pub(super) use self::next::{beside_words, get_label, next_version, refuse_button};
+pub(crate) use self::next::{is_for, verbs};
 pub(super) use self::work::Work;
 pub(crate) use self::work::{Doing, is_change};
 use super::versions::date_line;
@@ -102,9 +102,13 @@ struct Folded {
 
 /// The name of a version, as a button that opens what is known about it.
 fn named(version: &VersionInfo, room: &Room, page: &WeakEntity<ItemPage>, cx: &App) -> AnyElement {
+    named_as(version, version.title().to_string(), room, page, cx)
+}
+
+/// The same for a version that is called something else here.
+fn named_as(version: &VersionInfo, title: String, room: &Room, page: &WeakEntity<ItemPage>, cx: &App) -> AnyElement {
     let t = tokens(cx);
     let build = version.build;
-    let title = version.title().to_string();
     let unknown = version.title.is_none();
     let name = version_name(title.clone(), room).w_full().truncate().when(unknown, |name| name.text_color(t.fg_muted));
     let page = page.clone();
@@ -346,11 +350,11 @@ impl ItemPage {
         let installed = self.installed(scene, cx);
         let offers = if scene.social { scene.people.incoming.as_slice() } else { &[] };
         let Some(next) = next_version(scene.item, &scene.data.versions, offers) else {
-            return scene.one(installed.lines, "");
+            return scene.one(installed, "");
         };
-        let (new, apart) = self.available(scene, next, installed.leads, cx);
+        let (new, apart) = self.available(scene, next, cx);
         Folded {
-            old: Piece::lines(installed.lines),
+            old: Piece::lines(installed),
             new: Some(Piece::lines(new)),
             seam: SeamState::Rest,
             apart,

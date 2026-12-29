@@ -16,9 +16,9 @@ async fn meridian(cx: &mut TestAppContext, mode: DemoState) -> (App, CollectionI
     (app, id)
 }
 
-/// From *Get V1.4.2* to the work.
+/// From *Update to V1.4.2* to the work.
 fn get(app: &App, cx: &mut TestAppContext) {
-    app.click(cx, "Get V1.4.2");
+    app.click(cx, "Update to V1.4.2");
     assert!(app.shows(cx, "Comparing"));
     app.advance(cx, 3.0);
     assert!(matches!(app.open_dialog(cx), Some(Dialog::Decide(_))), "an add-on would be switched off");
@@ -66,15 +66,15 @@ async fn the_folder_itself_shows_the_work_and_what_came_of_it(cx: &mut TestAppCo
 #[gpui_kit::test]
 async fn a_cancelled_change_leaves_the_folder_as_it_was(cx: &mut TestAppContext) {
     let (app, _) = meridian(cx, DemoState::Calm).await;
-    app.click(cx, "Get V1.4.2");
+    app.click(cx, "Update to V1.4.2");
     app.click(cx, "Cancel");
     app.advance(cx, 5.0);
-    assert!(!app.has_dialog(cx) && app.shows(cx, "Get V1.4.2"));
+    assert!(!app.has_dialog(cx) && app.shows(cx, "Update to V1.4.2"));
     get(&app, cx);
     app.advance(cx, 1.0);
     app.click(cx, "Cancel this task");
     app.advance(cx, 3.0);
-    assert!(app.shows(cx, "Get V1.4.2") && app.shows(cx, "Installed") && !app.shows(cx, "Before"));
+    assert!(app.shows(cx, "Update to V1.4.2") && app.shows(cx, "Installed") && !app.shows(cx, "Before"));
     assert_eq!(app.toasts(cx), 0);
 }
 
@@ -126,7 +126,7 @@ async fn not_now_is_told_and_the_version_can_still_be_got(cx: &mut TestAppContex
 #[gpui_kit::test]
 async fn nobody_can_be_asked_who_is_not_there(cx: &mut TestAppContext) {
     let (app, _) = meridian(cx, DemoState::Private).await;
-    assert!(!app.shows(cx, "Get V1.4.2"), "sharing is off");
+    assert!(!app.shows(cx, "Update to V1.4.2"), "sharing is off");
     let labels = app.labels(cx).join("\n");
     for word in ["Robin", "Offer ", "offers", "Get it: "] {
         assert!(!labels.contains(word), "{word}: {labels}");

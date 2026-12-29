@@ -14,7 +14,15 @@ use super::support::*;
 
 fn waiting_for(item: CollectionId, build: BuildId, invitation: InvitationId) -> OfferRequest {
     let text = Some("Come and get it".into());
-    OfferRequest { item, build, audience: Vec::new(), invitation: Some(invitation), text, allow_uploads: true }
+    OfferRequest {
+        item,
+        build,
+        audience: Vec::new(),
+        invitation: Some(invitation),
+        follows: Vec::new(),
+        text,
+        allow_uploads: true,
+    }
 }
 
 fn open_ids(test: &TestEngine) -> Vec<InvitationId> {

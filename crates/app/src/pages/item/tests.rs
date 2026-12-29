@@ -81,10 +81,11 @@ async fn only_the_most_urgent_notice_is_shown(cx: &mut TestAppContext) {
     // An add-on was switched off and others have something: each is said once, in
     // its own piece.
     let (app, id) = open(cx, 0, ItemTab::Versions).await;
-    let offered =
-        |app: &App, cx: &mut TestAppContext| app.act(cx, |window, _| window.find_all_by_label("Get V1.4.2").len());
+    let offered = |app: &App, cx: &mut TestAppContext| {
+        app.act(cx, |window, _| window.find_all_by_label("Update to V1.4.2").len())
+    };
     assert_eq!(offered(&app, cx), 1);
-    assert!(!app.shows(cx, "Get it: V1.4.2"), "not again among the other versions");
+    assert!(!app.shows(cx, "Update: V1.4.2"), "not again among the other versions");
     assert!(app.shows(cx, "Review add-ons"));
     // The other parts of the folder are not about versions.
     app.go(cx, Place::Folder { id, tab: ItemTab::Files });
@@ -215,12 +216,15 @@ async fn with_the_version_stored_one_can_go_back_from_an_update(cx: &mut TestApp
     assert!(!app.labels(cx).iter().any(|label| label.contains("Your changes")), "{:?}", app.labels(cx));
 }
 
-/// The Steam game of the sample that is as it was recorded.
+/// The Steam game of the sample, as it was recorded once its own files are left
+/// out.
 async fn racers(cx: &mut TestAppContext) -> (App, CollectionId) {
     let app = App::start(cx, DemoState::Calm, Start::default(), 1120.0, 900.0).await;
     let library = app.backend.library().expect("library");
     let id = library.iter().find(|item| item.name == "Skyline Racers").expect("a sample folder").id;
     app.go(cx, Place::Folder { id, tab: ItemTab::Versions });
+    app.click(cx, "Leave them out");
+    app.advance(cx, 20.0);
     (app, id)
 }
 
@@ -271,6 +275,10 @@ async fn a_copy_is_asked_for_made_and_gone_back_to_after_an_update(cx: &mut Test
     // What Steam brought stays, and what is installed now is copied in its turn.
     let versions = app.backend.versions(id).expect("versions");
     assert!(versions.iter().any(|version| version.title.is_none() && version.availability == Availability::Offline));
+    // The page says what that is, and does not call it going back once more.
+    assert!(app.shows(cx, "Details of What Steam had installed"), "{:?}", app.labels(cx));
+    assert!(app.shows(cx, "Before") && app.shows(cx, "First seen December 28, 2026"), "{:?}", app.labels(cx));
+    assert!(app.shows(cx, "Switch to Unknown version") && !app.shows(cx, "Go back to Unknown version"));
     app.advance(cx, 20.0);
     app.advance(cx, 20.0);
     assert!(matches!(copy(&app), CopyState::Complete(label) if label.title() == "Season 3"), "{:?}", copy(&app));
@@ -343,6 +351,19 @@ async fn a_later_copy_that_is_cancelled_leaves_the_first_one(cx: &mut TestAppCon
 }
 
 #[gpui_kit::test]
+async fn keeping_a_folder_that_is_as_it_was_looks_first_and_says_so(cx: &mut TestAppContext) {
+    let (app, id) = racers(cx).await;
+    let versions = |app: &App| app.backend.versions(id).expect("versions").len();
+    let before = versions(&app);
+    app.click(cx, "More actions");
+    app.click(cx, "Keep as a new version");
+    assert!(!app.has_dialog(cx), "there may be nothing to keep");
+    app.advance(cx, 60.0);
+    assert!(app.shows(cx, "Nothing has changed in Skyline Racers"), "{:?}", app.labels(cx));
+    assert_eq!(versions(&app), before);
+}
+
+#[gpui_kit::test]
 async fn a_copy_switched_on_after_an_update_says_when_it_is_made(cx: &mut TestAppContext) {
     let (app, id) = open(cx, 1, ItemTab::Versions).await;
     app.click(cx, "Keep a copy next time…");
@@ -398,10 +419,10 @@ const OLDEST: &str = "V1.3.9, Release date disputed, On this PC";
 #[gpui_kit::test]
 async fn a_version_opens_its_details_and_offers_the_right_direction(cx: &mut TestAppContext) {
     let (app, _) = open(cx, 0, ItemTab::Versions).await;
-    assert!(app.shows(cx, "Get V1.4.2"));
+    assert!(app.shows(cx, "Update to V1.4.2"));
     assert!(app.shows(cx, "Go back: V1.4.0"));
     assert!(!app.shows(cx, "Go back: V1.4.1"), "the installed one");
-    assert!(!app.shows(cx, "Get it: V1.4.2"), "it stands in the folder");
+    assert!(!app.shows(cx, "Update: V1.4.2"), "it stands in the folder");
     assert!(app.top_of(cx, NEWEST) < app.top_of(cx, OLDER), "the folder, then the others");
     assert!(app.top_of(cx, OLDER) < app.top_of(cx, OLDEST), "newest first where that is known");
     assert!(app.top_of(cx, OLDEST) < app.top_of(cx, DECEMBER), "and last what went a separate way");

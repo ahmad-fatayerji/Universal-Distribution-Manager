@@ -1,7 +1,10 @@
 //! What others are told is one state of things, however many threads are at it,
 //! and what they were told before does not make an offer news again.
 
-use udm_api::{IncomingState, OfferAnswer};
+use std::collections::HashSet;
+
+use udm_api::{IncomingState, OfferAnswer, RelationChoice};
+use udm_sharing::MetadataBundle;
 
 use super::*;
 
@@ -127,8 +130,51 @@ fn what_an_offer_gave_ends_with_it_also_for_requests_that_were_let_in_before() {
     assert_eq!(gets(), (false, false));
     // Nor does an item that was offered pass for one that is shared.
     assert!(serve::offering(alex.inner(), item).unwrap().card.as_ref().unwrap().metadata.is_some());
-    let (cards, _) = exchange::cards(alex.inner(), &before, sam, None, wire::ROOM).unwrap();
-    assert!(cards.len() == 1 && cards[0].metadata.is_none());
+    let (cards, _) = exchange::page(alex.inner(), &before, sam, None, wire::ROOM).unwrap();
+    let told = MetadataBundle::receive(cards[0].metadata.as_ref().unwrap(), &HashSet::from([build]), now_unix());
+    let told = told.unwrap();
+    assert!(cards.len() == 1 && told.claims.is_empty() && told.relations.is_empty());
+}
+
+/// Neither that there is a newer version nor what one is called that nobody got.
+#[test]
+fn whoever_is_offered_a_version_hears_only_which_of_those_that_others_know_it_follows() {
+    let alex = person("Alex");
+    let item = alex.add(&alex.folder("Game", &game(900)));
+    let mut builds = vec![build_of(&alex, item)];
+    for seed in [911, 912, 913] {
+        game(seed).write_to(&alex.path("Game"));
+        alex.done(alex.engine.scan(item).unwrap());
+        let versions = alex.engine.versions(item).unwrap();
+        builds.push(versions.iter().find(|version| version.is_current).unwrap().build);
+        let [.., older, newer] = builds[..] else { unreachable!("there are two") };
+        alex.engine.relate_versions(item, newer, RelationChoice::Newer, older).unwrap();
+    }
+    let [first, second, third, private] = builds[..] else { panic!("{builds:?}") };
+    for build in [first, second, third] {
+        alex.inner().db.record_version(item, build, VersionEvent::Shared, now_unix()).unwrap();
+    }
+    items::content_changed(alex.inner(), item);
+    serve::offering(alex.inner(), item).unwrap();
+    let told = |build| {
+        let signed = cards::order_of(alex.inner(), item, build).unwrap().unwrap();
+        let told = MetadataBundle::receive(&signed, &builds.iter().copied().collect(), now_unix()).unwrap();
+        assert!(told.claims.is_empty());
+        let mut steps: Vec<_> = told.relations.iter().map(|step| (step.subject, step.object)).collect();
+        steps.sort_unstable();
+        steps
+    };
+    let mut wanted = Vec::new();
+    assert_eq!(told(first), wanted);
+    for step in [(second, first), (third, second)] {
+        wanted.push(step);
+        wanted.sort_unstable();
+        assert_eq!(told(step.0), wanted);
+    }
+    // Until it is offered itself.
+    wanted.push((private, third));
+    wanted.sort_unstable();
+    assert_eq!(told(private), wanted);
 }
 
 #[test]

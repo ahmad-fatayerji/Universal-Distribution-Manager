@@ -701,11 +701,12 @@ impl Backend for DemoBackend {
         })
     }
 
-    fn preview_share(&self, id: CollectionId) -> Result<SharePreview> {
+    fn preview_share(&self, id: CollectionId, build: Option<BuildId>) -> Result<SharePreview> {
         let scope = self.file_scope(id)?;
         self.read(|s| {
             let item = &s.items[s.index(id)?];
-            let version = item.current().cloned().ok_or_else(not_found)?;
+            let wanted = |version: &&VersionInfo| build.map_or(version.is_current, |build| version.build == build);
+            let version = item.versions.iter().find(wanted).cloned().ok_or_else(not_found)?;
             let mut audiences: Vec<Audience> =
                 s.groups.iter().map(|g| Audience::Group { id: g.id, name: g.name.clone() }).collect();
             audiences.extend(
@@ -722,7 +723,7 @@ impl Backend for DemoBackend {
                         contributor: None,
                     })
                 }),
-                suggested_predecessor: item.versions.iter().find(|v| v.kept_bytes > 0).map(VersionInfo::label),
+                suggested_predecessor: item.predecessor(&version),
                 version,
                 scope,
                 changed_files: (!item.audiences.is_empty()).then_some(57),

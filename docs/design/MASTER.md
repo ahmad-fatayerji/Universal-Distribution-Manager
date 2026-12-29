@@ -338,7 +338,7 @@ Folders                                   [Apply a patch] [Create patch]
 
 ▭ Project Meridian     ▪▪▪▪▪▪▪───────              0.9 of 1.9 GB  ✕    48 GB
   Getting V1.4.2 from Robin
-▭ Orbital Sandbox      ▪┼┼■──□         (R) Robin  [Get Milestone 12]   12 GB
+▭ Orbital Sandbox      ▪┼┼■──□         (R) Robin  [Update]           12 GB
   Milestone 11
 ┆↓┆ Skyline Racers     □                  (A) Alex  [Get it…]          31 GB
   Season 3, not on this PC yet
@@ -352,15 +352,16 @@ Folders                                   [Apply a patch] [Create patch]
 
 - **Header** at `edge`, without a folder shape: the title and one muted line. At the right *Apply a patch* and the main button *Create patch*.
 - **A row** is one large button to the folder page: tile, name with the installed version below, chain, at most one button, size at the right. Columns: 44, 1.15 parts, 160, 1 part (at least 260), 64, with gaps of 20 (tight: 44, 1 part, 130, 246, 56, with gaps of 16). The header counts only folders on this PC. Rows are 12 apart (tight 10). They share the height that is there, between `row` and 96.
-- **The button** is the obvious next step and only there if there is one. A friend whose version it gets is named directly left of it: disc of 26, 8, the name, 16. If that does not fit the name goes first, then the button says *Get it*.
+- **The button** is the obvious next step and only there if there is one. A friend whose version it gets is named directly left of it: disc of 26, 8, the name, 16. If that does not fit the name goes first, then the button says *Update* or *Get it*.
+- ***Update to V1.4.2*** is only said of a version that is known to be newer, on Home as in the folder and in the list. One whose order nobody has told is *Get V1.4.2*, or *Switch to V1.4.2* if all of it is here.
 
 | Folder | Second line | At the right |
 | --- | --- | --- |
-| A version of it on offer that is not older | "V1.4.1" | disc, name, *Get V1.4.2*. More than 14 characters: *Get it*, with the full name for screen readers and as tooltip |
+| A version of it on offer that is not older | "V1.4.1" | disc, name, *Update to V1.4.2*, or *Get V1.4.2* while the order is not known. More than 14 characters: *Update* or *Get it*, with the full name for screen readers and as tooltip |
 | The same, but the folder only **looks like** the offered one | "V1.4.1" | disc, name, *Get V1.4.2…*, which opens [the page](#a-folder-that-is-not-here) that says where it goes |
 | Offered, and not on this PC | "Season 3, not on this PC yet", dashed tile, one hollow piece as its chain | disc, name, *Get it…* |
 | Whoever has it is offline | unchanged | hollow disc and "Robin is offline", no button |
-| Files changed | "V1.4.1, files changed"; in a folder of a launcher "V1.4.1, probably updated by Steam", and "V1.4.1, updated by Steam" where the launcher itself says so | – |
+| Files changed | "V1.4.1, files changed"; "V1.4.1, updated by Steam" where the launcher itself says so; only "V1.4.1" where a program has [saved its own files](#a-programs-own-files), and while it is not known yet what has changed | – |
 | Interrupted | dot, "Update interrupted" | *Resume or restore…* |
 | Not found | dot, "Not found" | *Find folder…* |
 | First reading | "Reading files" | small seam |
@@ -400,7 +401,7 @@ The folder with the steep seam: at the left the installed version, at the right 
 │      V1.4.1                  ▰▰▰▰      V1.4.2               │
 │      Released November 30   ▰▰▰▰       Released December 28 │
 │                            ▰▰▰▰        “The new harbour …”  │
-│      [Offer…] (K) Kim has V1.4.0       [Get V1.4.2] Not now  1.9 GB
+│      [Offer…] (K) Kim has V1.4.0       [Update to V1.4.2] Not now  1.9 GB
 ╰───────────────────────────╯  ╰─────────────────────────────╯
        Other versions
   ▣    V1.4.0          Released October 14, 2026          On this PC
@@ -416,14 +417,14 @@ What the two pieces say. Where the left one is not named it is "Installed", name
 
 | Situation | Left piece | Right piece | Seam |
 | --- | --- | --- | --- |
-| Somebody offers a version | | disc, "Robin offers", name, date, their line in quotes, **Get V1.4.2**, quiet *Not now*, "1.9 GB" | apart |
+| Somebody offers a version | | disc, "Robin offers", name, date, their line in quotes, **Update to V1.4.2**, quiet *Not now*, "1.9 GB" | apart |
 | The same, but the folder only looks like the offered one | | the same with **Get V1.4.2…**, which first shows [where it goes](#a-folder-that-is-not-here) | apart |
-| After *Not now* | | disc, "Available from Robin", the same, *Get V1.4.2* neutral, "1.9 GB" | apart |
-| It can be got without an offer | | "Available", name, date, **Get V1.4.2**, "1.9 GB from Robin" | apart |
+| After *Not now* | | disc, "Available from Robin", the same, *Update to V1.4.2* neutral, "1.9 GB" | apart |
+| It can be got without an offer | | "Available", name, date, **Update to V1.4.2**, "1.9 GB from Robin" | apart |
 | All of it is here already | | as otherwise; the button is **Update to V1.4.2**, beside it "On this PC" | rest |
 | Size not known yet | | "At most 48 GB" if the size of the whole version is known, otherwise "Size not known yet" | apart |
-| Order not known | | under the date "Which one is newer is not known." | as otherwise |
-| Alternative, or gone separate ways | | "Neither one is newer." | as otherwise |
+| Order not known | | under the date "Which one is newer is not known."; the button is **Get V1.4.2**, or **Switch to V1.4.2** if all of it is here | as otherwise |
+| Alternative, or gone separate ways | | "Neither one is newer."; the same buttons | as otherwise |
 | Whoever has it is offline | | hollow disc, "Robin offers", name, date, no button; "Robin is offline. You can get it once both PCs have UDM open." | apart |
 | Nothing newer, or one version only | | – | none |
 | No name known | "Unknown version" in `fg_muted` | | |
@@ -437,6 +438,7 @@ What the two pieces say. Where the left one is not named it is "Installed", name
 | Cannot be cancelled now | as above | *Cancel* is off; "It cannot be cancelled right now." | sewing |
 | **Afterwards**, newer or not known | "Before", the earlier version, *Go back* | Installed, the new version, its action line | done |
 | **Afterwards**, gone back | Installed, the older version, its action line | "Before", the newer version, *Update to V1.4.1* | done |
+| **Afterwards**, gone back from what a launcher had installed | "Before", "What Steam had installed" unless it has a name, its date, *Switch* | Installed, its action line | done |
 | Failed | | the failure's title in place of the label with a `danger` glyph, its advice in place of the date, *Try again*, *Details* | as it was |
 | It was being got and is no longer offered | | "V1.4.2 is no longer offered", "Robin took it back or does not have it any more. Your files were not changed." | apart |
 | Interrupted | dot, "Updating was interrupted", name, "Nothing is lost." and the two buttons *Put everything back* and **Finish the update**, each only if it is possible | what it was changing to, if known | stopped |
@@ -448,7 +450,7 @@ What the two pieces say. Where the left one is not named it is "Installed", name
 - **The friend's line** is at most three lines high here and 330 wide; a longer one ends in "…" and is whole in the tooltip. It is plain text: no links, no formatting, no line breaks.
 - ***Not now*** asks nothing. The version stays and can still be got. A toast says what happened: "Robin is told: not now", "You can still get it here." It has no *Undo*: getting it is the way back, and the engine has no other.
 - **Several offers for one folder:** the newest one that is not older than what is installed stands in the piece, the others are rows of *Other versions*.
-- **A folder of a launcher** (`LibraryItem::origin`) whose files have changed was most likely updated by it, and making a patch of that has to be effortless. While that is only likely the label is "Probably updated by Steam", with **Keep as a new version** and *Restore…*.
+- **A folder of a launcher** (`LibraryItem::origin`) whose files have changed was not always updated by it: games save into their folder, too. UDM never guesses that. While the launcher does not say so it is a folder with changed files like any other.
 - **Where the launcher says so** (`LocalChanges::updated_by`) the folder is cut: "Before" with the version and *Go back*, beside it "Installed by Steam", "Unknown version", "Not kept as a version yet", **Keep as a new version**, which records in one click. Nothing is recorded by itself, and no size is shown: only the one of the version before is known. *Go back* is there if a copy or the version is kept, and opens the one dialog about it, which is called "Go back to Season 3" although nobody knows which of the two is newer: that it was there before is certain. What is lost there is "What is installed now is not kept", as Steam’s files are not the user’s changes, so it does not ask about each of them either. Without a copy or the version "Before" says "Steam replaced its files. You can’t go back to it." and offers *Create patch*, from the version before to what is in the folder now, recorded or not: the description of the old version is enough. A toast says once for each update "Steam has updated Skyline Racers", with "Season 3 is still on this PC" or with *Keep a copy next time…*. It goes away by itself and with the page; the menu offers the same.
 - **No longer offered** is said if the work failed and that offer is not among those that arrived here any more (`incoming_offers`). Whether it was taken back or the version is gone from that PC is not told, so the sentence names both.
 
@@ -491,7 +493,7 @@ A launcher replaces files without asking. *Keep a copy before Steam updates…* 
 - **Value:** "On this PC", "1.9 GB from Robin", "Size not known yet", "Nothing to download", "Not available". No discs in these rows; who has a version is in its details.
 - **Order:** newest first where that is known, as the engine gives it. Versions whose order is not known and those that went separate ways come last, 10 px apart from the rest.
 - **Dates** always with their word: "Released", "Shared", "First seen". Disputed: a dot and "Release date disputed". Two versions that would read the same on one day show the time as well.
-- Under the pointer or with the focus the value makes room for *Offer…* (quiet, only while there is somebody and if the version is complete here), *Create patch* (quiet, only if the version's files are here) and the one action: *Go back* only for versions known to be older, *Update* for newer ones, *Get it* if something must be fetched, otherwise *Switch*. *Create patch* opens the create page with this version and the installed one, in the right order.
+- Under the pointer or with the focus the value makes room for *Offer…* (quiet, only while there is somebody and if the version is complete here), *Create patch* (quiet, only if the version's files are here) and the one action: *Go back* only for versions known to be older, *Update* for those known to be newer, *Get it* if something must be fetched, otherwise *Switch*. *Create patch* opens the create page with this version and the installed one, in the right order.
 - The list is drawn only where it is visible: a folder can have hundreds of versions.
 - Failed to load: the error stands in place of the list, and the folder above stays.
 
@@ -505,9 +507,11 @@ A launcher replaces files without asking. *Keep a copy before Steam updates…* 
 
 #### The "…" menu of a folder
 
-*Open in Explorer* · *Rename…* (in place: the name in the tab becomes a field with *Save name* and *Cancel*) · line · *Check files* · *Keep as a new version…* · *Save a version file…* · line · *Keep a copy before Steam updates…* (only where it can, see [The safety copy](#the-safety-copy)) · line · *Offer to a friend…* · *New versions from Robin* ▸ · *Keep previous versions* ▸ · *Free up space…* · line · *Apply a patch…* `Ctrl+O` · *Settings* `Ctrl+,` · line · *Remove from library…*
+*Open in Explorer* · *Rename…* (in place: the name in the tab becomes a field with *Save name* and *Cancel*) · line · *Check files* · *Keep as a new version* · *Save a version file…* · line · *Keep a copy before Steam updates…* (only where it can, see [The safety copy](#the-safety-copy)) · line · *Offer to a friend…* · *New versions from Robin* ▸ · *Keep previous versions* ▸ · *Free up space…* · line · *Apply a patch…* `Ctrl+O` · *Settings* `Ctrl+,` · line · *Remove from library…*
 
 Its rows are 40 high, and 36 where the window is too low for all of them, as nobody chooses between them, so there is no search field either. What ▸ leads to takes the place of the menu, with the way back on top; `Left` and `Right` do the same.
+
+*Keep as a new version…* asks first where files are known to have changed. Otherwise it has no "…" and looks: what has changed is kept, and if nothing has, a toast says so: "Nothing has changed in Project Meridian".
 
 Entries that make no sense at the moment (a folder that is missing or busy) are off. *Offer to a friend…* is always in the menu, also for somebody alone: it is the way to the first friend. *New versions from Robin* is there only if somebody else offers versions of this folder; with several of them it is *New versions from friends* ▸, which lists them. For each: *Only show them*, *Tell me*, *Install them automatically…*. A folder follows one person at a time, so *Tell me* for Robin ends it for Alex. The last one is confirmed ("Whatever Robin offers for Project Meridian replaces the files on this PC without asking first. Only choose this for someone you trust completely."). *Keep previous versions* shows the seven choices, each with its meaning as second line and the chosen one marked. Fewer than before is confirmed, since versions can be lost with it.
 
@@ -730,6 +734,8 @@ So somebody alone meets the word "friend" twice: in one menu entry of a folder, 
 - **Chosen when it opens:** the person of the line that was clicked; from the create page whoever has exactly the Old version. Otherwise the best match: online before offline, known to have an older version before not known, a person before a group, nobody who has it or was offered it already; with nobody, *Someone new*. It is a suggestion in a list, and nothing goes out before the button.
 
 **Right: what.** "Installed" or "On this PC", the version, its date. The name can be changed if more than one version is complete here. Not while an offer to the chosen one is open: then this is the version that was offered. *Add a line…* turns into a field, 240 wide, 140 characters, "A line for Robin"; it goes out with the offer and stands there in quotes afterwards. A version without a name has a field *Name* in place of the date, since the friend would read "Unknown version" too; it can be offered without one.
+
+**Newer than what?** Only whoever offers a version can know that, and whoever gets it reads *Update* instead of *Get it* only if it was said. So below *Add a line…* stands one quiet tick, *Newer than V1.4.1*, or "Newer than the version first seen December 28, 2026" for one without a name. It names the version that this one most likely follows (`SharePreview::suggested_predecessor`): of those that this folder held before, the one offered last, else the most recent. There is no tick if there is none, or if that one is known to be newer. It is set from the start only if the order is known already, from *Newer or older…* or from a release; otherwise UDM would claim something that nobody has said. Taking it out of a known order takes the order back. An offer that is out shows no tick: what it said is said.
 
 #### The foot
 
@@ -1016,7 +1022,7 @@ Every function of the app before this design, and its place now. Nothing is left
 | Settings dialog, five sections | the same popup in the new look, the same rows. *What to keep* and the switch for sharing are in General, *Friends* stands in place of *Sharing* |
 | All other dialogs | the same dialogs in the new look |
 | Share dialog: with whom, private files, consent, ending access | the offer page; the question about private files; *Offer to …* is the consent; *Stop sharing this folder…* |
-| Share dialog: name, number, date, channel, notes, what it follows | *Edit…* and *Newer or older…* of the version |
+| Share dialog: name, number, date, channel, notes, what it follows | *Edit…* and *Newer or older…* of the version; on the offer page the name of a version without one, and *Newer than V1.4.1* |
 | Invitations sent and received, groups, blocking, removing | [Invitations](#invitations), [Rare things](#rare-things) |
 | Drop hint, second start, "is waiting. Open it now?" | the same |
 | Start-up failure, "already running", saving details, closing question, closing cover, news after an update | [Start and end](#start-and-end) |

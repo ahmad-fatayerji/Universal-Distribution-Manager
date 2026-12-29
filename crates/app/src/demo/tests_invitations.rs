@@ -84,8 +84,15 @@ fn an_offer_goes_to_whoever_uses_the_invitation_it_waits_for() {
     let item = library.iter().find(|item| item.name == "Project Meridian").unwrap().id;
     let build = backend.versions(item).unwrap().into_iter().find(|version| version.is_current).unwrap().build;
     let made = backend.create_invitation(None, Role::Member).unwrap();
-    let request =
-        OfferRequest { item, build, audience: Vec::new(), invitation: Some(made.id), text: None, allow_uploads: true };
+    let request = OfferRequest {
+        item,
+        build,
+        audience: Vec::new(),
+        invitation: Some(made.id),
+        follows: Vec::new(),
+        text: None,
+        allow_uploads: true,
+    };
     let id = backend.offer(request).unwrap();
     backend.advance(120.0);
     let offer = backend.offers().unwrap().into_iter().find(|offer| offer.id == id).unwrap();
@@ -121,7 +128,15 @@ fn an_offered_version_that_was_removed_is_said_to_be_gone() {
     let kept = backend.versions(item).unwrap().into_iter().find(|v| !v.is_current && v.kept_bytes > 0).unwrap();
     let friend = backend.friends().unwrap().remove(0);
     let audience = vec![Audience::Friend { id: friend.id, name: friend.name }];
-    let request = OfferRequest { item, build: kept.build, audience, invitation: None, text: None, allow_uploads: true };
+    let request = OfferRequest {
+        item,
+        build: kept.build,
+        audience,
+        invitation: None,
+        follows: Vec::new(),
+        text: None,
+        allow_uploads: true,
+    };
     let id = backend.offer(request).unwrap();
     let available = || backend.offers().unwrap().into_iter().find(|offer| offer.id == id).unwrap().available;
     assert!(available());

@@ -9,7 +9,7 @@ use udm_api::{BuildId, IncomingState, Presence, VersionInfo, format, peer_names}
 use super::NotHere;
 use super::model::{Found, Kind, short_path};
 use crate::nav;
-use crate::pages::item::pieces::{beside_words, get_label, refuse_button};
+use crate::pages::item::pieces::{beside_words, get_label, refuse_button, verbs};
 use crate::pages::item::versions::date_line;
 use crate::theme::{TextRole as _, dp, tokens};
 use crate::ui::folder::lines::version_name;
@@ -176,7 +176,7 @@ impl NotHere {
     }
 
     fn get_button(&self, version: &VersionInfo, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let (text, spoken) = get_label(version, "Get", "");
+        let (text, spoken) = get_label(version, verbs(version.relationship, false));
         let nowhere = self.place().is_none() || self.shortage().is_some();
         big(main_button("get-next", text))
             .accessibility_label(spoken)

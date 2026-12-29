@@ -136,7 +136,7 @@ mod tests {
         app.go(cx, kit(&app));
         app.advance(cx, UNTIL_THEN);
         assert_eq!(told(&app, cx).0, 0);
-        assert!(app.shows(cx, "Get Spring refresh"));
+        assert!(app.shows(cx, "Update to Spring refresh"));
     }
 
     #[gpui_kit::test]

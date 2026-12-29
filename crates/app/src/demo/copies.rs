@@ -175,7 +175,7 @@ impl State {
         if let Ok(item) = self.item_mut(id)
             && item.trouble == Trouble::None
         {
-            item.trouble = Trouble::Changed;
+            (item.trouble, item.wrote) = (Trouble::Changed, None);
             events.push(Event::ItemChanged(id));
             events.push(Event::LibraryChanged);
         }

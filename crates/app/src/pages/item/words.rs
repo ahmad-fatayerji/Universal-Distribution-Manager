@@ -1,17 +1,25 @@
 //! The sentences and small decisions of the item page, apart from drawing.
 
 use udm_api::{
-    ItemDetail, ItemStatus, JobInfo, JobKind, JobOutcome, JobState, PeerRef, Presence, Relationship, UnixTime, format,
+    ItemDetail, ItemStatus, JobInfo, JobKind, JobOutcome, JobState, PeerRef, Presence, Relationship, UnixTime,
+    VersionInfo, format,
 };
 use udm_core::version::MetadataSource;
 
-/// What is not known, or not so, about the order of another version.
-pub fn order_words(relationship: &Relationship) -> Option<&'static str> {
-    match relationship {
-        Relationship::Newer(_) | Relationship::Older(_) => None,
-        Relationship::Divergent | Relationship::Alternative => Some("Neither one is newer"),
-        Relationship::Unknown | Relationship::Same => Some("Which one is newer is not known"),
-    }
+/// What [`VersionInfo::order_from`] says if it was the user.
+pub const ME: &str = "You";
+
+/// What the button of another version does not say about its order: that it is not
+/// known, or who else says it.
+pub fn order_words(version: &VersionInfo) -> Option<String> {
+    let known = match version.relationship {
+        Relationship::Divergent | Relationship::Alternative => return Some("Neither one is newer".into()),
+        Relationship::Unknown | Relationship::Same => return Some("Which one is newer is not known".into()),
+        Relationship::Newer(_) => "Newer",
+        Relationship::Older(_) => "Older",
+    };
+    let said_by = version.order_from.as_ref().filter(|who| *who != ME)?;
+    Some(format!("{known} than the installed one, according to {said_by}"))
 }
 
 /// Whether the folder can take another task right now.

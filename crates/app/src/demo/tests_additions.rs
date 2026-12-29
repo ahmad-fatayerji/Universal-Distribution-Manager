@@ -217,7 +217,7 @@ fn a_check_finds_damage_that_nothing_else_shows() {
 fn a_share_and_an_invitation_can_fail_after_a_while() {
     let backend = demo();
     let kit = find(&backend, "Brand Design Kit").id;
-    let preview = backend.preview_share(kit).unwrap();
+    let preview = backend.preview_share(kit, None).unwrap();
     assert!(preview.shared_with.is_empty() && !preview.uploads_allowed);
     let request = ShareRequest {
         item: kit,
@@ -230,10 +230,10 @@ fn a_share_and_an_invitation_can_fail_after_a_while() {
     let id = backend.share(request.clone()).unwrap();
     backend.advance(2.0);
     assert!(matches!(job(&backend, id).state, JobState::Failed(_)));
-    assert!(backend.preview_share(kit).unwrap().shared_with.is_empty());
+    assert!(backend.preview_share(kit, None).unwrap().shared_with.is_empty());
     let again = backend.retry_job(id).unwrap();
     assert!(matches!(finished(&backend, again), JobState::Completed(_)));
-    let shared = backend.preview_share(kit).unwrap();
+    let shared = backend.preview_share(kit, None).unwrap();
     assert_eq!((shared.shared_with, shared.uploads_allowed), (request.audience, true));
 
     let id = backend.accept_invitation("udm1-lost").unwrap();

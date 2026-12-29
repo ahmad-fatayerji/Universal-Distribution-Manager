@@ -250,6 +250,28 @@ fn shared_metadata_is_attributed_to_its_sender_and_never_official() {
 }
 
 #[test]
+fn an_order_says_nothing_but_the_order() {
+    let sender = Identity::generate();
+    let (collection, from) = (CollectionId::new(), sender.device_id());
+    let held = HashSet::from([BuildId([1; 32]), BuildId([2; 32])]);
+    let signed = MetadataBundle::sign_order(&sender, collection, &[relation(2, 1, None)], NOW).unwrap();
+    let received = MetadataBundle::receive(&signed, &held, NOW).unwrap();
+    assert!(received.order_only && received.claims.is_empty());
+    assert_eq!(received.relations, [BuildRelation { contributor: Some(from), ..relation(2, 1, None) }]);
+    let whole = MetadataBundle::sign(&sender, collection, &[], &[], NOW).unwrap();
+    assert!(!MetadataBundle::receive(&whole, &held, NOW).unwrap().order_only);
+
+    let forged = |context, claims: Vec<VersionClaim>| {
+        let body = (collection, from, NOW, claims, Vec::<BuildRelation>::new());
+        sender.sign(context, encode_framed(*b"UDMORDER", 1, &body).unwrap())
+    };
+    assert!(MetadataBundle::receive(&forged("udm version order v1", vec![]), &held, NOW).is_ok());
+    let names_something = forged("udm version order v1", vec![claim(1, Some(from), NOW)]);
+    assert!(MetadataBundle::receive(&names_something, &held, NOW).is_err());
+    assert!(MetadataBundle::receive(&forged("udm metadata bundle v1", vec![]), &held, NOW).is_err());
+}
+
+#[test]
 fn a_bundle_speaking_for_someone_else_is_rejected_whole() {
     let sender = Identity::generate();
     let victim = Identity::generate().device_id();

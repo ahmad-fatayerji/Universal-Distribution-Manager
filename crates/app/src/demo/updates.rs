@@ -243,6 +243,7 @@ impl Item {
     /// one installed until now.
     fn activate(&mut self, build: BuildId, relationship: Relationship, keep_previous: bool) {
         let previous = self.current().map(|v| v.build);
+        let order_from = self.versions.iter().find(|v| v.build == build).and_then(|v| v.order_from.clone());
         // An empty folder is not a version worth remembering.
         self.versions.retain(|v| !v.is_current || v.full_size > 0);
         for version in &mut self.versions {
@@ -256,6 +257,11 @@ impl Item {
                 | (Relationship::Older(_), known @ Relationship::Newer(_)) => known,
                 _ => Relationship::Unknown,
             };
+            if Some(version.build) == previous {
+                version.order_from = order_from.clone();
+            } else if version.relationship == Relationship::Unknown {
+                version.order_from = None;
+            }
             if version.is_current {
                 version.is_current = false;
                 offered_or_gone(version);
@@ -268,6 +274,7 @@ impl Item {
             if version.build == build {
                 version.is_current = true;
                 version.relationship = Relationship::Same;
+                version.order_from = None;
                 version.availability = Availability::Installed;
                 version.dates.installed = Some(NOW);
                 self.info.size = version.full_size;

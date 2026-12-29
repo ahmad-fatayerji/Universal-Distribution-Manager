@@ -22,6 +22,9 @@ pub struct OfferRequest {
     /// Also for whoever uses this invitation for a friend, which must still be
     /// open. The offer ends with it unless somebody did.
     pub invitation: Option<InvitationId>,
+    /// The versions it is newer than, as the user has confirmed. Empty when that is
+    /// not known: whoever gets it is told so.
+    pub follows: Vec<BuildId>,
     /// A few words for them. Cut to [`MAX_OFFER_TEXT`] characters.
     pub text: Option<String>,
     /// As in [`ShareRequest::allow_uploads`]: without it nothing is offered, and

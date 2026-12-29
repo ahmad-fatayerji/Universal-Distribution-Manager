@@ -147,6 +147,10 @@ impl<B: udm_api::Backend> App<B> {
         self.find(cx, label).unwrap_or_else(|| panic!("nothing is called {label:?}")).disabled() == Some(true)
     }
 
+    pub fn is_checked(&self, cx: &mut TestAppContext, label: &str) -> bool {
+        self.find(cx, label).unwrap_or_else(|| panic!("nothing is called {label:?}")).checked() == Some(true)
+    }
+
     pub fn has_focus(&self, cx: &mut TestAppContext, label: &str) -> bool {
         self.find(cx, label).is_some_and(|element| element.focused() == Some(true))
     }

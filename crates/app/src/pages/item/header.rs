@@ -268,7 +268,13 @@ fn entries(
     });
     all.push(check.off(!idle).into());
     let recorded = item.clone();
-    let record = row(Icons::Save, "Keep as a new version…", move |window, cx| record_changes(&recorded, window, cx));
+    let record = match item.status == ItemStatus::ChangedLocally {
+        true => row(Icons::Save, "Keep as a new version…", move |window, cx| record_changes(&recorded, window, cx)),
+        // Nothing is known to have changed: it looks, and says so if that is true.
+        false => row(Icons::Save, "Keep as a new version", move |window, cx| {
+            perform(window, cx, None, move |b| b.scan(id));
+        }),
+    };
     all.push(record.off(!idle).into());
     if restorable && item.status == ItemStatus::ChangedLocally {
         let restore = row(Icons::RotateCcw, "Restore files…", move |window, cx| {

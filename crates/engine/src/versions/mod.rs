@@ -12,8 +12,8 @@ use std::collections::{BinaryHeap, HashMap, HashSet};
 
 use udm_api::{Availability, ClaimOption, Event, PeerRef, VersionConflict, VersionDates, VersionInfo, VersionLabel};
 use udm_core::version::{
-    ClaimConflict, Field, MetadataSource, RelationKind, Relationship, VersionDescription, VersionFact, describe,
-    record_claim,
+    BuildRelation, ClaimConflict, Field, MetadataSource, RelationKind, Relationship, VersionDescription, VersionFact,
+    describe, record_claim,
 };
 use udm_core::{BuildId, CalendarDate, CollectionId, DeviceId, Error, ErrorKind, Result, VersionClaim, VersionGraph};
 use udm_storage::{KeptVersion, KnownVersion, Offer};
@@ -271,6 +271,10 @@ pub(crate) fn list(engine: &Inner, id: CollectionId) -> Result<Vec<VersionInfo>>
             notes: description.notes,
             is_current,
             relationship: current.map_or(Relationship::Unknown, |current| graph.relationship(build, current)),
+            order_from: match current.and_then(|current| graph.order(build, current)) {
+                Some((_, steps)) => said_by(engine, &steps)?,
+                None => None,
+            },
             channel: channels.get(&build).copied(),
             peers,
             availability,
@@ -296,6 +300,21 @@ pub(super) fn field_of(fact: &VersionFact) -> Field {
     }
 }
 
+/// Who said something, as the user reads it.
+fn contributor(engine: &Inner, device: Option<DeviceId>) -> Result<String> {
+    device.map_or_else(|| Ok("You".into()), |device| device_name(engine, device))
+}
+
+/// The one person whose word all of these are.
+fn said_by(engine: &Inner, steps: &[BuildRelation]) -> Result<Option<String>> {
+    match steps {
+        [first, others @ ..] if others.iter().all(|step| step.contributor == first.contributor) => {
+            contributor(engine, first.contributor).map(Some)
+        }
+        _ => Ok(None),
+    }
+}
+
 /// The user settled a disagreement if they stated a value themselves after
 /// everything that disagrees was recorded.
 fn is_settled(field: Field, claims: &[VersionClaim]) -> bool {
@@ -311,10 +330,7 @@ fn conflicts(engine: &Inner, found: &[ClaimConflict], claims: &[VersionClaim]) -
         let option = |claim: &VersionClaim| {
             Ok::<_, Error>(ClaimOption {
                 value: claim.fact.clone(),
-                contributor: match claim.contributor {
-                    Some(device) => device_name(engine, device)?,
-                    None => "You".into(),
-                },
+                contributor: contributor(engine, claim.contributor)?,
                 source: claim.source.clone(),
                 confidence: claim.confidence,
             })

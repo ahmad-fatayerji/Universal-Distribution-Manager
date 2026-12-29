@@ -102,6 +102,9 @@ pub struct VersionInfo {
     /// This version compared with the installed one: `Newer` means this one is
     /// newer. `Unknown` when there is no reliable evidence.
     pub relationship: Relationship,
+    /// Who says that it is newer or older: "You" or the name of a friend. `None`
+    /// where the order is not known or takes the word of several people.
+    pub order_from: Option<String>,
     pub channel: Option<Channel>,
 
     /// Authorised devices that offer this exact build.

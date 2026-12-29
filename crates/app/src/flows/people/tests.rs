@@ -116,7 +116,8 @@ async fn a_friend_is_listed_with_what_was_only_offered_to_them(cx: &mut TestAppC
     };
     assert!(!gets(&app, cx));
     let audience = vec![Audience::Friend { id: alex.id, name: alex.name }];
-    let request = OfferRequest { item, build, audience, invitation: None, text: None, allow_uploads: true };
+    let request =
+        OfferRequest { item, build, audience, invitation: None, follows: Vec::new(), text: None, allow_uploads: true };
     app.backend.offer(request).expect("offered");
     app.act(cx, |_, _| ());
     assert!(gets(&app, cx));

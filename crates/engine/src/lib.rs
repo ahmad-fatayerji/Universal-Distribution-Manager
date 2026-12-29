@@ -275,7 +275,9 @@ impl Backend for Engine {
         versions::list(&self.inner, id)
     }
     fn edit_version(&self, id: CollectionId, build: BuildId, edit: VersionEdit) -> Result<()> {
-        versions::edit::edit_version(&self.inner, id, build, edit)?.answer()
+        let overruled = versions::edit::edit_version(&self.inner, id, build, edit)?;
+        sharing::renew_release(&self.inner, id, build)?;
+        overruled.answer()
     }
     fn relate_versions(
         &self,
@@ -403,8 +405,8 @@ impl Backend for Engine {
     fn set_blocked(&self, device: DeviceId, blocked: bool) -> Result<()> {
         sharing::set_blocked(&self.inner, device, blocked)
     }
-    fn preview_share(&self, id: CollectionId) -> Result<SharePreview> {
-        sharing::preview_share(&self.inner, id)
+    fn preview_share(&self, id: CollectionId, build: Option<BuildId>) -> Result<SharePreview> {
+        sharing::preview_share(&self.inner, id, build)
     }
     fn share(&self, request: ShareRequest) -> Result<JobId> {
         sharing::share(&self.inner, request)

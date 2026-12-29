@@ -21,6 +21,7 @@ use udm_api::{
     CollectionId, IncomingOffer, InterruptedUpdate, JobKind, JobState, LibraryItem, UpdateSource, VersionInfo, format,
 };
 
+use self::model::Changed;
 use crate::flows::change::{Asked, Next};
 use crate::motion;
 use crate::nav::{self, Dialog, PatchSides, SettingsSection};
@@ -46,8 +47,8 @@ const FREED_STAYS: Duration = Duration::from_secs(60);
 /// The versions of a folder, and what redraws the page when they arrive.
 type Versions = (Entity<Loaded<Vec<VersionInfo>>>, Subscription);
 
-/// The launcher that says it has updated a folder.
-type Updater = (Entity<Loaded<Option<String>>>, Subscription);
+/// What has changed in a folder, and the same.
+type Difference = (Entity<Loaded<Changed>>, Subscription);
 
 /// A line of the list.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -76,8 +77,8 @@ pub struct HomePage {
     scroll: UniformListScrollHandle,
     /// The versions of the folders that have been drawn, for their chains.
     versions: HashMap<CollectionId, Versions>,
-    /// Who has updated the changed folders of launchers that have been drawn.
-    updaters: HashMap<CollectionId, Updater>,
+    /// What has changed in the changed folders that have been drawn.
+    changed: HashMap<CollectionId, Difference>,
     /// Reading has taken long enough to show placeholders.
     slow: bool,
     /// Where the rows are, for the folder that grows out of one or goes back.
@@ -137,7 +138,7 @@ impl HomePage {
             selected: None,
             scroll: UniformListScrollHandle::new(),
             versions: HashMap::new(),
-            updaters: HashMap::new(),
+            changed: HashMap::new(),
             slow: false,
             rows: Rows::default(),
             homecoming: None,

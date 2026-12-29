@@ -2,7 +2,7 @@
 //! a copy of a shared collection, and goes on under that collection's id with
 //! everything it has here.
 
-use rusqlite::params;
+use rusqlite::{Connection, params};
 use udm_core::version::MetadataSource;
 use udm_core::{CollectionId, DeviceId, Error, ErrorKind, Result, VersionClaim};
 
@@ -85,9 +85,18 @@ impl Database {
             for (row, _) in theirs {
                 execute(tx, "DELETE FROM claims WHERE rowid = ?1", [row])?;
             }
-            // Basis 0 is what a person said; release history has another.
-            let said = "DELETE FROM relations WHERE collection = ?1 AND basis = 0 AND contributor = ?2";
-            execute(tx, said, params![collection.0.as_bytes(), device.0]).map(drop)
+            withdraw_order(tx, collection, device)
         })
     }
+
+    /// The same for what `device` has said about the order alone.
+    pub fn withdraw_order_by(&self, collection: CollectionId, device: DeviceId) -> Result<()> {
+        self.write(|tx| withdraw_order(tx, collection, device))
+    }
+}
+
+fn withdraw_order(tx: &Connection, collection: CollectionId, device: DeviceId) -> Result<()> {
+    // Basis 0 is what a person said; release history has another.
+    let said = "DELETE FROM relations WHERE collection = ?1 AND basis = 0 AND contributor = ?2";
+    execute(tx, said, params![collection.0.as_bytes(), device.0]).map(drop)
 }

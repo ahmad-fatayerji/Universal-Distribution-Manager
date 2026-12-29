@@ -13,8 +13,8 @@ use super::super::ItemPage;
 use super::super::versions::files_here;
 use super::installed::size_words;
 use super::launcher::{gone_words, patch_from};
-use super::next::get_label;
-use super::{Folded, Scene, muted, named, plain_name, small_work};
+use super::next::{get_label, verbs};
+use super::{Folded, Scene, muted, named, named_as, plain_name, small_work};
 use crate::flows::change::{Asked, Next};
 use crate::flows::on_page;
 use crate::store::perform;
@@ -48,6 +48,9 @@ pub(in super::super) struct Work {
     changed_by: Option<Option<String>>,
     /// The same, once another version has been recorded in their place.
     replaced: Option<Option<String>>,
+    /// The version that a launcher has installed, and which one that is. Recorded
+    /// it says so only here.
+    brought: Option<(BuildId, String)>,
     /// The offer that is being got, so that its end can be told.
     offer: Option<(BuildId, PeerRef)>,
     failed: Option<Failed>,
@@ -77,6 +80,9 @@ impl Work {
             self.installed = installed;
             // What this app put in the place of the changed files is nobody else's.
             self.replaced = self.changed_by.take().filter(|_| is_recorded(data));
+            if let (Some(build), Some(Some(launcher))) = (installed, &self.replaced) {
+                self.brought = Some((build, launcher.clone()));
+            }
             self.failed = None;
         }
         match &data.changes {
@@ -375,18 +381,24 @@ impl ItemPage {
         }
         let (item, build) = (scene.item.id, before.build);
         let gone_back = matches!(before.relationship, Relationship::Newer(_));
-        let title = before.title().to_string();
-        let lines = Lines::new("Before", named(before, &scene.room, &scene.page, cx));
+        // One has just gone back from it, so it is not something to go back to.
+        let brought = self.work.brought.as_ref().filter(|(brought, _)| *brought == build);
+        let undone = gone_back || brought.is_some();
+        let title = match brought.filter(|_| before.title.is_none()) {
+            Some((_, launcher)) => format!("What {launcher} had installed"),
+            None => before.title().to_string(),
+        };
+        let lines = Lines::new("Before", named_as(before, title.clone(), &scene.room, &scene.page, cx));
         let lines = match (replaced, here) {
             (_, true) => {
-                let (label, spoken) = match gone_back {
-                    true => get_label(before, "Update", "to "),
+                let (label, spoken) = match undone {
+                    true => get_label(before, verbs(before.relationship, true)),
                     false => ("Go back".to_string(), format!("Go back to {title}")),
                 };
                 let button = big(neutral_button("go-back", label)).accessibility_label(spoken).on_click(cx.listener(
                     move |page, _, window, cx| {
                         let source = UpdateSource::Version { item, build };
-                        match gone_back {
+                        match undone {
                             true => page.start(source, window, cx),
                             false => page.go_back(source, window, cx),
                         }
@@ -401,7 +413,7 @@ impl ItemPage {
             (None, false) => lines.date(scene.date(before, cx)),
         };
         // With what the change left to settle, e.g. an add-on that was switched off.
-        let installed = self.installed(scene, cx).lines;
+        let installed = self.installed(scene, cx);
         let (old, new) = if gone_back { (installed, lines) } else { (lines, installed) };
         Some(Folded {
             old: Piece::lines(old),
@@ -485,7 +497,7 @@ impl ItemPage {
         cx: &mut Context<Self>,
     ) -> Folded {
         Folded {
-            old: Piece::lines(self.installed(scene, cx).lines),
+            old: Piece::lines(self.installed(scene, cx)),
             new: Some(Piece::lines(new)),
             seam: SeamState::Rest,
             apart: version.is_none_or(|version| !files_here(version)),

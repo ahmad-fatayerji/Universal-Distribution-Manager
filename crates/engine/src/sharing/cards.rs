@@ -4,12 +4,12 @@
 use std::collections::{BTreeMap, HashSet};
 
 use udm_core::release::SignedBytes;
-use udm_core::version::{MetadataSource, RelationBasis, VersionFact};
+use udm_core::version::{BuildRelation, MetadataSource, RelationBasis, RelationKind, VersionFact};
 use udm_core::{BuildId, CollectionId, Confidence, ContentHash, Error, Result, VersionClaim};
 use udm_sharing::MetadataBundle;
 use udm_sharing::metadata::MAX_STATEMENTS;
 
-use super::releases::Known;
+use super::releases::{self, Known};
 use super::wire::{self, Card};
 use super::{book, identity};
 use crate::{Inner, items, now_unix};
@@ -52,6 +52,15 @@ fn known_elsewhere(
     }
 }
 
+/// How the user has put these versions in order.
+fn own_order(engine: &Inner, id: CollectionId, builds: &HashSet<BuildId>) -> Result<Vec<BuildRelation>> {
+    let graph = engine.db.version_graph(id)?.0;
+    let own = graph.relations().iter();
+    let own = own.filter(|relation| relation.contributor.is_none() && relation.basis == RelationBasis::Person);
+    let own = own.filter(|relation| builds.contains(&relation.subject) && builds.contains(&relation.object));
+    Ok(own.take(MAX_STATEMENTS).cloned().collect())
+}
+
 /// What this device itself says about the versions of an item, signed. `None`
 /// while there was never anything to say.
 fn bundle(engine: &Inner, id: CollectionId, builds: &HashSet<BuildId>) -> Result<Option<SignedBytes>> {
@@ -62,15 +71,7 @@ fn bundle(engine: &Inner, id: CollectionId, builds: &HashSet<BuildId>) -> Result
     // If there is too much to say, the most recent counts.
     claims.sort_by_key(|claim| (std::cmp::Reverse(claim.recorded_unix), claim.build));
     claims.truncate(MAX_STATEMENTS);
-    let graph = engine.db.version_graph(id)?.0;
-    let relations: Vec<_> = graph
-        .relations()
-        .iter()
-        .filter(|relation| relation.contributor.is_none() && relation.basis == RelationBasis::Person)
-        .filter(|relation| builds.contains(&relation.subject) && builds.contains(&relation.object))
-        .take(MAX_STATEMENTS)
-        .cloned()
-        .collect();
+    let relations = own_order(engine, id, builds)?;
     let said = postcard::to_allocvec(&(&claims, &relations)).map_err(|e| Error::internal(e.to_string()))?;
     let said = ContentHash::of(&said);
     let before = book(engine).read(|records| records.issued.get(&id).copied())?;
@@ -85,6 +86,31 @@ fn bundle(engine: &Inner, id: CollectionId, builds: &HashSet<BuildId>) -> Result
         }
     };
     let signed = MetadataBundle::sign(&*identity(engine)?, id, &claims, &relations, issued)?;
+    Ok((signed.payload.len() <= wire::MAX_BUNDLE_BYTES).then_some(signed))
+}
+
+/// The part of the above for whoever is offered only `build`: what the user has
+/// said it is newer than, and those versions in turn. They hear nothing else of
+/// other versions, neither a name nor that there is a newer one. No statements
+/// take back earlier ones. Call after [`card`] was made.
+pub(super) fn order_of(engine: &Inner, id: CollectionId, build: BuildId) -> Result<Option<SignedBytes>> {
+    let Some((issued, _)) = book(engine).read(|records| records.issued.get(&id).copied())? else { return Ok(None) };
+    let builds = known_elsewhere(engine, id, &[build], &*releases::known(engine, id)?)?;
+    let mut order = own_order(engine, id, &builds)?;
+    let mut older = HashSet::from([build]);
+    loop {
+        let next = order.iter().filter(|step| step.kind == RelationKind::NewerThan && older.contains(&step.subject));
+        let next: Vec<BuildId> = next.map(|step| step.object).filter(|object| !older.contains(object)).collect();
+        if next.is_empty() {
+            break;
+        }
+        older.extend(next);
+    }
+    order.retain(|relation| match relation.kind {
+        RelationKind::NewerThan => older.contains(&relation.subject),
+        RelationKind::Alternative | RelationKind::Divergent => relation.subject == build || relation.object == build,
+    });
+    let signed = MetadataBundle::sign_order(&*identity(engine)?, id, &order, issued)?;
     Ok((signed.payload.len() <= wire::MAX_BUNDLE_BYTES).then_some(signed))
 }
 

@@ -306,6 +306,7 @@ mod tests {
             conflicts: Vec::new(),
             is_current: current,
             relationship,
+            order_from: None,
             channel: None,
             peers: Vec::new(),
             availability: Availability::Offline,

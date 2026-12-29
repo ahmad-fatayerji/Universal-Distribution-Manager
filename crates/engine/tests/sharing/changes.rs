@@ -87,14 +87,14 @@ fn the_dialog_knows_what_came_before_and_only_guesses_the_date() {
     let item = alex.add(&folder);
     befriend(&alex, &sam);
     let version_1 = current(&alex, item).build;
-    assert_eq!(alex.engine.preview_share(item).unwrap().suggested_predecessor, None);
+    assert_eq!(alex.engine.preview_share(item, None).unwrap().suggested_predecessor, None);
 
     // A launcher updates the folder, which this app only sees happen.
     let second = patched(&first, 961);
     second.write_to(&folder);
     alex.done(alex.engine.scan(item).unwrap());
-    let dialog = alex.engine.preview_share(item).unwrap();
-    assert_eq!(dialog.suggested_predecessor.map(|version| version.build), Some(version_1));
+    let dialog = alex.engine.preview_share(item, None).unwrap();
+    assert_eq!(dialog.suggested_predecessor.map(|before| before.version.build), Some(version_1));
     let guess = dialog.suggested_date.expect("the files have dates");
     assert_eq!(guess.confidence, Confidence::Estimate);
     share(&alex, item, vec![friend(&sam)], "2", &[version_1]);
@@ -106,8 +106,8 @@ fn the_dialog_knows_what_came_before_and_only_guesses_the_date() {
     std::fs::remove_file(folder.join("game.exe")).unwrap();
     third.write_to(&folder);
     alex.done(alex.engine.scan(item).unwrap());
-    let dialog = alex.engine.preview_share(item).unwrap();
-    assert_eq!(dialog.suggested_predecessor.map(|version| version.build), Some(version_2));
+    let dialog = alex.engine.preview_share(item, None).unwrap();
+    assert_eq!(dialog.suggested_predecessor.map(|before| before.version.build), Some(version_2));
     assert_eq!((dialog.changed_files, dialog.changed_bytes), (Some(2), Some(5_000)));
 
     let version = VersionEdit { release_date: Some(date(2999, 1, 1)), ..VersionEdit::default() };

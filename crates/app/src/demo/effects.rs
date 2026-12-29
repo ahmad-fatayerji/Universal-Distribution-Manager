@@ -32,8 +32,9 @@ impl State {
                         let was_current = version.is_current;
                         version.is_current = false;
                         version.availability = Availability::Offline;
+                        // Nobody has said how what was just found compares with any.
+                        (version.relationship, version.order_from) = (Relationship::Unknown, None);
                         if launcher && was_current {
-                            version.relationship = Relationship::Unknown;
                             match copied {
                                 true => version.kept_bytes = size,
                                 false => version.availability = Availability::Unavailable,

@@ -24,7 +24,7 @@ const LISTED: usize = 12;
 
 /// Whether all that differs is what the program writes for itself, as far as UDM
 /// can tell. The folder is then as usual, and the line below it says the rest.
-pub(super) fn is_own_writing(data: &ItemDetail) -> bool {
+pub(crate) fn is_own_writing(data: &ItemDetail) -> bool {
     let Some(changes) = data.changes.as_ref().filter(|changes| changes.updated_by.is_none()) else { return false };
     let rules = TrackedScope { only: None, exclude: changes.leave_out.clone() }.compile();
     // Those that no pattern covers come first.
