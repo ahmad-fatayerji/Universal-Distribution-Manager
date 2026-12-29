@@ -1,6 +1,8 @@
 //! The few things done with the registry, all below `HKEY_CURRENT_USER`.
 
 use udm_core::{Error, ErrorKind, Result};
+use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RegDeleteKeyW};
+use windows::core::PCWSTR;
 use windows_registry::{CURRENT_USER, Value};
 
 /// The name of a key's unnamed value.
@@ -47,9 +49,24 @@ pub fn remove_tree(key: &str) -> Result<()> {
 
 /// The key, if it has neither values nor keys.
 pub fn remove_if_empty(key: &str) -> Result<()> {
-    let Ok(opened) = CURRENT_USER.open(key) else { return Ok(()) };
-    let empty = opened.keys().is_ok_and(|mut keys| keys.next().is_none())
-        && opened.values().is_ok_and(|mut values| values.next().is_none());
-    drop(opened);
-    if empty { remove_tree(key) } else { Ok(()) }
+    if !is_empty(key) {
+        return Ok(());
+    }
+    let name: Vec<u16> = key.encode_utf16().chain([0]).collect();
+    // Not the whole tree: Windows refuses when another program has just put a
+    // key of its own into this one.
+    // SAFETY: the name is zero-terminated and outlives the call.
+    let done = unsafe { RegDeleteKeyW(HKEY_CURRENT_USER, PCWSTR(name.as_ptr())) };
+    match done.ok() {
+        Err(error) if is_empty(key) => Err(failed("remove", key, error.code().0, &error)),
+        _ => Ok(()),
+    }
+}
+
+/// Whether the key is there and holds nothing.
+fn is_empty(key: &str) -> bool {
+    CURRENT_USER.open(key).is_ok_and(|opened| {
+        opened.keys().is_ok_and(|mut keys| keys.next().is_none())
+            && opened.values().is_ok_and(|mut values| values.next().is_none())
+    })
 }
