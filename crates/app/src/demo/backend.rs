@@ -8,9 +8,16 @@ use udm_core::version::{MetadataSource, Resolved};
 
 use super::DemoBackend;
 use super::jobs::Effect;
-use super::seed::{self, DAY, GB, Item, MB, NOW, Trouble};
-use super::state::{may_not, name_of, not_found, read_invitation, title_of};
+use super::seed::{self, GB, Item, MB, NOW, Trouble};
+use super::state::{may_not, name_of, not_found, title_of};
 use super::updates::for_nobody;
+
+/// What was written into a folder since, where that is no update.
+fn written(wrote: &seed::Wrote) -> LocalChanges {
+    let examples = wrote.files.map(seed::path).to_vec();
+    let leave_out = wrote.pattern.map(str::to_owned).into_iter().collect();
+    LocalChanges { files: ChangeList { count: 3, bytes: 4 * MB, examples }, leave_out, updated_by: None }
+}
 
 impl Backend for DemoBackend {
     fn subscribe(&self) -> EventReceiver {
@@ -27,11 +34,26 @@ impl Backend for DemoBackend {
             Ok(ItemDetail {
                 item: s.library_item(item),
                 retention: item.retention,
-                versions: item.versions.clone(),
+                copy: s.copy_state(item),
+                versions: s.versions_of(item),
                 profiles: item.profiles.clone(),
                 shared_with: item.audiences.clone(),
                 following: item.following,
                 last_checked: item.last_checked,
+                changes: (item.trouble == Trouble::Changed).then(|| match item.wrote {
+                    Some(wrote) => written(wrote),
+                    None => LocalChanges {
+                        files: ChangeList {
+                            count: 3,
+                            bytes: 40 * MB,
+                            examples: ["data/levels/harbour.map", "data/settings.ini", "saves/slot1.sav"]
+                                .map(seed::path)
+                                .to_vec(),
+                        },
+                        leave_out: vec!["saves/**".into()],
+                        updated_by: item.info.origin.clone().filter(|_| !s.silent_launchers.contains(&item.info.id)),
+                    },
+                }),
             })
         })
     }
@@ -42,7 +64,11 @@ impl Backend for DemoBackend {
             let already_added = s.items.iter().find(|i| i.info.path == path).map(|i| i.info.id);
             // The sample world has no disk: the name says what would be there.
             let name = title_of(path).to_lowercase();
-            if already_added.is_none() && (text.contains("missing") || text.contains("nowhere")) {
+            // Nor is anything where a folder that somebody shares could go.
+            let to_come = s.shared.iter().any(|shared| {
+                name.starts_with(&shared.name.to_lowercase()) && shared.suggested_match.as_deref() != Some(path)
+            });
+            if already_added.is_none() && (to_come || text.contains("missing") || text.contains("nowhere")) {
                 return Err(Error::new(ErrorKind::NotFound, "nothing at this path"));
             }
             Ok(FolderSuggestion {
@@ -55,6 +81,10 @@ impl Backend for DemoBackend {
                 suggested_exclusions: vec!["*.log".into(), "saves/**".into()],
             })
         })
+    }
+
+    fn free_space(&self, path: &Path) -> Result<u64> {
+        self.read(|_| Ok(if path.starts_with("E:/") { 12 * GB } else { 212 * GB }))
     }
 
     fn add_folder(&self, request: AddFolder) -> Result<(CollectionId, JobId)> {
@@ -84,6 +114,7 @@ impl Backend for DemoBackend {
                 versions: Vec::new(),
                 profiles: Vec::new(),
                 packages: Vec::new(),
+                applied: Vec::new(),
                 retention: s.settings.default_retention,
                 audiences: Vec::new(),
                 following: None,
@@ -92,6 +123,7 @@ impl Backend for DemoBackend {
                 damaged: false,
                 uploads_allowed: false,
                 blocked_by: None,
+                wrote: None,
             });
             events.push(Event::LibraryChanged);
             let job = s.start(JobKind::Scan, Some(id), name, 4.0, 2 * GB, Effect::Scan(id), events);
@@ -167,6 +199,14 @@ impl Backend for DemoBackend {
         })
     }
 
+    fn leave_out(&self, id: CollectionId, patterns: Vec<String>) -> Result<JobId> {
+        self.change(|s, events| {
+            let item = s.idle_item(id)?;
+            let (name, size) = (item.info.name.clone(), item.info.size);
+            Ok(s.start(JobKind::Scan, Some(id), name, 1.0, size, Effect::LeaveOut(id, patterns), events))
+        })
+    }
+
     fn set_exclusions(&self, id: CollectionId, patterns: Vec<String>) -> Result<JobId> {
         self.change(|s, events| {
             let item = s.idle_item(id)?;
@@ -177,19 +217,15 @@ impl Backend for DemoBackend {
     }
 
     fn discover_games(&self) -> Result<Vec<DiscoveredGame>> {
-        self.read(|_| {
-            let game = |name: &str, launcher: &str, already_added| DiscoveredGame {
+        self.read(|s| {
+            let game = |name: &str| DiscoveredGame {
                 name: name.into(),
                 path: PathBuf::from(format!("C:\\Program Files (x86)\\Steam\\steamapps\\common\\{name}")),
-                launcher: launcher.into(),
+                launcher: "Steam".into(),
                 launcher_version: Some("Build 2231".into()),
-                already_added,
+                already_added: s.items.iter().any(|item| item.info.name == name),
             };
-            Ok(vec![
-                game("Hollow Reach", "Steam", true),
-                game("Tidewater", "Steam", false),
-                game("Ember Trail", "Steam", false),
-            ])
+            Ok(["Hollow Reach", "Tidewater", "Ember Trail"].map(game).to_vec())
         })
     }
 
@@ -264,14 +300,20 @@ impl Backend for DemoBackend {
                 true => PeerRef { id: seed::device(8), name: String::new(), presence: Presence::Offline },
                 false => seed::peer(1),
             });
+            let made = s.patched.iter().rev().find(|(made, ..)| made == path);
+            let (label, notes) = match made {
+                Some((_, label, notes)) => (label.clone().or_else(|| Some("V1.4.2".into())), notes.clone()),
+                None => (Some("V1.4.2".into()), "Fixes the crash on the harbour map.".into()),
+            };
             Ok(PatchInfo {
                 path: path.to_path_buf(),
                 patch_bytes: 14 * GB / 10,
                 full_size: 48 * GB,
-                label: Some("V1.4.2".into()),
-                notes: "Fixes the crash on the harbour map.".into(),
+                label,
+                notes,
                 publisher,
-                from_build: seed::build(0, 0),
+                // What the first folder has, or V1.4.0.
+                from_build: seed::build(0, if for_nobody(path) { 5 } else { 0 }),
                 to_build: seed::build(0, 1),
                 added: 12,
                 modified: 37,
@@ -291,7 +333,7 @@ impl Backend for DemoBackend {
     }
 
     fn versions(&self, id: CollectionId) -> Result<Vec<VersionInfo>> {
-        self.read(|s| Ok(s.items[s.index(id)?].versions.clone()))
+        self.read(|s| Ok(s.versions_of(&s.items[s.index(id)?])))
     }
 
     fn edit_version(&self, id: CollectionId, build: BuildId, edit: VersionEdit) -> Result<()> {
@@ -333,6 +375,24 @@ impl Backend for DemoBackend {
         })
     }
 
+    fn keep_copy_needs(&self, id: CollectionId) -> Result<CopyNeeds> {
+        self.read(|s| {
+            let item = &s.items[s.index(id)?];
+            let folder = s.settings.history_folder.clone().unwrap_or_else(|| "D:\\UDM".into());
+            Ok(CopyNeeds { bytes: s.copy_needs(item), free_bytes: seed::DISK_FREE, folder })
+        })
+    }
+
+    fn set_keep_copy(&self, id: CollectionId, keep: bool) -> Result<()> {
+        self.change(|s, events| {
+            s.item_mut(id)?;
+            s.keep_copy(id, keep, events);
+            events.push(Event::ItemChanged(id));
+            events.push(Event::StorageChanged);
+            Ok(())
+        })
+    }
+
     fn set_version_pinned(&self, id: CollectionId, build: BuildId, pinned: bool) -> Result<()> {
         self.change(|s, events| {
             let item = s.item_mut(id)?;
@@ -351,8 +411,10 @@ impl Backend for DemoBackend {
                     id: item.info.id,
                     name: item.info.name.clone(),
                     installed_bytes: item.info.size,
-                    history_bytes: item.info.history_bytes,
+                    history_bytes: s.history_bytes(item),
                     profile_bytes: item.packages.iter().map(|p| p.stored_bytes).sum(),
+                    // The sample stores nothing, so a copy takes its size.
+                    copy_bytes: s.copy_bytes(item),
                     logical_history_bytes: item.versions.iter().filter(|v| v.kept_bytes > 0).map(|v| v.full_size).sum(),
                     kept_versions: item.versions.iter().filter(|v| v.kept_bytes > 0).count() as u32,
                 })
@@ -526,23 +588,46 @@ impl Backend for DemoBackend {
     }
 
     fn create_invitation(&self, group: Option<GroupId>, role: Role) -> Result<Invitation> {
-        self.read(|_| {
-            let kind = group.map_or_else(|| "friend".to_string(), |group| format!("group-{group}"));
-            Ok(Invitation { text: format!("udm1-{kind}:{role:?}:4f9c2b7d81e6"), expires: NOW + DAY })
+        self.change(|s, events| {
+            let made = s.create_invitation(group, role)?;
+            events.push(Event::SharingChanged);
+            Ok(made)
+        })
+    }
+
+    fn invitations(&self) -> Result<Vec<IssuedInvitation>> {
+        self.read(|s| Ok(s.invitations()))
+    }
+
+    fn invitation(&self, id: InvitationId) -> Result<Invitation> {
+        self.read(|s| s.invitation(id))
+    }
+
+    fn withdraw_invitation(&self, id: InvitationId) -> Result<()> {
+        self.change(|s, events| {
+            s.withdraw_invitation(id)?;
+            events.push(Event::SharingChanged);
+            events.push(Event::OffersChanged);
+            Ok(())
         })
     }
 
     fn inspect_invitation(&self, text: &str) -> Result<InvitationInfo> {
-        self.read(|_| read_invitation(text))
+        self.read(|s| s.read_invitation(text))
     }
 
     fn accept_invitation(&self, text: &str) -> Result<JobId> {
         self.change(|s, events| {
-            let invitation = read_invitation(text)?;
+            let invitation = s.read_invitation(text)?;
+            // An expired one is taken and fails, as one does whose expiry the
+            // other side notices.
+            if !invitation.is_expired {
+                s.refusal(&invitation)?;
+            }
             let subject = invitation.group.clone().unwrap_or_else(|| invitation.from.clone());
             // An invitation that starts with "lost" is accepted here and then
             // never answered.
-            let lost = text.trim().starts_with("udm1-lost");
+            let lost = text.contains("udm1-lost");
             let effect = Effect::Invitation(invitation);
             let job = s.start(JobKind::Invitation, None, subject, 2.0, 0, effect, events);
             if lost {
@@ -588,7 +673,8 @@ impl Backend for DemoBackend {
 
     fn leave_group(&self, group: GroupId) -> Result<()> {
         self.change(|s, events| {
-            if s.group_mut(group)?.my_role == Role::Owner {
+            let known = s.group_mut(group)?;
+            if known.my_role == Role::Owner && known.members.len() > 1 {
                 return Err(may_not());
             }
             s.groups.retain(|g| g.id != group);
@@ -601,6 +687,7 @@ impl Backend for DemoBackend {
         self.change(|s, events| {
             // A block outlives the friendship.
             s.friends.retain(|f| f.id != device || f.blocked);
+            s.forget_used_by(device);
             events.push(Event::SharingChanged);
             Ok(())
         })
@@ -614,11 +701,12 @@ impl Backend for DemoBackend {
         })
     }
 
-    fn preview_share(&self, id: CollectionId) -> Result<SharePreview> {
+    fn preview_share(&self, id: CollectionId, build: Option<BuildId>) -> Result<SharePreview> {
         let scope = self.file_scope(id)?;
         self.read(|s| {
             let item = &s.items[s.index(id)?];
-            let version = item.current().cloned().ok_or_else(not_found)?;
+            let wanted = |version: &&VersionInfo| build.map_or(version.is_current, |build| version.build == build);
+            let version = item.versions.iter().find(wanted).cloned().ok_or_else(not_found)?;
             let mut audiences: Vec<Audience> =
                 s.groups.iter().map(|g| Audience::Group { id: g.id, name: g.name.clone() }).collect();
             audiences.extend(
@@ -635,7 +723,7 @@ impl Backend for DemoBackend {
                         contributor: None,
                     })
                 }),
-                suggested_predecessor: item.versions.iter().find(|v| v.kept_bytes > 0).map(VersionInfo::label),
+                suggested_predecessor: item.predecessor(&version),
                 version,
                 scope,
                 changed_files: (!item.audiences.is_empty()).then_some(57),
@@ -739,6 +827,7 @@ impl Backend for DemoBackend {
                 versions,
                 profiles: Vec::new(),
                 packages: Vec::new(),
+                applied: Vec::new(),
                 retention: s.settings.default_retention,
                 // Receiving from somebody lets nobody receive from here.
                 audiences: Vec::new(),
@@ -748,6 +837,7 @@ impl Backend for DemoBackend {
                 damaged: false,
                 uploads_allowed: false,
                 blocked_by: None,
+                wrote: None,
             });
             events.push(Event::LibraryChanged);
             events.push(Event::SharingChanged);
@@ -817,6 +907,8 @@ impl Backend for DemoBackend {
             s.settings = settings;
             s.set_sharing(sharing);
             events.push(Event::SettingsChanged);
+            // Who can be reached decides what can be got.
+            events.push(Event::LibraryChanged);
             events.push(Event::SharingChanged);
             Ok(())
         })
@@ -834,6 +926,47 @@ impl Backend for DemoBackend {
         self.change(|s, events| {
             Ok(s.start(JobKind::AppUpdate, None, "UDM".into(), 5.0, 18 * MB, Effect::AppInstall, events))
         })
+    }
+
+    fn offer(&self, request: OfferRequest) -> Result<OfferId> {
+        self.change(|s, events| {
+            let id = s.offer(request)?;
+            events.push(Event::OffersChanged);
+            events.push(Event::SharingChanged);
+            Ok(id)
+        })
+    }
+
+    fn withdraw_offer(&self, id: OfferId) -> Result<()> {
+        self.change(|s, events| {
+            s.withdraw_offer(id)?;
+            events.push(Event::OffersChanged);
+            Ok(())
+        })
+    }
+
+    fn offers(&self) -> Result<Vec<Offer>> {
+        self.read(|s| Ok(s.offers()))
+    }
+
+    fn incoming_offers(&self) -> Result<Vec<IncomingOffer>> {
+        self.read(|s| Ok(s.incoming_offers()))
+    }
+
+    fn answer_offer(&self, id: OfferId, answer: OfferAnswer) -> Result<()> {
+        self.change(|s, events| {
+            s.answer_offer(id, answer)?;
+            events.push(Event::OffersChanged);
+            Ok(())
+        })
+    }
+
+    fn friend_versions(&self, item: CollectionId) -> Result<Vec<FriendVersion>> {
+        self.read(|s| Ok(s.friend_versions(item)))
+    }
+
+    fn estimate_patch(&self, base: PatchBase, new: PatchTarget) -> Result<Option<PatchEstimate>> {
+        self.read(|s| s.estimate_patch(&base, &new))
     }
 
     fn export_diagnostics(&self, _output: &Path) -> Result<()> {

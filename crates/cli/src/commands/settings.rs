@@ -5,12 +5,13 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 use udm_api::{
-    AppUpdatePolicy, Audience, Channel, ConnectionState, JobId, Presence, Preset, Role, Settings, TextScale,
-    ThemeChoice, format,
+    AppUpdatePolicy, Audience, Channel, ConnectionState, IncomingState, JobId, OfferState, Presence, Preset, Role,
+    Settings, TextScale, ThemeChoice, format,
 };
 use udm_core::{Error, ErrorKind};
 
 use super::storage::{parse_policy, policy_word};
+use super::words::{label_json, label_text};
 use crate::args::SettingsCommand;
 use crate::report::{Failed, Report};
 use crate::session::Session;
@@ -69,6 +70,7 @@ fn set(settings: &mut Settings, key: &str, value: &str) -> udm_core::Result<()> 
         "upload-limit" => settings.upload_limit = limit(lower)?,
         "download-limit" => settings.download_limit = limit(lower)?,
         "local-discovery" => settings.local_network_discovery = switch(lower)?,
+        "tell-installed-version" => settings.tell_installed_version = switch(lower)?,
         "relays" => settings.use_relays = switch(lower)?,
         "relay" => settings.custom_relay = (value != "none").then(|| value.to_owned()),
         "app-updates" => {
@@ -80,12 +82,12 @@ fn set(settings: &mut Settings, key: &str, value: &str) -> udm_core::Result<()> 
             }
         }
         "app-channel" => {
-            settings.app_channel = match lower {
+            settings.app_channel = Some(match lower {
                 "stable" => Channel::Stable,
                 "development" => Channel::Development,
                 "nightly" => Channel::Nightly,
                 _ => return Err(wrong("stable, development or nightly")),
-            }
+            })
         }
         "notify-versions" => settings.notify_versions = switch(lower)?,
         "preset" => {
@@ -123,10 +125,11 @@ fn show(settings: &Settings) -> Result<Report, Failed> {
         ("upload-limit", speed(settings.upload_limit)),
         ("download-limit", speed(settings.download_limit)),
         ("local-discovery", on(settings.local_network_discovery)),
+        ("tell-installed-version", on(settings.tell_installed_version)),
         ("relays", on(settings.use_relays)),
         ("relay", settings.custom_relay.clone().unwrap_or_else(|| "none".to_owned())),
         ("app-updates", lower(&settings.app_updates)),
-        ("app-channel", lower(&settings.app_channel)),
+        ("app-channel", settings.app_channel.map_or_else(|| "automatic".to_owned(), |channel| lower(&channel))),
         ("notify-versions", on(settings.notify_versions)),
         ("preset", preset.to_owned()),
         ("block-kib", settings.block_kib.to_string()),
@@ -187,6 +190,26 @@ fn names(audiences: &[Audience]) -> Vec<&str> {
     names.collect()
 }
 
+fn offer_state(state: OfferState) -> (&'static str, &'static str) {
+    match state {
+        OfferState::NotReached => ("notReached", "not reached yet"),
+        OfferState::Offered => ("offered", "offered"),
+        OfferState::Getting { .. } => ("getting", "getting it"),
+        OfferState::HasIt => ("hasIt", "has it"),
+        OfferState::NotNow => ("notNow", "not now"),
+        OfferState::AppTooOld => ("appTooOld", "their app is too old to answer"),
+    }
+}
+
+fn incoming_state(state: IncomingState) -> (&'static str, &'static str) {
+    match state {
+        IncomingState::Open => ("open", "not answered"),
+        IncomingState::Getting => ("getting", "getting it"),
+        IncomingState::HasIt => ("hasIt", "installed"),
+        IncomingState::NotNow => ("notNow", "not now"),
+    }
+}
+
 pub fn share_status(session: &Session) -> Result<Report, Failed> {
     let backend = &*session.backend;
     let me = backend.my_device()?;
@@ -242,6 +265,53 @@ pub fn share_status(session: &Session) -> Result<Report, Failed> {
         .iter()
         .map(|item| json!({ "id": item.collection.to_string(), "name": item.name, "by": names(&item.via) }))
         .collect();
+    let (sent, received) = (backend.offers()?, backend.incoming_offers()?);
+    for offer in &sent {
+        let gone = if offer.available { "" } else { " (not on this computer any more)" };
+        text += &format!("You offered: {}, {}{gone}\n", offer.name, label_text(&offer.version));
+        for person in &offer.people {
+            text += &format!("  {}: {}\n", person.who.name, offer_state(person.state).1);
+        }
+        if offer.invitation.is_some() {
+            text += "  Whoever uses your invitation: not used yet\n";
+        }
+    }
+    for offer in &received {
+        let (from, version) = (&offer.from.name, label_text(&offer.version.label()));
+        text += &format!("Offer from {from}: {}, {version} ({})\n", offer.name, incoming_state(offer.state).1);
+    }
+    let sent: Vec<Value> = sent
+        .iter()
+        .map(|offer| {
+            let people: Vec<Value> = offer
+                .people
+                .iter()
+                .map(|person| json!({ "name": person.who.name, "state": offer_state(person.state).0 }))
+                .collect();
+            json!({
+                "id": offer.id.to_string(),
+                "item": offer.item.to_string(),
+                "name": offer.name,
+                "version": label_json(&offer.version),
+                "available": offer.available,
+                "waitsForInvitation": offer.invitation.is_some(),
+                "people": people,
+            })
+        })
+        .collect();
+    let received: Vec<Value> = received
+        .iter()
+        .map(|offer| {
+            json!({
+                "id": offer.id.to_string(),
+                "item": offer.item.to_string(),
+                "name": offer.name,
+                "from": offer.from.name,
+                "version": label_json(&offer.version.label()),
+                "state": incoming_state(offer.state).0,
+            })
+        })
+        .collect();
     let json = json!({
         "device": {
             "id": me.id.to_string(),
@@ -252,6 +322,8 @@ pub fn share_status(session: &Session) -> Result<Report, Failed> {
         "groups": groups,
         "shared": shared,
         "offered": offered,
+        "offers": sent,
+        "incomingOffers": received,
     });
     Ok(Report::new(text, json))
 }

@@ -7,8 +7,12 @@
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use udm_api::MAX_OFFER_TEXT;
 use udm_core::release::SignedBytes;
-use udm_core::{ChunkingParams, CollectionId, ContentHash, DeviceId, Error, ErrorKind, GroupId, Result, TrackedScope};
+use udm_core::{
+    BuildId, ChunkingParams, CollectionId, ContentHash, DeviceId, Error, ErrorKind, GroupId, OfferId, Result,
+    TrackedScope,
+};
 use udm_network::MAX_SYNC_BYTES;
 
 const VERSION: u8 = 1;
@@ -28,6 +32,10 @@ pub(super) const MAX_MEMBERS: usize = 256;
 pub(super) const MAX_RELEASES: usize = 64;
 /// Releases passed on about one item, of all publishers together.
 pub(super) const MAX_CARD_RELEASES: usize = 256;
+/// Offers between two devices at once, each of another item.
+pub(super) const MAX_OFFERS: usize = 128;
+/// Installed versions told at once.
+pub(super) const MAX_VERSIONS: usize = 512;
 /// Room for what a message carries besides its framing.
 pub(super) const ROOM: usize = MAX_SYNC_BYTES - 64 * 1024;
 /// The part of the room that group histories may take.
@@ -50,12 +58,59 @@ pub(super) enum Request {
     Departed { group: GroupId, entries: Vec<SignedBytes> },
     /// "Something changed, ask again."
     News,
+    /// Offers, answers and installed versions. A device whose app is from
+    /// before this says that it could not answer.
+    Social(Social),
 }
 
 #[derive(Debug, Serialize, Deserialize)]
 pub(super) enum Reply {
     Exchange(Answer),
     Done,
+    /// What the answering device has to say in return.
+    Social(Social),
+    /// Too much at once; ask again later.
+    Later,
+}
+
+/// Everything one device has to tell another about offers between the two and
+/// about what it has installed. Each message replaces the one before, so that a
+/// lost or repeated one does no harm.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub(super) struct Social {
+    /// Drawn anew each time the sender's app starts.
+    pub run: u64,
+    /// Counts the messages of a run. No clock is asked: it may be wrong.
+    pub number: u64,
+    /// The offers that are open to the receiver, the newest first, one for each
+    /// item.
+    pub offers: Vec<WireOffer>,
+    /// What the sender did with the receiver's offers.
+    pub answers: Vec<(OfferId, WireAnswer)>,
+    /// The version installed of each item the two share.
+    pub versions: Vec<(CollectionId, BuildId)>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub(super) struct WireOffer {
+    pub id: OfferId,
+    pub collection: CollectionId,
+    pub build: BuildId,
+    pub text: String,
+    /// The version cannot be had from the sender for now.
+    pub gone: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) enum WireAnswer {
+    /// The offer arrived.
+    Received,
+    Getting {
+        done: u64,
+        total: u64,
+    },
+    HasIt,
+    NotNow,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -159,6 +214,15 @@ fn bounded(within: bool) -> Result<()> {
     if within { Ok(()) } else { Err(too_much()) }
 }
 
+fn social_within(social: &Social) -> Result<()> {
+    bounded(
+        social.offers.len() <= MAX_OFFERS
+            && social.offers.iter().all(|offer| offer.text.len() <= 4 * MAX_OFFER_TEXT)
+            && social.answers.len() <= MAX_OFFERS
+            && social.versions.len() <= MAX_VERSIONS,
+    )
+}
+
 pub(super) fn request(bytes: &[u8]) -> Result<Request> {
     let request: Request = decode(bytes)?;
     match &request {
@@ -170,6 +234,7 @@ pub(super) fn request(bytes: &[u8]) -> Result<Request> {
         )?,
         Request::Departed { entries, .. } => bounded(entries.len() <= MAX_ENTRIES)?,
         Request::News => {}
+        Request::Social(social) => social_within(social)?,
     }
     Ok(request)
 }
@@ -192,6 +257,9 @@ pub(super) fn reply(bytes: &[u8]) -> Result<Reply> {
                 && answer.cards.iter().all(|card| card.releases.len() <= MAX_CARD_RELEASES),
         )?;
     }
+    if let Reply::Social(social) = &reply {
+        social_within(social)?;
+    }
     Ok(reply)
 }
 
@@ -212,16 +280,26 @@ pub(super) fn size_of_signed(signed: &SignedBytes) -> usize {
     signed.payload.len() + signed.signature.len() + 40
 }
 
-/// A name from somewhere else, fit to be shown: printable, bounded, without the
-/// characters that would let it pose as other text around it.
+/// Characters that would let a text pose as other text around it.
+fn hidden(c: char) -> bool {
+    c.is_control()
+        || matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{feff}')
+}
+
+/// A name from somewhere else, fit to be shown: printable, bounded, without
+/// characters that are [`hidden`].
 pub(super) fn clean_name(name: &str) -> Option<String> {
-    let hidden = |c: char| {
-        c.is_control()
-            || matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{feff}')
-    };
     let cleaned: String = name.chars().filter(|c| !hidden(*c)).take(MAX_DEVICE_NAME).collect();
     let cleaned = cleaned.trim();
     (!cleaned.is_empty()).then(|| cleaned.to_owned())
+}
+
+/// The words of an offer, on one line and fit to be shown. Empty if there are
+/// none.
+pub(super) fn clean_text(text: &str) -> String {
+    let words = text.split(char::is_whitespace).map(|word| word.chars().filter(|c| !hidden(*c)).collect::<String>());
+    let line = words.filter(|word| !word.is_empty()).collect::<Vec<_>>().join(" ");
+    line.chars().take(MAX_OFFER_TEXT).collect::<String>().trim_end().to_owned()
 }
 
 #[cfg(test)]
@@ -242,6 +320,30 @@ mod tests {
         let ask = Ask { name: String::new(), hints: Vec::new(), groups: many, after: None };
         let bytes = encode(&Request::Exchange(ask)).unwrap();
         assert_eq!(request(&bytes).unwrap_err().kind(), ErrorKind::LimitExceeded);
+    }
+
+    /// The requests an app from before offers knows.
+    #[derive(Debug, Serialize, Deserialize)]
+    enum Former {
+        Exchange(Ask),
+        Departed { group: GroupId, entries: Vec<SignedBytes> },
+        News,
+    }
+
+    #[test]
+    fn an_app_from_before_offers_reads_everything_else() {
+        let news = encode(&Request::News).unwrap();
+        assert!(matches!(decode(&news), Ok(Former::News)));
+        let ask = Ask { name: "Sam".into(), hints: Vec::new(), groups: Vec::new(), after: None };
+        assert!(
+            matches!(decode(&encode(&Request::Exchange(ask)).unwrap()), Ok(Former::Exchange(ask)) if ask.name == "Sam")
+        );
+        let entries = Request::Departed { group: GroupId::new(), entries: Vec::new() };
+        assert!(matches!(decode(&encode(&entries).unwrap()), Ok(Former::Departed { .. })));
+
+        // It takes the new one for damaged and answers that it could not.
+        let social = encode(&Request::Social(Social::default())).unwrap();
+        assert_eq!(decode::<Former>(&social).unwrap_err().kind(), ErrorKind::Malformed);
     }
 
     #[test]

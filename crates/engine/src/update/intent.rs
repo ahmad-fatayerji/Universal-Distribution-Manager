@@ -10,10 +10,14 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use udm_core::release::SignedBytes;
-use udm_core::{BuildId, CollectionId, Error, ErrorKind, PackageId, ProfileId, Result, TransactionId, VersionClaim};
+use udm_core::{
+    BuildId, CollectionId, ContentHash, Error, ErrorKind, Manifest, PackageId, ProfileId, RelPath, Result,
+    TransactionId, VersionClaim,
+};
 use udm_storage::{Checkpoint, Owner};
 
 use super::intent_id;
+use crate::differences::Differences;
 use crate::jobs::Task;
 use crate::{Inner, files, items, now_unix};
 
@@ -30,6 +34,28 @@ pub(super) enum Stage {
     Applying,
 }
 
+/// A file that an update changes: what it was in the folder and what it will be.
+/// `None` stands for a file that is not there.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(super) struct Witness {
+    pub path: RelPath,
+    pub before: Option<ContentHash>,
+    pub after: Option<ContentHash>,
+}
+
+/// More would not make it any clearer.
+const MAX_WITNESSES: usize = 1000;
+
+/// The witnesses of an update that finds and leaves the folder like this.
+pub(super) fn witnesses(found: &Manifest, files: &Manifest) -> Vec<Witness> {
+    let different = Differences::between(found, files);
+    let named = different.sides().filter_map(|(before, after)| {
+        let path = after.or(before)?.path.clone();
+        Some(Witness { path, before: before.map(|file| file.hash), after: after.map(|file| file.hash) })
+    });
+    named.take(MAX_WITNESSES).collect()
+}
+
 /// The state an item is being brought to. The base version is the checkpoint's
 /// target.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -39,6 +65,11 @@ pub(super) struct Intent {
     pub has_downloads: bool,
     pub profile: Option<ProfileId>,
     pub applied: BuildId,
+    /// What the add-ons give, see [`items::given`].
+    pub given: BuildId,
+    /// Some of the files that change, to tell later on which side of the update
+    /// a folder is.
+    pub witnesses: Vec<Witness>,
     /// The version that is replaced.
     pub previous: Option<BuildId>,
     pub keep_previous: bool,

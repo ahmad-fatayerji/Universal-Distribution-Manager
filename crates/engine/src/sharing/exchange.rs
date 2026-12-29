@@ -8,11 +8,12 @@ use udm_core::release::SignedBytes;
 use udm_core::{CollectionId, DeviceId, Error, ErrorKind, GroupId, OpContext, Result};
 use udm_network::{BuildOffer, CollectionOffer};
 
+use super::facts::Facts;
 use super::intake::Intake;
 use super::node::{self, Running};
 use super::wire::{self, Answer, Ask, Card, Member, Reply, Request};
 use super::worker::Task;
-use super::{book, display_name, facts, friends, groups, refresh as refresh_facts, releases, serve};
+use super::{book, cards, display_name, facts, friends, groups, refresh as refresh_facts, releases, serve, social};
 use crate::{Inner, items, versions};
 
 /// Messages taken for one device's shared items, at most.
@@ -32,15 +33,32 @@ fn card_size(card: &Card) -> usize {
     releases + metadata + scope + only + card.name.len() + 128
 }
 
-/// The cards after `after`, as many as fit into `room`.
-fn cards(engine: &Arc<Inner>, device: DeviceId, after: Option<CollectionId>, room: usize) -> Result<(Vec<Card>, bool)> {
-    let shared = facts(engine)?.shared_with(device);
+/// The cards after `after`, as many as fit into `room`. All of it goes by one
+/// state of the facts: an offer that ends in between would otherwise look like
+/// an item that is shared as a whole.
+pub(super) fn page(
+    engine: &Arc<Inner>,
+    current: &Facts,
+    device: DeviceId,
+    after: Option<CollectionId>,
+    room: usize,
+) -> Result<(Vec<Card>, bool)> {
+    let shared = current.shared_with(device);
     let from = after.map_or(0, |after| shared.partition_point(|id| *id <= after));
     let mut taken = Vec::new();
     let mut left = room;
     for &collection in &shared[from..] {
         let offering = serve::offering(engine, collection)?;
         let Some(card) = &offering.card else { continue };
+        // Who was offered one version hears of the others only what it follows.
+        let narrow = match current.only(device, collection) {
+            Some(build) => {
+                let metadata = cards::order_of(engine, collection, build)?;
+                Some(Card { metadata, releases: Vec::new(), ..card.clone() })
+            }
+            None => None,
+        };
+        let card = narrow.as_ref().unwrap_or(card);
         // One that is too large by itself goes without what can be missed.
         let shortened = (card_size(card) > room).then(|| Card { metadata: None, releases: Vec::new(), ..card.clone() });
         let card = shortened.as_ref().unwrap_or(card);
@@ -69,6 +87,11 @@ pub(super) fn answer(engine: &Arc<Inner>, device: DeviceId, request: &[u8]) -> R
             engine.sharing.queue.push(Task::Refresh(device));
             Reply::Done
         }
+        // As an app from before offers, which cannot read the message.
+        Request::Social(_) if engine.config.without_offers => {
+            return Err(Error::malformed("a message from another device could not be read"));
+        }
+        Request::Social(message) => social::answer(engine, device, message),
     };
     wire::encode(&reply)
 }
@@ -78,7 +101,7 @@ fn answer_exchange(engine: &Arc<Inner>, device: DeviceId, ask: Ask) -> Result<An
     let me = facts(engine)?.me;
     let groups = groups::missing(engine, me, device, &ask.groups)?;
     let used: usize = groups.iter().flat_map(|news| &news.entries).map(wire::size_of_signed).sum();
-    let (cards, more) = cards(engine, device, ask.after, wire::ROOM - used)?;
+    let (cards, more) = page(engine, &*facts(engine)?, device, ask.after, wire::ROOM - used)?;
     // Whoever asks has something to tell, too.
     if !engine.sharing.queue.is_fresh(device) {
         engine.sharing.queue.push(Task::Refresh(device));
@@ -183,6 +206,9 @@ pub(super) fn refresh(engine: &Arc<Inner>, running: &Running, device: DeviceId) 
     };
     // Also after half a conversation: what was stored counts.
     intake.finish(engine)?;
+    if let Err(error) = social::announce_arrivals(engine) {
+        tracing::warn!(%error, "an offer that arrived could not be shown yet");
+    }
     result
 }
 

@@ -127,8 +127,7 @@ fn a_file_of_the_users_own_does_not_make_a_version_available() {
     install_with(&t, &shown, false, ConflictChoice::Stop);
     let availability = || {
         preview(&t, UpdateSource::Restore { item: id });
-        let versions = t.engine.versions(id).unwrap();
-        versions.into_iter().find(|version| version.build == build(&one)).unwrap().availability
+        t.compared(id).into_iter().find(|version| version.build == build(&one)).unwrap().availability
     };
     assert_eq!(availability(), Availability::Unavailable);
     for (path, bytes) in &one.0 {
@@ -216,6 +215,7 @@ fn a_patch_updates_a_folder_outside_the_library_and_registers_nothing() {
     assert_folder(&folder, &two.clone().file("own.txt", "kept"));
     assert!(t.engine.library().unwrap().is_empty());
     assert!(t.engine.interrupted_updates().unwrap().is_empty());
+    assert!(!folder.join(".udm").exists(), "nothing of the app stays behind");
 }
 
 #[test]

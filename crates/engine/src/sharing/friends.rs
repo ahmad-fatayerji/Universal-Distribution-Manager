@@ -5,17 +5,24 @@ use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use udm_api::{Event, Friend, GroupInfo, GroupMember, Invitation, InvitationInfo, JobKind, JobOutcome, Role};
-use udm_core::{DeviceId, Error, ErrorKind, GroupId, JobId, Result};
-use udm_sharing::{Acceptance, Action, InviteScope, Pairing};
+use udm_api::{
+    Event, Friend, GroupInfo, GroupMember, Invitation, InvitationInfo, InvitationStanding, JobKind, JobOutcome, Role,
+};
+use udm_core::{ContentHash, DeviceId, Error, ErrorKind, GroupId, InvitationId, JobId, Result};
+use udm_sharing::{Acceptance, Action, InviteScope, IssuedInvite, Pairing};
 use udm_storage::{Device, SharedWith};
 
+use super::ledger::To;
 use super::worker::Task;
-use super::{book, devices, enable, exchange, facts, groups, identity, node, partings, refresh, wire};
+use super::{
+    book, devices, enable, exchange, existing_identity, facts, groups, identity, issued, node, offers, partings,
+    refresh, wire,
+};
 use crate::jobs::{self, JobContext, JobSpec};
 use crate::{Inner, now_unix};
 
 const INVITATION_DAYS: i64 = 7;
+const _: () = assert!(udm_api::MAX_INVITATION_MESSAGE == udm_sharing::invite::MAX_MESSAGE_BYTES);
 /// Invitations for friends that are remembered at once.
 const MAX_INVITES: usize = 200;
 
@@ -165,6 +172,11 @@ fn change_group(engine: &Inner, group: GroupId, action: Action) -> Result<()> {
     Ok(())
 }
 
+/// Takes an invitation into a group back, in the group's history.
+pub(super) fn revoke(engine: &Inner, group: GroupId, secret: ContentHash) -> Result<()> {
+    change_group(engine, group, Action::RevokeInvite { secret })
+}
+
 pub(super) fn set_role(engine: &Inner, group: GroupId, device: DeviceId, role: Role) -> Result<()> {
     // There is one owner, who becomes an administrator by this.
     let action = match role {
@@ -182,6 +194,10 @@ pub(super) fn remove_member(engine: &Inner, group: GroupId, device: DeviceId) ->
 pub(super) fn leave_group(engine: &Inner, group: GroupId) -> Result<()> {
     let state = mine(engine, group)?;
     let identity = identity(engine)?;
+    // Whoever is alone in it is its owner, with nobody to hand it on to.
+    if state.members().keys().all(|member| *member == identity.device_id()) {
+        return delete_group(engine, &identity, group);
+    }
     groups::append(engine, &identity, group, Action::Leave)?;
     let mut others: BTreeSet<DeviceId> = state.members().keys().copied().collect();
     others.remove(&identity.device_id());
@@ -192,11 +208,28 @@ pub(super) fn leave_group(engine: &Inner, group: GroupId) -> Result<()> {
     Ok(())
 }
 
+/// Ends a group that nobody else is in: its history with the invitations into
+/// it, and what was arranged with it.
+fn delete_group(engine: &Inner, identity: &udm_sharing::Identity, group: GroupId) -> Result<()> {
+    groups::remove(engine, identity, group)?;
+    offers::retain(engine, |_, to| to != To::Group(group))?;
+    book(engine).change(|records| {
+        records.trusted_groups.retain(|(known, _)| *known != group);
+        records.partings.retain(|(_, known), _| *known != group);
+    })?;
+    refresh(engine)?;
+    engine.emit(Event::SharingChanged);
+    Ok(())
+}
+
 /// Forgets everything that was arranged with a person and what they offered.
 pub(super) fn remove_friend(engine: &Inner, id: DeviceId) -> Result<()> {
     if engine.db.device(id)?.is_none() {
         return Err(Error::new(ErrorKind::NotFound, "this person is not known here"));
     }
+    let befriending = engine.sharing.befriending.lock();
+    // First of all, or it could make them a friend again, see `Pairing::Repeated`.
+    book(engine).change(|records| records.invites.retain(|invite| invite.used_by != Some(id)))?;
     engine.db.batch(|| {
         change_device(engine, id, |device| device.friend = false)?;
         for collection in engine.db.collections_shared_with(SharedWith::Friend(id))? {
@@ -204,6 +237,8 @@ pub(super) fn remove_friend(engine: &Inner, id: DeviceId) -> Result<()> {
         }
         Ok(())
     })?;
+    drop(befriending);
+    offers::retain(engine, |_, to| to != To::Friend(id))?;
     refresh(engine)?;
     // Someone who is still in a group with us stays connected.
     let gone = !facts(engine)?.is_known(id);
@@ -286,21 +321,77 @@ pub(super) fn create_invitation(engine: &Arc<Inner>, group: Option<GroupId>, rol
             invitation
         }
     };
+    let id = InvitationId(invitation.secret_hash().0);
+    let made = Invitation { id, text: invitation.to_text(), expires };
+    issued::keep(engine, &identity, &made, group, if group.is_some() { role } else { Role::Member })?;
     engine.emit(Event::SharingChanged);
-    Ok(Invitation { text: invitation.to_text(), expires })
+    Ok(made)
 }
 
-pub(super) fn inspect_invitation(text: &str) -> Result<InvitationInfo> {
-    let invitation = udm_sharing::Invitation::parse(text)?;
+/// What an invitation is to this device, and what this device calls the sender
+/// or the group. Changes nothing, not even by making a key.
+fn standing(engine: &Inner, invitation: &udm_sharing::Invitation) -> Result<Standing> {
+    let inviter = invitation.inviter();
+    let device = engine.db.device(inviter)?;
+    let me = existing_identity(engine)?.map(|identity| identity.device_id());
+    let group = match invitation.scope() {
+        InviteScope::Friend => None,
+        InviteScope::Group { group, .. } => {
+            let member = |state: &udm_sharing::GroupState| me.is_some_and(|me| state.role(me).is_some());
+            let states = groups::states(engine)?;
+            states.iter().find(|state| state.id() == *group && member(state)).map(|state| state.name().to_owned())
+        }
+    };
+    let friendship = matches!(invitation.scope(), InviteScope::Friend);
+    let standing = match &device {
+        _ if me == Some(inviter) => InvitationStanding::Own,
+        Some(device) if device.blocked => InvitationStanding::Blocked,
+        Some(device) if device.friend && friendship => InvitationStanding::Friend,
+        _ if group.is_some() => InvitationStanding::Member,
+        _ => InvitationStanding::Acceptable,
+    };
+    let known = device.filter(|device| device.friend || device.blocked).map(|device| device.name);
+    Ok(Standing { standing, known, group })
+}
+
+struct Standing {
+    standing: InvitationStanding,
+    /// The name of a friend or a blocked person.
+    known: Option<String>,
+    /// The name of the group, if this device is in it.
+    group: Option<String>,
+}
+
+impl Standing {
+    /// Why it cannot be accepted.
+    fn refusal(&self) -> Option<String> {
+        Some(match self.standing {
+            InvitationStanding::Acceptable => return None,
+            InvitationStanding::Own => "this invitation was made on this computer".into(),
+            InvitationStanding::Friend => {
+                format!("you and {} are friends already", self.known.as_deref().unwrap_or("this person"))
+            }
+            InvitationStanding::Member => {
+                format!("you are in {} already", self.group.as_deref().unwrap_or("this group"))
+            }
+            InvitationStanding::Blocked => "you have blocked the person who made this invitation".into(),
+        })
+    }
+}
+
+pub(super) fn inspect_invitation(engine: &Inner, text: &str) -> Result<InvitationInfo> {
+    let invitation = udm_sharing::Invitation::find(text)?;
+    let standing = standing(engine, &invitation)?;
     let (name, _) = read_hints(invitation.hints());
     let (group, role) = match invitation.scope() {
         InviteScope::Friend => (None, Role::Member),
         InviteScope::Group { name, role, .. } => (wire::clean_name(name), role_out(*role)),
     };
     Ok(InvitationInfo {
-        from: name.unwrap_or_else(|| "Unknown device".into()),
+        from: standing.known.or(name).unwrap_or_else(|| "Unknown device".into()),
         from_device: invitation.inviter(),
-        group,
+        group: standing.group.or(group),
+        standing: standing.standing,
         role,
         expires: invitation.expires_unix(),
         is_expired: invitation.expires_unix() < now_unix(),
@@ -308,19 +399,16 @@ pub(super) fn inspect_invitation(text: &str) -> Result<InvitationInfo> {
 }
 
 pub(super) fn accept_invitation(engine: &Arc<Inner>, text: &str) -> Result<JobId> {
-    let invitation = udm_sharing::Invitation::parse(text)?;
-    let inviter = invitation.inviter();
+    let invitation = udm_sharing::Invitation::find(text)?;
     let refuse = |message: &str| Err(Error::new(ErrorKind::NotPossible, message));
     if invitation.expires_unix() < now_unix() {
         return refuse("this invitation has expired; ask for a new one");
     }
+    // Before anything is made or switched on for it.
+    if let Some(why) = standing(engine, &invitation)?.refusal() {
+        return refuse(&why);
+    }
     let identity = identity(engine)?;
-    if inviter == identity.device_id() {
-        return refuse("this invitation was made on this computer");
-    }
-    if engine.db.device(inviter)?.is_some_and(|device| device.blocked) {
-        return refuse("you have blocked the person who made this invitation");
-    }
     enable(engine)?;
     let (name, _) = read_hints(invitation.hints());
     let subject = match invitation.scope() {
@@ -328,7 +416,8 @@ pub(super) fn accept_invitation(engine: &Arc<Inner>, text: &str) -> Result<JobId
         InviteScope::Friend => name,
     };
     let spec = JobSpec::new(JobKind::Invitation, subject.unwrap_or_else(|| "Invitation".into()));
-    let text = text.to_owned();
+    // The invitation alone, not whatever was pasted around it.
+    let text = invitation.to_text();
     let spec = spec.retry(move |engine| accept_invitation(engine, &text));
     Ok(jobs::start(engine, spec, move |engine, job| {
         accept(engine, &identity, &invitation, job)?;
@@ -360,6 +449,12 @@ fn present(
             Err(error) if error.kind() == ErrorKind::Network => {
                 let message = "the other computer did not answer; ask them to open the app, then try again";
                 return Err(Error::new(ErrorKind::Network, message));
+            }
+            // They do not say why.
+            Err(error) if error.kind() == ErrorKind::Unauthorized => {
+                let message = "the other computer does not take this invitation; it may have been used or taken back, \
+                               so ask for a new one";
+                return Err(Error::new(ErrorKind::Unauthorized, message));
             }
             result => return result,
         }
@@ -399,6 +494,32 @@ fn accept(
     Ok(())
 }
 
+/// Makes the sender of `acceptance` a friend if it is for an invitation for one
+/// that is still open, or that the same device used before: the answer may have
+/// been lost, or this app was closed before it got here. Whoever was removed
+/// since is not made a friend by it, because `remove_friend` forgets it.
+pub(super) fn befriend(
+    engine: &Inner,
+    me: &udm_sharing::Identity,
+    acceptance: &Acceptance,
+    name: &str,
+) -> Result<bool> {
+    let _turn = engine.sharing.befriending.lock();
+    let now = now_unix();
+    let redeem = |invites: &mut Vec<IssuedInvite>| {
+        invites.iter_mut().find_map(|invite| invite.redeem(acceptance, me.device_id(), now).ok())
+    };
+    // Tried first: a stranger who makes one up must not have anything written.
+    let mut invites = book(engine).read(|records| records.invites.clone())?;
+    if redeem(&mut invites).is_none() {
+        return Ok(false);
+    }
+    let used = book(engine).change(|records| redeem(&mut records.invites))?;
+    let Some(Pairing::New(device) | Pairing::Repeated(device)) = used else { return Ok(false) };
+    remember_device(engine, device, Some(name), true)?;
+    Ok(true)
+}
+
 /// The inviter's side: checks what an invitee presents and lets them in.
 pub(super) fn admit(engine: &Inner, device: DeviceId, message: &[u8]) -> Result<Vec<u8>> {
     let refused = |text: &str| Error::new(ErrorKind::Unauthorized, text);
@@ -410,23 +531,9 @@ pub(super) fn admit(engine: &Inner, device: DeviceId, message: &[u8]) -> Result<
         return Err(refused("this invitation cannot be accepted"));
     }
     let identity = identity(engine)?;
-    let now = now_unix();
-    let pairing = book(engine).change(|records| {
-        records.invites.iter_mut().find_map(|invite| invite.redeem(&acceptance, identity.device_id(), now).ok())
-    })?;
-    let entries = match pairing {
-        Some(Pairing::New(_)) => {
-            remember_device(engine, device, Some(&join.name), true)?;
-            Vec::new()
-        }
-        // A lost reply. A friend who was removed since stays removed.
-        Some(Pairing::Repeated(_)) => {
-            if !engine.db.device(device)?.is_some_and(|known| known.friend) {
-                return Err(refused("this invitation was already used"));
-            }
-            Vec::new()
-        }
-        None => {
+    let entries = match befriend(engine, &identity, &acceptance, &join.name)? {
+        true => Vec::new(),
+        false => {
             let group = groups::admit(engine, &identity, &acceptance)?;
             partings::withdraw(engine, group, Some(device))?;
             remember_device(engine, device, Some(&join.name), false)?;

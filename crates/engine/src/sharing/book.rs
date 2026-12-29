@@ -3,8 +3,8 @@
 //!
 //! One small file, written as a whole and atomically after every change, before
 //! whatever relies on the change goes on. Its lock is held while it is written,
-//! which keeps two changes from overwriting each other; nothing else is taken
-//! while it is held.
+//! which keeps two changes from overwriting each other; nothing but leaves is
+//! taken while it is held.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
@@ -12,6 +12,7 @@ use std::io::Read;
 use std::path::PathBuf;
 
 use parking_lot::Mutex;
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use udm_core::codec::{decode_framed, encode_framed};
 use udm_core::{
@@ -21,13 +22,27 @@ use udm_sharing::IssuedInvite;
 
 use crate::files;
 
-const MAGIC: [u8; 8] = *b"UDMSHARE";
 const VERSION: u16 = 1;
 const MAX_BYTES: u64 = 32 * 1024 * 1024;
 /// Rules larger than this are not remembered for an item without a folder here,
 /// and all of them together may take this much.
 const MAX_TERMS: usize = 128 * 1024;
 const MAX_ALL_TERMS: usize = 8 * 1024 * 1024;
+
+/// What a small file of this module holds.
+pub(super) trait Stored: Clone + Default + Serialize + DeserializeOwned {
+    const MAGIC: [u8; 8];
+    /// For messages about a damaged file.
+    const WHAT: &'static str;
+    /// A file that cannot be read is put aside, and it goes on without what it
+    /// held. Otherwise it is left as it is and reported every time.
+    const DISPENSABLE: bool = false;
+}
+
+impl Stored for Records {
+    const MAGIC: [u8; 8] = *b"UDMSHARE";
+    const WHAT: &'static str = "the sharing records";
+}
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub(super) struct Records {
@@ -114,36 +129,43 @@ impl Terms {
     }
 }
 
-#[derive(Default)]
-pub(super) struct Book {
+pub(super) struct Book<T = Records> {
     file: PathBuf,
-    records: Mutex<Option<Records>>,
+    records: Mutex<Option<T>>,
 }
 
-impl Book {
+impl<T: Stored> Book<T> {
     pub(super) fn new(file: PathBuf) -> Self {
         Self { file, records: Mutex::new(None) }
     }
 
-    fn load(&self) -> Result<Records> {
+    fn load(&self) -> Result<T> {
         let mut bytes = Vec::new();
         match File::open(&self.file) {
             Ok(file) => {
                 let read = file.take(MAX_BYTES + 1).read_to_end(&mut bytes);
                 read.map_err(Error::io("could not read", &self.file))?;
             }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Records::default()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(T::default()),
             Err(error) => return Err(Error::io("could not open", &self.file)(error)),
         }
-        let damaged = |e: Error| Error::new(ErrorKind::Database, format!("the sharing records are damaged: {e}"));
-        if bytes.len() as u64 > MAX_BYTES {
-            return Err(damaged(Error::malformed("they are too large")));
+        let records = match bytes.len() as u64 > MAX_BYTES {
+            true => Err(Error::malformed("they are too large")),
+            false => decode_framed(T::MAGIC, VERSION, &bytes, T::WHAT),
+        };
+        match records {
+            Err(error) if T::DISPENSABLE => {
+                let aside = self.file.with_extension("damaged");
+                tracing::warn!(%error, "{} could not be read and start anew", T::WHAT);
+                std::fs::rename(&self.file, &aside).map_err(Error::io("could not put aside", &self.file))?;
+                Ok(T::default())
+            }
+            records => records.map_err(|e| Error::new(ErrorKind::Database, format!("{} are damaged: {e}", T::WHAT))),
         }
-        decode_framed(MAGIC, VERSION, &bytes, "the sharing records").map_err(damaged)
     }
 
-    fn save(&self, records: &Records) -> Result<()> {
-        let bytes = encode_framed(MAGIC, VERSION, records)?;
+    fn save(&self, records: &T) -> Result<()> {
+        let bytes = encode_framed(T::MAGIC, VERSION, records)?;
         // It could not be read again.
         if bytes.len() as u64 > MAX_BYTES {
             return Err(Error::new(ErrorKind::LimitExceeded, "there is too much to remember about sharing"));
@@ -151,8 +173,7 @@ impl Book {
         files::replace(&self.file, &bytes)
     }
 
-    /// A damaged file is left as it is and reported every time.
-    pub(super) fn read<T>(&self, work: impl FnOnce(&Records) -> T) -> Result<T> {
+    pub(super) fn read<R>(&self, work: impl FnOnce(&T) -> R) -> Result<R> {
         let mut records = self.records.lock();
         if records.is_none() {
             *records = Some(self.load()?);
@@ -161,7 +182,7 @@ impl Book {
     }
 
     /// Changes and saves. `work` must not call back into the engine.
-    pub(super) fn change<T>(&self, work: impl FnOnce(&mut Records) -> T) -> Result<T> {
+    pub(super) fn change<R>(&self, work: impl FnOnce(&mut T) -> R) -> Result<R> {
         let mut records = self.records.lock();
         if records.is_none() {
             *records = Some(self.load()?);
@@ -171,6 +192,24 @@ impl Book {
         // Nothing relies on a change that is not on disk.
         self.save(&changed)?;
         *records = Some(changed);
+        Ok(value)
+    }
+
+    /// The same, but nothing is written if nothing is different afterwards.
+    pub(super) fn change_if_different<R>(&self, work: impl FnOnce(&mut T) -> R) -> Result<R>
+    where
+        T: PartialEq,
+    {
+        let mut records = self.records.lock();
+        if records.is_none() {
+            *records = Some(self.load()?);
+        }
+        let mut changed = records.clone().unwrap_or_default();
+        let value = work(&mut changed);
+        if records.as_ref() != Some(&changed) {
+            self.save(&changed)?;
+            *records = Some(changed);
+        }
         Ok(value)
     }
 }
@@ -186,13 +225,27 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let file = temp.path().join("sharing.dat");
         let id = CollectionId::new();
-        Book::new(file.clone()).change(|records| _ = records.own.insert(id)).unwrap();
-        assert!(Book::new(file.clone()).read(|records| records.own.contains(&id)).unwrap());
+        Book::<Records>::new(file.clone()).change(|records| _ = records.own.insert(id)).unwrap();
+        assert!(Book::<Records>::new(file.clone()).read(|records| records.own.contains(&id)).unwrap());
 
         fs::write(&file, b"damaged").unwrap();
-        let book = Book::new(file.clone());
+        let book = Book::<Records>::new(file.clone());
         assert_eq!(book.change(|_| ()).unwrap_err().kind(), ErrorKind::Database);
         assert_eq!(fs::read(&file).unwrap(), b"damaged");
+    }
+
+    #[test]
+    fn what_can_be_done_without_starts_anew_beside_the_damaged_file() {
+        use super::super::ledger::Ledger;
+
+        let temp = tempfile::tempdir().unwrap();
+        let file = temp.path().join("offers.dat");
+        fs::write(&file, b"damaged").unwrap();
+        let book = Book::<Ledger>::new(file.clone());
+        assert!(book.read(|ledger| *ledger == Ledger::default()).unwrap());
+        book.change(|_| ()).unwrap();
+        assert!(Book::<Ledger>::new(file).read(|_| ()).is_ok());
+        assert_eq!(fs::read(temp.path().join("offers.damaged")).unwrap(), b"damaged");
     }
 
     #[test]

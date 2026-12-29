@@ -3,6 +3,7 @@
 use udm_api::*;
 use udm_core::version::{MetadataSource, RelationBasis, Resolved};
 
+use super::seed::Item;
 use super::state::{State, not_found};
 
 fn said_here<T>(value: T) -> Resolved<T> {
@@ -49,6 +50,34 @@ impl Titled for VersionInfo {
         };
         let named = self.custom_name.as_ref().map(|name| name.value.clone());
         self.title = named.or_else(|| self.number.as_ref().map(numbered));
+    }
+}
+
+impl Item {
+    /// What this version probably follows, as the engine finds it: of the versions
+    /// that were here before, the latest one that is not known to be newer. The
+    /// sample only knows how the others compare with the installed one.
+    pub(super) fn predecessor(&self, version: &VersionInfo) -> Option<Predecessor> {
+        let possible = self.versions.iter().filter(|before| {
+            let held = before.is_current || before.kept_bytes > 0;
+            held && before.build != version.build && (before.is_current || version.is_current)
+        });
+        let known = possible.filter_map(|before| {
+            let known = match (version.relationship, before.relationship) {
+                (Relationship::Newer(basis), _) | (_, Relationship::Older(basis)) => Some(basis),
+                (Relationship::Unknown, _) | (_, Relationship::Unknown)
+                    if before.dates.first_seen <= version.dates.first_seen =>
+                {
+                    None
+                }
+                _ => return None,
+            };
+            Some(Predecessor { version: before.label(), known })
+        });
+        let seen = |before: &Predecessor| {
+            self.versions.iter().find(|version| version.build == before.version.build).map(|v| v.dates.first_seen)
+        };
+        known.max_by_key(seen)
     }
 }
 
@@ -111,6 +140,15 @@ impl State {
         if contradicts {
             return Err(Error::new(ErrorKind::Conflict, "the release history says otherwise"));
         }
+        // The same said once more by somebody else changes nothing.
+        let released = matches!(
+            version.relationship,
+            Relationship::Newer(RelationBasis::ReleaseHistory) | Relationship::Older(RelationBasis::ReleaseHistory)
+        );
+        if released && matches!(choice, RelationChoice::Newer | RelationChoice::Older) {
+            return Ok(());
+        }
+        version.order_from = matches!(choice, RelationChoice::Newer | RelationChoice::Older).then(|| "You".into());
         version.relationship = match choice {
             RelationChoice::Newer => Relationship::Newer(RelationBasis::Person),
             RelationChoice::Older => Relationship::Older(RelationBasis::Person),

@@ -2,6 +2,7 @@
 //! Enter, a search once there are many, and only the visible rows drawn. It has
 //! no frame of its own, because the dialog is the surface it lies on.
 
+use gpui_kit::assets::IconName;
 use gpui_kit::component::list::{List, ListDelegate, ListItem, ListState};
 use gpui_kit::component::{IndexPath, ThemeStyled as _};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -9,6 +10,7 @@ use gpui_kit::*;
 
 use super::parts::muted;
 use crate::theme::{TextRole as _, dp, tokens};
+use crate::ui::icon;
 
 /// From this many on a list has a search field.
 pub const SEARCH_FROM: usize = 8;
@@ -25,11 +27,13 @@ pub struct Choice {
     pub detail: Option<SharedString>,
     /// Why it cannot be chosen, in a word.
     pub off: Option<&'static str>,
+    /// At the end of the row, for what is not one of the others.
+    pub glyph: Option<IconName>,
 }
 
 impl Choice {
     pub fn new(name: impl Into<SharedString>) -> Self {
-        Self { name: name.into(), detail: None, off: None }
+        Self { name: name.into(), detail: None, off: None, glyph: None }
     }
 }
 
@@ -92,7 +96,8 @@ impl ListDelegate for Choices {
             .items_center()
             .gap(dp(12.0))
             .child(div().flex_1().min_w_0().child(name).children(detail))
-            .children(off.map(|off| muted(off, cx).flex_none().text_small()));
+            .children(off.map(|off| muted(off, cx).flex_none().text_small()))
+            .children(choice.glyph.map(|glyph| icon(glyph, 16.0, t.fg_muted).flex_none()));
         Some(
             ListItem::new(("choice", at.row))
                 .disabled(off.is_some())

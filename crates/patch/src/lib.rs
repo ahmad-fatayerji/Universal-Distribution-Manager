@@ -19,10 +19,5 @@ pub use addon::{PackageFile, export_package};
 pub use create::{PatchInputs, PatchReport, create};
 pub use patch::{PatchFile, PatchHeader};
 
-/// Extension of an offline update.
-pub const PATCH_EXTENSION: &str = "udmpatch";
-/// Extension of an exported add-on.
-pub const ADDON_EXTENSION: &str = "udmaddon";
-
 #[cfg(test)]
 mod tests;

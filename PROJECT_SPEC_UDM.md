@@ -94,11 +94,11 @@ Use everyday terminology:
 | --- | --- |
 | Collection | Folder / Library item |
 | Register collection | Add folder |
-| Manifest | File list / Version information |
+| Manifest | Version file |
 | BuildId | Not shown outside advanced details |
 | Delta synchronization | Update |
-| Repository | Shared folder |
-| Peer | Friend / Device |
+| Repository | Folder offered by a friend |
+| Peer | Friend |
 | Swarm | Sharing network |
 | Integrity verification | Check files |
 | Retention policy | Keep previous versions |
@@ -110,16 +110,20 @@ Provide technical controls only in advanced settings and diagnostics. Do not for
 
 ### 3.2 Navigation
 
-The window works like a browser or an editor: a home tab, one tab per open folder or patch, a status bar, and one side panel at a time. There is no sidebar with areas.
+The window shows one page at a time, with an arrow that leads back to the one before. There are no tabs, no side panels, no status bar and no sidebar with areas. Work goes on when its page is left, and Home and the folder show it.
 
-- **Home:** three actions, *Create a patch*, *Apply a patch* and *Add a folder*, and below them the folders with the name of their version.
-- **New patch / Apply a patch:** pages of their own, since they are the main work.
-- **A folder's tab:** its versions, add-ons and excluded files; creating a patch and sharing start here.
-- **Activity** (side panel, opened from the status bar): what is running and what has finished.
-- **People** (side panel): friends, groups, invitations and folders on offer. Empty and quiet until sharing is turned on.
-- **Settings** (dialog): appearance, storage, sharing, application updates and advanced options.
+- **Home:** the folders, each with the name of its version and the one obvious next step, and the actions *Create patch*, *Apply a patch* and *Add folder*. A folder that a friend offers stands among them.
+- **Create a patch / Apply a patch:** pages of their own, since they are the main work.
+- **A folder's page:** the installed version and the one that could come next, the other versions, add-ons and excluded files; creating a patch and offering a version start here.
+- **Offer to a friend:** a page that asks who gets a version, and shows what became of the offer.
+- **Activity:** a page with what is running and what has finished.
+- **Settings:** a popup over the page one is on: appearance, storage, friends, application updates and advanced options.
 
-The visual identity follows the owner's application Veil: neutral greys, the Windows accent colour, few and large elements, much space. `docs/design/MASTER.md` is binding. Prefer leaving something out over explaining it: a screen answers one question, says only what is not normal, and keeps everything else one click away.
+Friends have no area of their own. A friend is named where a version comes from them or goes to them; groups, invitations, blocking and removing are reached from there and from the settings. Nothing about friends shows while sharing is off or nobody is known, except the one entry that leads to the first friend and the one that takes an invitation.
+
+Closing the window keeps the application running in the tray unless the user chooses otherwise; quitting asks first if work would be lost.
+
+The visual identity is the application's own: a folder made of an old and a new piece, held together by a seam that is sewn while work goes on. Neutral greys, few and large elements, much space, and one accent colour that the user chooses, without a colour at the start and that of Windows on request. `docs/design/MASTER.md` is binding. Prefer leaving something out over explaining it: a screen answers one question, says only what is not normal, and keeps everything else one click away.
 
 ### 3.3 Essential workflows
 
@@ -147,22 +151,22 @@ Neither side needs to be registered, and nothing is registered, copied or change
 
 Both work without connectivity, identity or a network service.
 
-**Share my version**
+**Offer a version**
 
-1. Open a registered folder.
-2. Choose Share my version and select a trusted friend/group, or generate an invitation.
-3. Review the content scope, anything that looks private, and the version name and date. Confirm the date if it is uncertain (4.5), and which version this one follows if that is known; the application may suggest one but never fills it in unasked.
-4. Confirm publication and upload consent. The application scans and publishes version information.
+1. Open a registered folder and choose Offer.
+2. Select a trusted friend or group, or copy an invitation; the version is then offered to whoever uses it. The page says about how much each of them would get.
+3. Review anything that looks private before the first offer of a folder. The version's name, date and what it follows are edited on the version itself; an uncertain date is confirmed there (4.5). The application may name the likely predecessor and ask whether the version is newer, but it never answers that itself; what was confirmed goes along with the offer.
+4. Offering is the consent to uploads and turns sharing on. What becomes of the offer stands on the same page, and it can be taken back.
 
-**Receive a version**
+**Get a version**
 
 1. Accept an invitation or open a version that somebody offers.
 2. Choose the existing local installation if no confirmed association exists.
 3. Compare both sides and the direction of the change (4.7). Show the planned download size, estimated time, additional disk requirement and any sensitive changes or conflicts.
 4. Choose whether to keep the previous version.
-5. Confirm with Receive this version (Update when the new version is known to be newer, Go back to when it is known to be older); download, reconstruct and verify happen automatically.
+5. Confirm with Get it (Update when the new version is known to be newer, Go back when it is known to be older); download, reconstruct and verify happen automatically. A step that cannot lose anything needs no question.
 
-Any member who is authorized to publish may offer a version; there is no fixed publisher. When another member has a different build, offer Share my version and Receive this version with equal weight, and list other available versions. Do not preselect the newest. Upgrades, downgrades, divergent builds, nonconsecutive builds and unknown versions all use the same workflow. Nothing is installed without approval unless the user explicitly enabled automatic updates from a named, trusted publisher (11.1).
+Any member who is authorized to publish may offer a version; there is no fixed publisher. When another member has a different build, offering one's own and getting theirs have equal weight, and other available versions are listed. The newest is never chosen without evidence for the order. Upgrades, downgrades, divergent builds, nonconsecutive builds and unknown versions all use the same workflow. Nothing is installed without approval unless the user explicitly enabled automatic updates from a named, trusted publisher (11.1).
 
 ### 3.4 Defaults and accessibility
 
@@ -196,7 +200,7 @@ Availability is shown separately: Installed, Available offline, Requires downloa
 
 - Use newer and older wording only with evidence (4.6).
 - Sorting uses explicitly named criteria, such as known order, release date, date shared, date first seen, name or size. Only a sort by known order may suggest which version is newer.
-- Common actions: receive this version or go back to it, share my version, edit version information, confirm a date, state how two versions relate, keep or stop keeping a version, and create an offline patch.
+- Common actions: get this version or go back to it, offer it to a friend, edit version information, confirm a date, state how two versions relate, keep or stop keeping a version, and create an offline patch.
 - Build identifiers and other technical identifiers appear only in advanced details.
 
 ---
@@ -248,6 +252,8 @@ For arbitrary projects, the sender-created collection identity plus recipient co
 ### 4.3 Tracked scope and local files
 
 Each collection defines tracked relative paths and exclusions. Exclusions cover appropriate local configuration, logs, caches, personal data and saves. Never send absolute paths, account credentials or private configuration merely because they are present in an installation.
+
+Many programs write settings, saves and logs into their own folder. When a folder differs from its installed version, say what differs, whether the launcher says that it has updated the program since, and suggest a few patterns to leave out for what the program seems to write for itself. Never suggest leaving out programs or libraries, and never apply a suggestion by itself.
 
 Excluded files never affect the BuildId. Changing the exclusions changes which files are tracked and can therefore change it. Make excluded files visible to the user and distinguish them from tracked files. Preview newly added, changed, removed and conflicting tracked files. Do not infer that differently sourced editions, executables or protected components are interchangeable. Reject incompatible targets or require a compatible authorized release; never attempt to modify licensing or security mechanisms.
 
@@ -483,6 +489,22 @@ The publisher need not send a reverse patch or have old bytes. The recipient alr
 
 When returning to V1, also preserve required V2-only data if the user intends to switch back later. An offline availability indicator must account for all target chunks/dependencies, not just the presence of a manifest.
 
+UDM can only capture what it replaces itself. A folder that a launcher or another program updates in place has already lost the old files when UDM learns of it, so keeping a previous or pinned version does not cover that case.
+
+#### Safety copy
+
+Per item, off by default: **Keep a copy so that I can go back after another program changes it** (naming the program where it is known, such as Steam). With it, UDM stores all of the installed version once, and after that only what changed whenever another state is recorded. With add-ons, these are the base version's original files.
+
+- Before turning it on, say the most it can take and the free space of the drive that holds it. Refuse, with the numbers, if it does not fit. A later copy that does not fit leaves the older state as it is and says so.
+- The copy is made in the background by a task that can be paused and cancelled, runs at low priority, goes on after a restart, takes every block by its content, and waits while the launcher is updating the folder or a running game holds a file.
+- Only what can really be restored is called available offline. Files replaced while the copy is made are not promised; what was complete before stays.
+- The version that the installed one replaced stays while the option is on; the retention policy decides about the others.
+- A state that nobody recorded before the next update is not copied.
+- While a drive is not connected the copy says so and goes on by itself later.
+- Turning it off removes nothing at once; *Free up space* names the copy and removes it.
+
+Without the option nothing changes.
+
 ### 8.3 Content-addressable storage
 
 - Use strong content hashes to identify immutable cached chunks.
@@ -502,7 +524,7 @@ Preserve metadata separately from bulk data. Delete exported/downloaded patch pa
 
 A publisher describes a release with a signed release record: version number and name, release date with its confidence, publication date, predecessors, publisher, channel, notes and BuildId. Predecessor links, not dates or publication order, establish order. The publisher confirms them. A record may have no known predecessor or, after a merge, several; histories may diverge and a collection may have several publishers.
 
-Keep version information independently of content: a build stays in the history after its old bytes are removed. A file list or release record is no promise that the version can be recovered; show availability from the data that is actually on this device or offered by reachable peers.
+Keep version information independently of content: a build stays in the history after its old bytes are removed. A version is called available offline only if every block is in the installed files or held in storage by something that lasts; data that cleanup or an unfinished download may drop does not count. A file list or release record is no promise that the version can be recovered; show availability from the data that is actually on this device or offered by reachable peers.
 
 For each version in the history the user can see its information, correct or annotate it, state how it relates to another, switch to it in either direction, keep or stop keeping it, and use it as the base of an offline patch.
 
@@ -542,7 +564,8 @@ The user reviews which files are included before anything is captured. Only the 
 Profile management is composition on top of the versioning, storage, planning and transaction components: **base version + enabled packages = an ordinary target version**. There is no second patching engine.
 
 - Enabling, disabling and switching use the normal plan, preview and recoverable transaction (section 7). Nothing changes on disk before the user applies the change.
-- Original files that a package replaces or removes are captured in the chunk store before the commit, even with *Latest only*, so returning to the original files works offline. Cleanup never removes them while the active profile still replaces or removes those files.
+- Original files that a package replaces or removes are captured in the chunk store before the commit, even with *Latest only*, so returning to the original files works offline. They are stored whole, also where another file of the folder has the same content, because a program may write over that file later. Cleanup never removes them while the active profile still replaces or removes those files.
+- If an original is gone or damaged all the same and nobody offers it, switching still works for every other file. The preview names the files that cannot be put back, which stay as they are, and says how to get them again, such as with the launcher's own check of the files. Damage inside stored data shows when it is read: that attempt changes nothing, and the next preview names the file.
 - An interrupted switch can be continued or restored like any other update. Edited files are reported as conflicts, not overwritten silently.
 - Reuse all unchanged content; small add-ons switch with minimal disk writes.
 - Block switching while the associated application holds affected files open.
@@ -554,11 +577,13 @@ The installed base version and the active profile are recorded separately. When 
 
 If another program, such as a launcher, updates the folder while a profile is active, files that came from packages must not silently become part of the recorded base version.
 
+What an add-on brought never becomes part of the base, also when its program has written over it since, such as its own settings file: when the folder is recorded as a new version, a file that only the add-on brought is left out of the version and a file that it replaced keeps the original there. The folder no longer counts as changed for such files. They stay as they are while the add-on stays on. Switching it off, or anything else that would replace or remove them, names them as changed and offers to keep copies. Making an add-on from the folder's current changes includes them.
+
 Matching and sharing always use the base version: a folder with an active profile still counts as having its base version, and only base files are offered to others.
 
 ### 9.6 User experience
 
-The Add-ons view of a folder's tab lists *Original files* first, then the user's profiles, as a single choice with the active one marked. A profile shows its add-ons in order, each with a switch. Add-ons that do not fit are off with the reason; protected ones offer only removal. Changes to the active profile are applied with one button through the normal preview.
+The Add-ons view of a folder's page lists *Original files* first, then the user's profiles, as a single choice with the active one marked. A profile shows its add-ons in order, each with a switch. Add-ons that do not fit are off with the reason; protected ones offer only removal. Changes to the active profile are applied with one button through the normal preview.
 
 ---
 
@@ -609,6 +634,17 @@ If the chosen build has the same tracked content as the local one, there is noth
 Support an offline package fallback and resumable transfer. Prefer on-demand serving of verified chunks from an existing registered release rather than generating a full temporary patch first. Compress suitable payloads before transmission. Avoid repeated downloads of already validated data.
 
 The source must remain consistent with the announced manifest. If Steam or another program changes a source file, stop serving affected stale ranges and advertise only verified available content. Do not promise availability of a published build if no peer retains it.
+
+#### Offering one version
+
+A person can offer one complete version of a folder to friends and groups, with a short note, after the same consent to uploads as for sharing. The offer gives access to that version and nothing more, is shown to the receivers when they can be reached, and stays until it is taken back, answered by everyone, or replaced by a newer offer of the same folder to the same people.
+
+- The sender sees per person: not reached yet, offered, getting it (with progress), has it, not now, or that their app is too old to answer; and whether the version can still be had from this computer.
+- The receiver sees who offers what, whether the folder is here, the version and its claims, and what would be downloaded. Receiving it is the ordinary way of 10.3; declining is Not now.
+- Only the sender learns the answer and the progress, also in a group.
+- A device says which version it has installed only of folders the two share, only to those people, never while sharing is off, and not at all if the user turns this off.
+- No paths, names of other folders or reasons are ever sent. What a receiver reports is shown and nothing else is based on it.
+- Before a patch is made, its likely size and the number of files changed are estimated from the two file lists, and called an estimate.
 
 ### 10.4 Multi-peer distribution (P2)
 
@@ -687,7 +723,7 @@ All modifying commands require the same validation, transaction and authorizatio
 
 ### 12.1 Windows installer
 
-Ship a branded standalone Setup.exe (NSIS or Inno Setup are candidates) with:
+Ship a branded standalone Setup.exe (decided: the application itself with the other programs packed behind it, showing a window of its own; no NSIS or Inno Setup) with:
 
 - Per-user installation by default, without unnecessary administrator privileges.
 - Sensible default installation location and optional customization.
@@ -753,11 +789,12 @@ workspace/
 │   ├── network/        # Authenticated transport and transfers
 │   ├── sharing/        # Identity, groups, releases and access control
 │   ├── integrations/   # Optional launcher, version detection and folder watching
+│   ├── setup/          # Installing, updating and uninstalling
 │   ├── cli/            # Headless interface
 │   └── updater/        # Dedicated application updater
 ├── tools/              # Development scripts
 ├── docs/
-├── installer/          # Planned
+├── installer/          # The script that makes the release files
 └── benchmarks/         # Planned
 ```
 
@@ -785,7 +822,7 @@ The GUI and CLI call common use-case interfaces. All heavyweight file operations
 | Windows integration | windows-rs |
 | Testing/benchmarks | cargo test, proptest, Criterion |
 | Optional coordinator | Axum |
-| Installer | NSIS or Inno Setup |
+| Installer | Own setup window in the application (decided) |
 
 Validate GPUI rendering, packaging and Windows integration at the beginning. Confirm actual dependencies, API compatibility, license obligations, FFI safety and performance before locking versions. Prefer safe Rust; isolate unavoidable native code behind narrow, validated interfaces.
 
@@ -913,6 +950,7 @@ Security-sensitive implementation details must be reviewed and tested before pro
 - [ ] Local capture of necessary rollback data before commit.
 - [ ] Offline V1 → V2 → V1 → V2 switching for retained versions.
 - [ ] Chunk store, reference accounting and safe garbage collection.
+- [ ] Optional safety copy of the installed version, to go back after another program updated the folder.
 - [ ] Version history with status labels, attributed relationships and contradiction refusal.
 - [ ] Persistent add-on packages with added, replaced and removed files, imported from a folder, a modified copy or an exported file without a duplicate installation.
 - [ ] Profiles composed into ordinary targets through the existing planner and transactions, with original-state recovery.
@@ -929,7 +967,7 @@ Security-sensitive implementation details must be reviewed and tested before pro
 - [ ] Local identities, trusted friend pairing and authenticated direct transport.
 - [ ] Manual sharing and collection association.
 - [ ] Automatic manifest exchange and recipient-specific planning.
-- [ ] Share my version / Receive this version in either direction, with a comparison before synchronizing.
+- [ ] Offering a version and getting one, in either direction, with a comparison before synchronizing.
 - [ ] Share version information with provenance; optional publisher following, off by default.
 - [ ] Resume after peer disconnect/restart.
 - [ ] Direct serving from existing files with no mandatory full patch cache.
@@ -1011,6 +1049,6 @@ No mandatory accounts, no collection type requirement, latest-only retention by 
 
 The project succeeds when a user can register a large installation once, share an authorized update with friends, and allow each friend to update using the data already present on their computer. Users can choose whether to retain historical versions or minimize storage, and the application verifies all reconstructed content before committing.
 
-The common workflow must feel simple: **Add folder → Share → Update.**
+The common workflow must feel simple: **Add folder → Offer → Update.**
 
 Everything else exists to make those three actions faster, smaller, safer and more reliable.

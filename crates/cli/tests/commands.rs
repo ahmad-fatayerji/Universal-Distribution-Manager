@@ -3,6 +3,7 @@
 mod support;
 
 use std::fs;
+use std::os::windows::fs::OpenOptionsExt as _;
 use std::process::Stdio;
 
 use serde_json::Value;
@@ -22,6 +23,13 @@ fn items_are_found_shown_renamed_and_forgotten() {
     assert_eq!(added["item"]["files"], 3);
     // Whatever games this computer has: the answer has its shape.
     assert!(computer.ok(&["discover"])["games"].is_array());
+
+    fs::write(game.join("settings.ini"), b"volume=5").unwrap();
+    computer.ok(&["check", "Game"]);
+    let differs = &computer.ok(&["show", "Game"])["changes"];
+    assert_eq!((differs["files"].as_u64(), differs["leaveOut"][0].as_str()), (Some(1), Some("settings.ini")));
+    assert!(differs["updatedBy"].is_null());
+    fs::remove_file(game.join("settings.ini")).unwrap();
 
     computer.ok(&["rename", "Game", "  Other Game "]);
     computer.expect(3, &["show", "Game"]);
@@ -77,6 +85,44 @@ fn versions_are_ordered_only_as_the_user_says_and_kept_as_asked() {
     computer.expect(6, &["version", "pin", "Game", "1.0"]);
     computer.ok(&["keep", "Game", "last:2"]);
     computer.expect(6, &["keep", "Game", "sometimes"]);
+}
+
+#[test]
+fn a_copy_lets_one_go_back_after_another_program_changed_the_files() {
+    let temp = tempfile::tempdir().unwrap();
+    let computer = Computer::new(temp.path().join("data"));
+    let game = temp.path().join("Game");
+    folder(&game, &old_version());
+    computer.ok(&["add", text(&game), "--name", "Game"]);
+    computer.ok(&["version", "set", "Game", "current", "--number", "1.0"]);
+    assert_eq!(computer.ok(&["keep", "Game"])["copy"]["state"], "off");
+    assert_eq!(computer.ok(&["keep", "Game", "--copy", "on"])["copy"]["state"], "complete");
+
+    fs::write(game.join("app.exe"), random_bytes(20, 40_000)).unwrap();
+    // The scan takes its copy along before the program ends.
+    computer.ok(&["scan", "Game"]);
+    assert_eq!(computer.ok(&["keep", "Game"])["copy"]["state"], "complete");
+    computer.ok(&["switch", "Game", "1.0", "--yes"]);
+    assert_folder(&game, &old_version());
+
+    computer.ok(&["keep", "Game", "--copy", "off"]);
+    let shown = computer.expect(5, &["clean-up", "Game"]);
+    assert_eq!(shown["removedCopies"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn no_command_waits_for_a_copy_that_waits_for_another_program() {
+    let temp = tempfile::tempdir().unwrap();
+    let computer = Computer::new(temp.path().join("data"));
+    let game = temp.path().join("Game");
+    folder(&game, &old_version());
+    computer.ok(&["add", text(&game), "--name", "Game"]);
+    let running = fs::OpenOptions::new().read(true).share_mode(0).open(game.join("app.exe")).unwrap();
+    assert_eq!(computer.ok(&["keep", "Game", "--copy", "on"])["copy"]["state"], "behind");
+    computer.ok(&["versions", "Game"]);
+    computer.ok(&["version", "pin", "Game", "current"]);
+    drop(running);
+    assert_eq!(computer.ok(&["keep", "Game", "--copy", "on"])["copy"]["state"], "complete");
 }
 
 fn find(computer: &Computer, number: &str) -> Value {
@@ -198,13 +244,39 @@ fn a_patch_is_made_between_versions_the_app_knows_in_both_directions() {
     assert!(!none.exists());
 }
 
+/// A game writes into its folder while add-ons are on. Switching them off is
+/// said in plain words and touches nothing of that.
+#[test]
+fn add_ons_are_switched_off_in_a_folder_that_was_played_in() {
+    let temp = tempfile::tempdir().unwrap();
+    let computer = Computer::new(temp.path().join("data"));
+    let (game, source) = (temp.path().join("Game"), temp.path().join("Mod"));
+    let played = |tree: Tree| tree.file("users/save.dat", "level 7").file("users/log.txt", "played");
+    folder(&game, &old_version().file("users/save.dat", "level 1"));
+    folder(&source, &Tree::new().file("mods/settings.ini", "fov=90"));
+    computer.ok(&["add", text(&game), "--name", "Game"]);
+    computer.ok(&["addon", "import", "Game", "--name", "Mod", "--folder", text(&source)]);
+    computer.ok(&["profile", "create", "Game", "Modded", "--addon", "Mod"]);
+    computer.ok(&["profile", "switch", "Game", "Modded", "--yes"]);
+    folder(&game, &played(Tree::new()));
+
+    let off = computer.command().args(["profile", "switch", "Game", "original", "--yes"]).output().unwrap();
+    let words = String::from_utf8(off.stdout).unwrap();
+    assert_eq!(off.status.code(), Some(0), "{words}");
+    assert!(words.contains("To download: nothing") && words.contains("Nothing had to be downloaded."), "{words}");
+    assert!(!words.contains("Conflict") && !words.contains(" 0 B"), "{words}");
+    assert_folder(&game, &played(old_version()));
+    let differs = computer.expect(9, &["check", "Game"]);
+    assert_eq!(differs["changed"], serde_json::json!(["users/save.dat"]), "{differs:#}");
+}
+
 #[test]
 fn sharing_status_works_without_sharing() {
     let temp = tempfile::tempdir().unwrap();
     let computer = Computer::new(temp.path().join("data"));
     let status = computer.ok(&["share", "status"]);
     assert_eq!(status["device"]["connection"], "off");
-    for list in ["friends", "groups", "shared", "offered"] {
+    for list in ["friends", "groups", "shared", "offered", "offers", "incomingOffers"] {
         assert_eq!(status[list].as_array().map(Vec::len), Some(0), "{list}: {status:#}");
     }
     let words = computer.command().args(["share", "status"]).output().unwrap();

@@ -14,7 +14,7 @@ use crate::nav::{self, Dialog};
 use crate::pages::item::words;
 use crate::store::perform;
 use crate::theme::{TextRole as _, dp, tokens};
-use crate::ui::{ButtonExt as _, ConfirmSpec, Disclosure, KeyValueList, channel_name, confirm};
+use crate::ui::{ButtonExt as _, ConfirmSpec, Disclosure, KeyValueList, confirm};
 
 fn field_words(field: Field) -> &'static str {
     match field {
@@ -43,7 +43,7 @@ impl VersionsTab {
         }
     }
 
-    pub(super) fn version_details(&self, version: &VersionInfo, cx: &mut Context<Self>) -> Div {
+    pub(super) fn version_details(&self, version: &VersionInfo, indent: f32, cx: &mut Context<Self>) -> Div {
         let t = tokens(cx);
         let id = self.item;
         let build = version.build;
@@ -74,8 +74,12 @@ impl VersionsTab {
         if let Some(scanned) = dates.scanned {
             facts = facts.row("Last scanned", words::day(scanned));
         }
-        if let Some(order) = words::order_words(&version.relationship).filter(|_| !version.is_current) {
+        if let Some(order) = words::order_words(version).filter(|_| !version.is_current) {
             facts = facts.row("Order", order);
+        }
+        // Stable says nothing.
+        if version.channel.is_some_and(|channel| channel != udm_api::Channel::Stable) {
+            facts = facts.row("Early version", "Not finished yet");
         }
         if !version.peers.is_empty() {
             facts = facts.row("Who has it", words::peers_with_presence(&version.peers));
@@ -94,9 +98,8 @@ impl VersionsTab {
                 .child(div().text_body().child(format!("People disagree about the {}.", field_words(conflict.field))))
                 .child(
                     Button::new("settle")
-                        .label("Choose which is right…")
+                        .caption("Choose which is right…")
                         .accessibility_label(format!("Choose which is right: {title}"))
-                        .slim()
                         .on_click(move |_, window, cx| {
                             nav::open_dialog(Dialog::VersionInfo { item: id, build }, window, cx)
                         }),
@@ -111,9 +114,8 @@ impl VersionsTab {
             .into();
             let message: SharedString = removal_words(version).into();
             Button::new("remove-kept")
-                .label("Remove from this PC…")
+                .caption("Remove from this PC…")
                 .accessibility_label(format!("Remove from this PC: {title}"))
-                .slim()
                 .on_click(move |_, window, cx| {
                     let spec = ConfirmSpec {
                         title: question.clone(),
@@ -133,18 +135,16 @@ impl VersionsTab {
             .gap(dp(8.0))
             .child(
                 Button::new("edit-information")
-                    .label("Edit…")
+                    .caption("Edit…")
                     .accessibility_label(format!("Edit version information: {title}"))
-                    .slim()
                     .on_click(move |_, window, cx| {
                         nav::open_dialog(Dialog::VersionInfo { item: id, build }, window, cx)
                     }),
             )
             .child(
                 Button::new("relate")
-                    .label("Newer or older…")
+                    .caption("Newer or older…")
                     .accessibility_label(format!("Newer or older than another version: {title}"))
-                    .slim()
                     .on_click(move |_, window, cx| nav::open_dialog(Dialog::Relate { item: id, build }, window, cx)),
             )
             .children(remove);
@@ -155,9 +155,9 @@ impl VersionsTab {
             .flex_col()
             .items_start()
             .gap(dp(12.0))
-            // In line with the name of the row.
-            .pl(dp(44.0))
-            .pr(dp(12.0))
+            // In line with the names above.
+            .pl(dp(indent))
+            .pr(dp(16.0))
             .pt(dp(4.0))
             .pb(dp(12.0))
             .children(version.notes.as_ref().map(|notes| div().text_body().child(notes.value.clone())))
@@ -189,10 +189,12 @@ impl VersionsTab {
             facts = facts.row("Release date", self.provenance(released, cx));
         }
         if let Relationship::Newer(basis) | Relationship::Older(basis) = version.relationship {
-            facts = facts.row("Order known", basis_label(basis));
-        }
-        if let Some(channel) = version.channel {
-            facts = facts.row("Channel", channel_name(channel));
+            let by = match version.order_from.as_deref() {
+                Some(words::ME) => ", by you".into(),
+                Some(who) => format!(", by {who}"),
+                None => String::new(),
+            };
+            facts = facts.row("Order known", format!("{}{by}", basis_label(basis)));
         }
         let files = format::plural(version.file_count, "file", "files");
         let fingerprint: String = version.build.0.iter().map(|byte| format!("{byte:02x}")).collect();

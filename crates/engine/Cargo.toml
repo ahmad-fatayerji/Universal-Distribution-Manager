@@ -15,6 +15,7 @@ testing = ["dep:tempfile", "udm-core/testkit"]
 udm-api.workspace = true
 udm-core.workspace = true
 udm-platform.workspace = true
+uuid.workspace = true
 udm-manifest.workspace = true
 udm-delta.workspace = true
 udm-patch.workspace = true

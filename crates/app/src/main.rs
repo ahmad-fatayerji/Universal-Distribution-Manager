@@ -7,13 +7,14 @@ mod app;
 mod backend;
 mod cli;
 mod demo;
+mod desktop;
 mod dialogs;
 mod flows;
 mod instance;
 mod motion;
 mod nav;
 mod pages;
-mod panels;
+mod setup;
 mod shell;
 mod store;
 mod system;
@@ -36,6 +37,10 @@ fn main() {
         tracing::error!("{panic}");
         report(panic);
     }));
+    // A setup file, or uninstalling, shows only that: nothing of the app starts.
+    if let Some(code) = setup::intercept() {
+        std::process::exit(code);
+    }
     let cli = cli::Cli::parse();
     app::run(cli);
 }

@@ -1,12 +1,12 @@
-//! Veil's settings layout: a muted title, then rows on one surface. A row is a
-//! label, at most one muted line and a control.
+//! How the settings are laid out: rows with a line between them, and below each
+//! other in groups. A row is a name, at most one muted line and a control.
 
 use gpui_kit::TestSupportExt as _;
-use gpui_kit::component::switch::Switch;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::theme::{TextRole as _, dp, tokens};
+use crate::ui::Toggle;
 
 pub fn group(title: Option<&'static str>, rows: impl IntoIterator<Item = AnyElement>, cx: &App) -> Div {
     let t = tokens(cx);
@@ -16,8 +16,7 @@ pub fn group(title: Option<&'static str>, rows: impl IntoIterator<Item = AnyElem
             .flex_col()
             .justify_center()
             .min_h(dp(60.0))
-            .px(dp(16.0))
-            .py(dp(12.0))
+            .py(dp(10.0))
             .when(at > 0, |line| line.border_t_1().border_color(t.border))
             .child(row)
     });
@@ -28,15 +27,13 @@ pub fn group(title: Option<&'static str>, rows: impl IntoIterator<Item = AnyElem
             .aria_level(3)
             .aria_label(title)
             .text_support()
-            .font_weight(FontWeight::SEMIBOLD)
             .text_color(t.fg_muted)
             .child(title)
     });
-    let card = div().flex().flex_col().rounded(px(8.0)).border_1().border_color(t.border).bg(t.raised_card());
-    div().flex().flex_col().gap(dp(10.0)).children(title).child(card.children(rows))
+    div().flex().flex_col().children(title).children(rows)
 }
 
-/// The control goes below the label where there is no room beside it.
+/// The control goes below the name where there is no room beside it.
 pub fn row(label: impl Into<SharedString>, help: Option<SharedString>, control: impl IntoElement, cx: &App) -> Div {
     let t = tokens(cx);
     div()
@@ -44,16 +41,16 @@ pub fn row(label: impl Into<SharedString>, help: Option<SharedString>, control: 
         .flex_wrap()
         .items_center()
         .justify_between()
-        .gap_x(dp(20.0))
+        .gap_x(dp(12.0))
         .gap_y(dp(8.0))
         .child(
             div()
-                .flex_1()
-                .min_w(dp(180.0))
+                // A name alone keeps to its line, and only a longer text gives way.
+                .map(|name| if help.is_some() { name.flex_1().min_w(dp(150.0)) } else { name.flex_auto() })
                 .flex()
                 .flex_col()
-                .gap(dp(2.0))
-                .child(div().text_body().font_weight(FontWeight::MEDIUM).child(label.into()))
+                .gap(dp(3.0))
+                .child(div().text_item_name().child(label.into()))
                 .children(help.map(|help| div().text_support().text_color(t.fg_muted).child(help))),
         )
         .child(control)
@@ -74,25 +71,7 @@ pub fn checked(row: Div, problem: Option<&'static str>, cx: &App) -> AnyElement 
     div().flex().flex_col().gap(dp(4.0)).child(row).children(line).into_any_element()
 }
 
-/// An on/off switch. The switch is lower than other controls, so the room
-/// around it works too.
-pub fn toggle(
-    name: &'static str,
-    on: bool,
-    change: impl Fn(bool, &mut Window, &mut App) + Clone + 'static,
-) -> AnyElement {
-    let beside = change.clone();
-    div()
-        .id((ElementId::from("area"), name))
-        .flex()
-        .flex_none()
-        .items_center()
-        .h(dp(32.0))
-        .cursor_pointer()
-        .on_click(move |_, window, cx| beside(!on, window, cx))
-        .child(Switch::new(name).checked(on).accessibility_label(name).on_change(move |on, window, cx| {
-            cx.stop_propagation();
-            change(*on, window, cx);
-        }))
-        .into_any_element()
+/// An on/off switch.
+pub fn toggle(name: &'static str, on: bool, change: impl Fn(bool, &mut Window, &mut App) + 'static) -> AnyElement {
+    Toggle::new(name, on, change).into_any_element()
 }

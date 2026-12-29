@@ -65,21 +65,65 @@ pub struct GroupMember {
     pub is_me: bool,
 }
 
-#[derive(Debug, Clone)]
+/// Longest message, in bytes, in which an invitation is looked for.
+pub const MAX_INVITATION_MESSAGE: usize = 64 * 1024;
+
+#[derive(Clone)]
 pub struct Invitation {
+    pub id: InvitationId,
     /// Text to send. Treat it like a password until it is used or expires.
     pub text: String,
     pub expires: UnixTime,
 }
 
+/// Without the text: whoever reads it could use it.
+impl std::fmt::Debug for Invitation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Invitation").field("id", &self.id).field("expires", &self.expires).finish_non_exhaustive()
+    }
+}
+
+/// An invitation made on this PC that has not expired. A used one goes with the
+/// friend it brought when they are removed.
+#[derive(Debug, Clone)]
+pub struct IssuedInvitation {
+    pub id: InvitationId,
+    /// The group it leads into; `None` for a friend.
+    pub group: Option<(GroupId, String)>,
+    /// What it gives in the group.
+    pub role: Role,
+    pub expires: UnixTime,
+    /// `None` while it is open. Only an open one can be copied again or
+    /// withdrawn.
+    pub used_by: Option<PeerRef>,
+}
+
 #[derive(Debug, Clone)]
 pub struct InvitationInfo {
+    /// What the invitation says, or what this PC calls them if it knows them.
     pub from: String,
     pub from_device: DeviceId,
     pub group: Option<String>,
     pub role: Role,
     pub expires: UnixTime,
     pub is_expired: bool,
+    /// Anything but [`InvitationStanding::Acceptable`] cannot be accepted.
+    pub standing: InvitationStanding,
+}
+
+/// What an invitation is to this PC, known without contacting anyone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InvitationStanding {
+    /// It can be accepted, unless it has expired.
+    Acceptable,
+    /// It was made on this PC.
+    Own,
+    /// For a friendship with somebody who is a friend already.
+    Friend,
+    /// Into a group this PC is in already.
+    Member,
+    /// From somebody who is blocked.
+    Blocked,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -98,8 +142,7 @@ pub struct SharePreview {
     /// Best automatic suggestion for the release date with its provenance. An
     /// [`Confidence::Estimate`] must be confirmed before it is shared as a date.
     pub suggested_date: Option<udm_core::version::Resolved<CalendarDate>>,
-    /// The version it probably follows. A suggestion, for the user to confirm.
-    pub suggested_predecessor: Option<VersionLabel>,
+    pub suggested_predecessor: Option<Predecessor>,
     pub scope: FileScope,
     /// Compared with what was last shared from here; `None` the first time.
     pub changed_files: Option<u64>,
@@ -113,6 +156,15 @@ pub struct SharePreview {
     pub shared_with: Vec<Audience>,
     /// The user has agreed to uploads of this item before.
     pub uploads_allowed: bool,
+}
+
+/// The version that another one follows, or probably follows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Predecessor {
+    pub version: VersionLabel,
+    /// Why it is known to come before. `None` for a suggestion that nobody has
+    /// confirmed yet.
+    pub known: Option<udm_core::version::RelationBasis>,
 }
 
 /// "Share my version". Any member with permission can do this; there is no

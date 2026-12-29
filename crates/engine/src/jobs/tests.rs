@@ -123,6 +123,9 @@ fn disk_permits_are_limited_and_given_back() {
             start(t.inner(), spec(&t.path(&i.to_string())), move |_, job| {
                 let _disk = job.disk()?;
                 most.fetch_max(using.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+                // The first ones stay until as many as may are there at once,
+                // and all long enough for one too many to be noticed.
+                wait_for("others", || (most.load(Ordering::SeqCst) >= disk::PERMITS).then_some(()));
                 std::thread::sleep(Duration::from_millis(20));
                 using.fetch_sub(1, Ordering::SeqCst);
                 Ok(JobOutcome::Done)

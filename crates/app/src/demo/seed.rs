@@ -40,6 +40,8 @@ pub struct Item {
     pub versions: Vec<VersionInfo>,
     pub profiles: Vec<ProfileInfo>,
     pub packages: Vec<PackageInfo>,
+    /// The add-ons that are in the folder now, in their order.
+    pub applied: Vec<PackageId>,
     pub retention: RetentionPolicy,
     pub audiences: Vec<Audience>,
     pub following: Option<Following>,
@@ -51,7 +53,22 @@ pub struct Item {
     pub uploads_allowed: bool,
     /// A program that holds its files open until the next preview.
     pub blocked_by: Option<&'static str>,
+    /// What was written into it since, where that is no update.
+    pub wrote: Option<&'static Wrote>,
 }
+
+/// Files that differ, and the pattern that leaves all of them out, if one does.
+pub struct Wrote {
+    pub files: [&'static str; 3],
+    pub pattern: Option<&'static str>,
+}
+
+/// What a game saved while it was played.
+static SAVES: Wrote =
+    Wrote { files: ["saves/profile.sav", "saves/slot1.sav", "saves/slot2.sav"], pattern: Some("saves/**") };
+/// What somebody edited.
+static EDITED: Wrote =
+    Wrote { files: ["Letterhead.dotx", "Offers/Cover page.dotx", "Offers/Price list.xltx"], pattern: None };
 
 impl Item {
     pub fn status(&self, busy: bool) -> ItemStatus {
@@ -133,6 +150,7 @@ pub fn version(item: u8, n: u8, title: Option<&str>, full_size: u64) -> VersionI
         conflicts: Vec::new(),
         is_current: false,
         relationship: Relationship::Unknown,
+        order_from: None,
         channel: None,
         peers: Vec::new(),
         availability: Availability::Offline,
@@ -168,8 +186,10 @@ fn offered(mut v: VersionInfo, peers: &[u8], download: u64) -> VersionInfo {
     v
 }
 
+/// The order comes from Robin, who has released them.
 fn related(mut v: VersionInfo, relationship: Relationship) -> VersionInfo {
     v.relationship = relationship;
+    v.order_from = matches!(relationship, Relationship::Newer(_) | Relationship::Older(_)).then(|| peer(1).name);
     v
 }
 
@@ -183,7 +203,7 @@ fn with_history(mut versions: Vec<VersionInfo>) -> Vec<VersionInfo> {
         let day = CalendarDate::from_unix(latest - i64::from(week) * 7 * DAY).expect("sample dates are valid");
         let mut version = version(2, week + 1, Some(&name), size);
         version.dates.released = Some(resolved(day, Confidence::Official));
-        version.relationship = Relationship::Older(RelationBasis::ReleaseHistory);
+        version = related(version, Relationship::Older(RelationBasis::ReleaseHistory));
         if week > 3 {
             return offered(version, &[1], 40 * GB);
         }
@@ -333,6 +353,7 @@ fn item(spec: Spec, versions: Vec<VersionInfo>) -> Item {
         versions,
         profiles: Vec::new(),
         packages: Vec::new(),
+        applied: Vec::new(),
         retention: RetentionPolicy::LatestOnly,
         audiences: Vec::new(),
         following: None,
@@ -341,6 +362,7 @@ fn item(spec: Spec, versions: Vec<VersionInfo>) -> Item {
         damaged: false,
         uploads_allowed: false,
         blocked_by: None,
+        wrote: None,
     }
 }
 
@@ -370,6 +392,7 @@ pub fn items(groups: &[GroupInfo]) -> Vec<Item> {
     );
     (meridian.packages, meridian.profiles) = meridian_addons();
     // Also works out the overlaps and which profile uses what.
+    meridian.apply_addons();
     meridian.refresh_addons();
     meridian.retention = RetentionPolicy::KeepLast(3);
     meridian.audiences = vec![crew.clone(), Audience::Friend { id: device(1), name: "Robin".into() }];
@@ -455,11 +478,11 @@ pub fn items(groups: &[GroupInfo]) -> Vec<Item> {
         single(5, Some("Q4 set"), 240 * MB),
     );
 
-    let skyline = item(
+    let mut skyline = item(
         Spec {
             id: 106,
             name: "Skyline Racers",
-            path: "D:\\Games\\Skyline Racers",
+            path: "D:\\Steam\\steamapps\\common\\Skyline Racers",
             size: 64 * GB,
             files: 3_410,
             trouble: Trouble::Interrupted,
@@ -467,6 +490,9 @@ pub fn items(groups: &[GroupInfo]) -> Vec<Item> {
         },
         single(6, Some("Season 3"), 64 * GB),
     );
+
+    // A game of Steam that is as it was recorded: a copy can be tried on it.
+    skyline.info.origin = Some("Steam".into());
 
     let recordings = item(
         Spec {
@@ -531,7 +557,20 @@ pub fn calm_items(groups: &[GroupInfo]) -> Vec<Item> {
         item.info.last_changed = NOW - days * DAY;
         Some(item)
     };
-    DAYS_AGO.into_iter().filter_map(calm).collect()
+    let mut calm: Vec<Item> = DAYS_AGO.into_iter().filter_map(calm).collect();
+    // A game that saved while it was played, which is nothing wrong either.
+    if let Some(racers) = calm.iter_mut().find(|item| item.info.name == "Skyline Racers") {
+        (racers.trouble, racers.wrote) = (Trouble::Changed, Some(&SAVES));
+        racers.info.origin = Some("Steam".into());
+    }
+    // Changed here and nothing to leave out: the page only says what differs.
+    let templates = items(groups).into_iter().find(|item| item.info.name == "Team Templates");
+    calm.extend(templates.map(|mut templates| {
+        (templates.trouble, templates.wrote) = (Trouble::Changed, Some(&EDITED));
+        templates.info.last_changed = NOW - 30 * DAY;
+        templates
+    }));
+    calm
 }
 
 pub fn groups() -> Vec<GroupInfo> {

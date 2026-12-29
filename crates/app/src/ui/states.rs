@@ -1,6 +1,7 @@
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::assets::IconName as Icons;
 use gpui_kit::component::Icon;
+use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::skeleton::Skeleton;
 use gpui_kit::prelude::FluentBuilder as _;
@@ -123,11 +124,6 @@ impl Notice {
         Self::new(id, Icons::Info, Tone::Info, title)
     }
 
-    /// Something has worked.
-    pub fn success(id: impl Into<ElementId>, title: impl Into<SharedString>) -> Self {
-        Self::new(id, Icons::CircleCheck, Tone::Success, title)
-    }
-
     fn new(id: impl Into<ElementId>, icon: Icons, tone: Tone, title: impl Into<SharedString>) -> Self {
         Self { id: id.into(), icon, tone, title: title.into(), text: None, actions: Vec::new() }
     }
@@ -167,7 +163,12 @@ pub fn advice(failure: &Failure) -> SharedString {
     if failure.kind != ErrorKind::NotPossible {
         return failure.advice.clone().into();
     }
-    let mut letters = failure.detail.chars();
+    sentence(&failure.detail)
+}
+
+/// The engine's own words, which begin small and end without a full stop.
+pub fn sentence(detail: &str) -> SharedString {
+    let mut letters = detail.chars();
     let first = letters.next().map(char::to_uppercase).into_iter().flatten();
     format!("{}.", first.chain(letters).collect::<String>()).into()
 }
@@ -201,8 +202,7 @@ impl RenderOnce for ErrorNotice {
         let failure = self.failure;
         let retry = self.retry.filter(|_| failure.can_retry).map(|retry| {
             Button::new("retry")
-                .label("Try again")
-                .slim()
+                .caption("Try again")
                 .on_click(move |_, window, cx| retry(window, cx))
                 .into_any_element()
         });
@@ -218,6 +218,33 @@ impl RenderOnce for ErrorNotice {
         let body = div().flex().flex_col().gap(dp(4.0)).child(said).children(details);
         callout(self.id, described, Icons::CircleAlert, t.danger, body, &t).role(Role::Alert).test_support()
     }
+}
+
+/// A failure in full, where the page has only room for a line of it.
+pub fn failure_dialog(failure: Failure, window: &mut Window, cx: &mut App) {
+    window.close_all_dialogs(cx);
+    window.open_dialog(cx, move |dialog, window, cx| {
+        let t = tokens(cx);
+        let detail = (failure.kind != ErrorKind::NotPossible).then(|| {
+            div()
+                .font_family(FONT_MONO)
+                .text_size(dp(13.0))
+                .line_height(dp(18.0))
+                .text_color(t.fg_muted)
+                .child(failure.detail.clone())
+        });
+        let close = Button::new("close").caption("Close").on_click(|_, window, cx| window.close_dialog(cx));
+        super::dialog_frame(dialog, false, window, cx)
+            .w(dp(560.0).to_pixels(window.rem_size()))
+            .title(super::dialog_title(failure.title.clone()))
+            .child(
+                super::dialog_body()
+                    .pt(dp(8.0))
+                    .child(div().text_body().text_color(t.fg_muted).child(advice(&failure)))
+                    .children(detail),
+            )
+            .footer(super::dialog_footer(None, [close]))
+    });
 }
 
 /// The technical message of a failure, for a person who helps, behind *Details*.

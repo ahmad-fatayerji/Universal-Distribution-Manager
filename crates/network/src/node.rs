@@ -68,6 +68,10 @@ impl Node {
     /// before this call.
     pub fn start(secret: [u8; 32], settings: Settings, host: Arc<dyn Host>) -> Result<Self> {
         let failed = |e| Error::internal(format!("could not start networking: {e}"));
+        // iroh asks Windows for the default route through COM, on threads that never
+        // enter it. The library in between (`wmi`) keeps COM up only if it finds it
+        // down, and otherwise relies on whoever is in it to stay.
+        udm_platform::keep_com();
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .thread_name("udm-network")
             .enable_all()
@@ -190,9 +194,16 @@ impl Node {
     /// Exchanges opaque group and metadata bytes with a device, at most
     /// [`crate::MAX_SYNC_BYTES`] each way.
     pub fn sync(&self, device: DeviceId, request: Vec<u8>) -> Result<Vec<u8>> {
+        self.try_sync(device, request)?.ok_or_else(|| client::unexpected(&Response::Failed))
+    }
+
+    /// The same, but `None` where the device is there and says that it could
+    /// not answer, as one does that does not know the question.
+    pub fn try_sync(&self, device: DeviceId, request: Vec<u8>) -> Result<Option<Vec<u8>>> {
         check_size(&request, MAX_SYNC_BYTES)?;
         self.call(device, &Request::Sync(request), |response| match response {
-            Response::Sync(reply) => Ok(reply),
+            Response::Sync(reply) => Ok(Some(reply)),
+            Response::Failed => Ok(None),
             other => Err(other),
         })
     }

@@ -4,16 +4,18 @@
 use std::sync::Arc;
 
 use gpui_kit::assets::IconName as Icons;
-use gpui_kit::component::button::Button;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use udm_api::{CollectionId, FileScope, FolderSuggestion, format};
 
-use super::{Detail, waiting, words};
+use super::{Detail, Part, waiting, words};
 use crate::store::{Loaded, StoreEvent, perform};
 use crate::theme::{TextRole as _, dp, tokens};
-use crate::ui::{ButtonExt as _, Disclosure, FormField, IconButton, surface, text_input};
+use crate::ui::page::Foot;
+use crate::ui::room::Room;
+use crate::ui::{ButtonExt as _, Disclosure, IconButton, neutral_button, text_input};
 
 /// Enough to recognise what a pattern does, without a list nobody reads.
 const EXAMPLES: usize = 8;
@@ -109,23 +111,33 @@ impl FilesTab {
         perform(window, cx, Some("Reading the files again"), move |b| b.set_exclusions(id, patterns));
     }
 
-    fn exclusions(&self, idle: bool, cx: &mut Context<Self>) -> Div {
+    fn discard(&mut self, cx: &mut Context<Self>) {
+        self.draft = None;
+        self.error = None;
+        cx.notify();
+    }
+
+    fn is_idle(&self, cx: &App) -> bool {
+        self.detail.read(cx).ready().is_some_and(|d| words::is_idle(&d.item.status))
+    }
+
+    /// The patterns, the field for one more and those that are often wanted.
+    fn exclusions(&self, room: &Room, cx: &mut Context<Self>) -> Div {
         let t = tokens(cx);
         let patterns = self.patterns(cx);
-        let edited = self.draft.is_some();
-        let muted = |text: String| div().text_support().text_color(t.fg_muted).child(text);
+        let muted = |text: &'static str| div().text_support().text_color(t.fg_muted).child(text);
+        // Everything begins on the text line.
+        let at_text = || div().pl(dp(room.text)).pr(dp(room.pad));
         let list = patterns.iter().enumerate().map(|(at, pattern)| {
-            div()
+            let between = (at > 0).then(|| div().h(px(1.0)).bg(t.border));
+            let row = div()
                 .flex()
                 .items_center()
-                .gap(dp(12.0))
-                .h(dp(44.0))
-                .pl(dp(12.0))
-                .pr(dp(8.0))
+                .gap(dp(room.gap))
+                .h(dp(room.row - 12.0))
                 .child(div().flex_1().min_w_0().truncate().text_body().child(pattern.clone()))
                 .child(
                     IconButton::new(("remove-pattern", at), Icons::X, format!("Include again: {pattern}"))
-                        .small()
                         .tooltip("Include these files again")
                         .on_click(cx.listener(move |tab, _, _, cx| {
                             let mut patterns = tab.patterns(cx);
@@ -134,7 +146,8 @@ impl FilesTab {
                                 tab.set_patterns(patterns, cx);
                             }
                         })),
-                )
+                );
+            at_text().children(between).child(row)
         });
         let suggestions: Vec<String> = self
             .suggestion
@@ -143,71 +156,48 @@ impl FilesTab {
             .map(|s| s.suggested_exclusions.iter().filter(|p| !patterns.contains(p)).cloned().collect())
             .unwrap_or_default();
 
-        let field = div().flex().items_end().gap(dp(8.0)).child(
-            div().flex_1().min_w_0().child(
-                FormField::new("Leave out").help("* is any name, ** any folders below.").error(self.error).child(
-                    div()
-                        .flex()
-                        .gap(dp(8.0))
-                        .child(div().flex_1().min_w_0().child(text_input(&self.input, "Pattern to leave out", cx)))
-                        .child(
-                            Button::new("add-pattern")
-                                .label("Add")
-                                .accessibility_label("Add pattern")
-                                .sized()
-                                .on_click(cx.listener(|tab, _, window, cx| tab.add_typed(window, cx))),
-                        ),
-                ),
-            ),
-        );
+        let add = neutral_button("add-pattern", "Add")
+            .accessibility_label("Add pattern")
+            .on_click(cx.listener(|tab, _, window, cx| tab.add_typed(window, cx)));
+        let field = div()
+            .max_w(dp(520.0))
+            .flex()
+            .items_center()
+            .gap(dp(8.0))
+            .child(div().flex_1().min_w_0().child(text_input(&self.input, "Pattern to leave out")))
+            .child(add);
+        let help = match self.error {
+            Some(error) => div().text_support().text_color(t.danger).child(error),
+            None => muted("* is any name, ** any folders below."),
+        };
         let suggested = (!suggestions.is_empty()).then(|| {
-            div().flex().flex_wrap().items_center().gap(dp(8.0)).child(muted("Often left out here:".into())).children(
-                suggestions.into_iter().enumerate().map(|(at, pattern)| {
-                    Button::new(("suggestion", at))
-                        .label(pattern.clone())
-                        .accessibility_label(format!("Leave out {pattern}"))
-                        .slim()
-                        .on_click(cx.listener(move |tab, _, _, cx| {
-                            tab.add(&pattern, cx);
-                        }))
-                }),
-            )
-        });
-
-        let apply = edited.then(|| {
-            div()
+            let buttons = suggestions.into_iter().enumerate().map(|(at, pattern)| {
+                Button::new(("suggestion", at))
+                    .ghost()
+                    .caption(pattern.clone())
+                    .px(dp(12.0))
+                    .accessibility_label(format!("Leave out {pattern}"))
+                    .on_click(cx.listener(move |tab, _, _, cx| {
+                        tab.add(&pattern, cx);
+                    }))
+            });
+            at_text()
                 .flex()
                 .flex_wrap()
                 .items_center()
                 .gap(dp(8.0))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(dp(240.0))
-                        .child(muted("Saving reads the files again. None are deleted.".into())),
-                )
-                .child(Button::new("discard").label("Discard").sized().on_click(cx.listener(|tab, _, _, cx| {
-                    tab.draft = None;
-                    tab.error = None;
-                    cx.notify();
-                })))
-                .child(
-                    Button::new("save-patterns")
-                        .label("Save and read again")
-                        .sized()
-                        .off(!idle, &tokens(cx))
-                        .on_click(cx.listener(|tab, _, window, cx| tab.save(window, cx))),
-                )
+                .child(muted("Often left out here:"))
+                .children(buttons)
         });
 
         div()
             .flex()
             .flex_col()
             .gap(dp(12.0))
-            .when(!patterns.is_empty(), |part| part.child(surface(cx).children(list)))
-            .child(field)
+            .child(at_text().text_body().font_weight(FontWeight::SEMIBOLD).child("Leave out"))
+            .children((!patterns.is_empty()).then(|| div().children(list)))
+            .child(at_text().flex().flex_col().gap(dp(6.0)).child(field).child(help))
             .children(suggested)
-            .children(apply)
     }
 
     /// Which files are left out now and which cannot be recorded, behind one line.
@@ -252,11 +242,7 @@ impl FilesTab {
                 .gap(dp(4.0))
                 .child(div().text_body().child("Cannot be part of a version"))
                 .children(
-                    scope
-                        .unsupported
-                        .iter()
-                        .take(UNSUPPORTED)
-                        .map(|(path, reason)| muted(format!("{path} · {reason}"))),
+                    scope.unsupported.iter().take(UNSUPPORTED).map(|(path, reason)| muted(format!("{path}: {reason}"))),
                 )
                 .when(more > 0, |part| part.child(muted(format!("and {more} more"))))
         });
@@ -264,24 +250,58 @@ impl FilesTab {
     }
 }
 
-impl Render for FilesTab {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+impl FilesTab {
+    fn content(&self, room: &Room, cx: &mut Context<Self>) -> AnyElement {
+        let at_text = |part: AnyElement| div().pl(dp(room.text)).pr(dp(room.pad)).child(part);
         if let Some(waiting) =
             waiting("files-error", &self.detail, cx).or_else(|| waiting("scope-error", &self.scope, cx))
         {
-            return waiting;
+            return at_text(waiting).into_any_element();
         }
         let Some(scope) = self.scope.read(cx).ready().cloned() else { return Empty.into_any_element() };
-        let idle = self.detail.read(cx).ready().is_some_and(|d| words::is_idle(&d.item.status));
-        // The size is at the top of the page already.
         let count = format::plural(scope.tracked_files, "file", "files");
+        let count = format!("{count}, {}", format::bytes(scope.tracked_bytes));
         div()
             .flex()
             .flex_col()
-            .gap(dp(16.0))
-            .child(div().text_support().text_color(tokens(cx).fg_muted).child(count))
-            .child(self.exclusions(idle, cx))
-            .children(self.details(&scope, cx))
+            .gap(dp(room.gap))
+            .child(at_text(div().text_support().text_color(tokens(cx).fg_muted).child(count).into_any_element()))
+            .child(self.exclusions(room, cx))
+            .children(self.details(&scope, cx).map(|details| at_text(details.into_any_element())))
             .into_any_element()
+    }
+
+    /// The foot of the folder while the patterns are not saved.
+    fn foot(&self, room: &Room, cx: &mut Context<Self>) -> Option<Foot> {
+        self.draft.as_ref()?;
+        let discard = neutral_button("discard", "Discard").on_click(cx.listener(|tab, _, _, cx| tab.discard(cx)));
+        let tab = cx.weak_entity();
+        let save = move |window: &mut Window, cx: &mut App| {
+            let _ = tab.update(cx, |tab, cx| tab.save(window, cx));
+        };
+        // What matters most, where both sentences have no room.
+        let line = match room.narrow() {
+            true => "No file is deleted.",
+            false => "Saving reads the files again. None are deleted.",
+        };
+        Some(Foot::new("Not saved yet").line(line, cx).button(discard).main(
+            "Save and read again",
+            !self.is_idle(cx),
+            save,
+            cx,
+        ))
+    }
+
+    /// The files as a part of the folder's page: what stands in the folder and
+    /// what stands below it.
+    pub(crate) fn part(&mut self, room: &Room, _: &mut Window, cx: &mut Context<Self>) -> Part {
+        let body = div()
+            .id("files")
+            .size_full()
+            .overflow_y_scroll()
+            .py(dp(room.pad))
+            .child(self.content(room, cx))
+            .into_any_element();
+        Part { body, foot: self.foot(room, cx) }
     }
 }

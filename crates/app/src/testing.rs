@@ -2,6 +2,7 @@
 //! clock, used as a person would, with keys and with clicks on what is on screen.
 //! `real_tests.rs` runs the same shell over the engine.
 
+use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui_kit::component::WindowExt as _;
@@ -14,7 +15,8 @@ use udm_api::Backend as _;
 
 use crate::cli::DemoState;
 use crate::demo::DemoBackend;
-use crate::nav::{Dialog, Panel, Place};
+use crate::desktop::{Autostart, Desktop, StandInAutostart, StandInTray};
+use crate::nav::{Dialog, Place};
 use crate::shell::{Shell, Start};
 use crate::system::System;
 
@@ -22,6 +24,8 @@ pub struct App<B = DemoBackend> {
     pub window: AnyWindowHandle,
     pub shell: Entity<Shell>,
     pub backend: Arc<B>,
+    /// The stand-in for the icon beside the clock.
+    pub tray: Rc<StandInTray>,
 }
 
 impl App {
@@ -59,8 +63,12 @@ impl App {
 
 impl<B: udm_api::Backend> App<B> {
     pub async fn over(cx: &mut TestAppContext, backend: Arc<B>, start: Start, width: f32, height: f32) -> Self {
+        let tray = Rc::<StandInTray>::default();
+        let shown = tray.clone();
         cx.update(|cx| {
             crate::app::init(backend.clone(), None, cx);
+            let autostart = Some(Arc::new(StandInAutostart::default()) as Arc<dyn Autostart>);
+            cx.set_global(Desktop { tray: shown, autostart });
             // Things are where they belong from the first frame on.
             crate::theme::set_system(System { reduce_motion: true, ..System::default() }, cx);
         });
@@ -72,7 +80,7 @@ impl<B: udm_api::Backend> App<B> {
         });
         let (window, shell) = opened.await.expect("a test window opens");
         cx.run_until_parked();
-        let app = Self { window, shell, backend };
+        let app = Self { window, shell, backend, tray };
         app.act(cx, |_, _| ());
         app
     }
@@ -97,18 +105,31 @@ impl<B: udm_api::Backend> App<B> {
         self.act(cx, |window, _| window.find_all_by_label(label).pop())
     }
 
-    /// Like [`Self::find`], but goes through a long list in the side panel, which
+    /// Everything that has words for a screen reader, from the top down.
+    pub fn labels(&self, cx: &mut TestAppContext) -> Vec<String> {
+        self.act(cx, |window, _| {
+            window.elements().iter().filter_map(|element| element.label().map(str::to_string)).collect()
+        })
+    }
+
+    /// Clicks on the last thing with these words somewhere in its label.
+    pub fn click_containing(&self, cx: &mut TestAppContext, words: &str) {
+        let label = self.labels(cx).into_iter().rfind(|label| label.contains(words));
+        self.click(cx, &label.unwrap_or_else(|| panic!("nothing says {words:?}")));
+    }
+
+    /// Like [`Self::find`], but goes through a long list of Activity, which
     /// only draws what is near, from its top.
     pub fn seek(&self, cx: &mut TestAppContext, label: &str) -> Option<ElementSnapshot> {
         let found = self.find(cx, label);
-        if found.is_some() || self.has_dialog(cx) || cx.read(|cx| self.shell.read(cx).panel().is_none()) {
+        if found.is_some() || self.has_dialog(cx) || self.place(cx) != Place::Activity {
             return found;
         }
-        self.wheel_panel(cx, -100_000.0);
+        self.wheel_page(cx, -100_000.0);
         (0..16).find_map(|_| {
             let found = self.find(cx, label);
             if found.is_none() {
-                self.wheel_panel(cx, 300.0);
+                self.wheel_page(cx, 300.0);
             }
             found
         })
@@ -118,8 +139,16 @@ impl<B: udm_api::Backend> App<B> {
         self.find(cx, label).is_some()
     }
 
+    pub fn top_of(&self, cx: &mut TestAppContext, label: &str) -> f32 {
+        self.find(cx, label).unwrap_or_else(|| panic!("nothing is called {label:?}")).bounds().top().as_f32()
+    }
+
     pub fn is_disabled(&self, cx: &mut TestAppContext, label: &str) -> bool {
         self.find(cx, label).unwrap_or_else(|| panic!("nothing is called {label:?}")).disabled() == Some(true)
+    }
+
+    pub fn is_checked(&self, cx: &mut TestAppContext, label: &str) -> bool {
+        self.find(cx, label).unwrap_or_else(|| panic!("nothing is called {label:?}")).checked() == Some(true)
     }
 
     pub fn has_focus(&self, cx: &mut TestAppContext, label: &str) -> bool {
@@ -177,9 +206,9 @@ impl<B: udm_api::Backend> App<B> {
         assert!(reached, "Tab never reaches {label:?}");
     }
 
-    fn wheel_panel(&self, cx: &mut TestAppContext, distance: f32) {
+    fn wheel_page(&self, cx: &mut TestAppContext, distance: f32) {
         let event = ScrollEvent {
-            position: point(px(970.0), px(400.0)),
+            position: point(px(560.0), px(400.0)),
             delta: ScrollDelta::Pixels(point(px(0.0), px(-distance))),
             ..ScrollEvent::default()
         };
@@ -200,17 +229,27 @@ impl<B: udm_api::Backend> App<B> {
         self.act(cx, |window, cx| crate::nav::go(place, window, cx));
     }
 
-    /// What the tab in front shows.
+    /// What the page shown is.
     pub fn place(&self, cx: &mut TestAppContext) -> Place {
         cx.read(|cx| self.shell.read(cx).place())
     }
 
-    pub fn panel(&self, cx: &mut TestAppContext, panel: Panel) {
-        self.act(cx, |window, cx| crate::nav::open_panel(panel, window, cx));
-    }
-
     pub fn dialog(&self, cx: &mut TestAppContext, dialog: Dialog) {
         self.act(cx, |window, cx| crate::nav::open_dialog(dialog, window, cx));
+    }
+
+    /// What is open now, if anything is.
+    pub fn open_dialog(&self, cx: &mut TestAppContext) -> Option<Dialog> {
+        self.has_dialog(cx).then(|| cx.read(|cx| self.shell.read(cx).dialog().cloned())).flatten()
+    }
+
+    /// Clicks on the window beside whatever is open.
+    pub fn click_beside(&self, cx: &mut TestAppContext) {
+        self.act(cx, |window, cx| {
+            let place = point(px(12.0), window.viewport_size().height - px(12.0));
+            window.pointer_down(place, MouseButton::Left, cx);
+            window.pointer_up(place, MouseButton::Left, cx);
+        });
     }
 
     pub fn has_dialog(&self, cx: &mut TestAppContext) -> bool {
@@ -219,7 +258,13 @@ impl<B: udm_api::Backend> App<B> {
 
     /// Whether a failure is told where it happened, not only in a toast.
     pub fn tells_failure(&self, cx: &mut TestAppContext) -> bool {
-        self.act(cx, |window, _| !window.find_all_by_role(Role::Alert).is_empty())
+        // Toasts are alerts as well, whatever they say.
+        self.act(cx, |window, _| {
+            window
+                .find_all_by_role(Role::Alert)
+                .iter()
+                .any(|alert| !format!("{:?}", alert.path()).contains("ToastStack"))
+        })
     }
 
     pub fn toasts(&self, cx: &mut TestAppContext) -> usize {

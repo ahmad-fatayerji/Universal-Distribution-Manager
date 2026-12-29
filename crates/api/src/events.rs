@@ -22,6 +22,19 @@ pub enum Event {
         version: VersionLabel,
         from: String,
     },
+    /// Offers made or received, what became of one, or what friends have
+    /// installed changed: re-read what is shown of [`Backend::offers`],
+    /// [`Backend::incoming_offers`] and [`Backend::friend_versions`]. The
+    /// progress of people who are getting a version arrives this way too. At
+    /// most twice a second.
+    OffersChanged,
+    /// Somebody offered a version to this PC that is not installed. Not sent for
+    /// every offer of somebody who makes a great many.
+    OfferReceived {
+        offer: OfferId,
+        from: String,
+        name: String,
+    },
     StorageChanged,
     SettingsChanged,
     AppUpdateChanged,

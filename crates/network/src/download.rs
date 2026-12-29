@@ -26,6 +26,7 @@ use udm_core::{
 use crate::node::Background;
 use crate::peers::{Core, blocking, device_id};
 use crate::schedule::{MAX_PEERS, Schedule, Survey};
+use crate::stall::Patience;
 use crate::{drive, wire};
 
 /// Where downloaded blobs land. They stay there, so that an interrupted
@@ -149,6 +150,29 @@ impl RemoteBlobs {
         }
         Ok(wanted)
     }
+
+    /// What a download of `wanted` begins with.
+    pub(crate) fn job(&self, wanted: Vec<BlobRef>) -> Arc<Job> {
+        let threads = std::thread::available_parallelism().map_or(4, usize::from).clamp(2, 16) as u32;
+        let budget_kib = (self.core.settings.max_in_flight_bytes / 1024).clamp(1, u64::from(u32::MAX >> 4)) as u32;
+        Arc::new(Job {
+            core: self.core.clone(),
+            collection: self.collection,
+            store: self.store.clone(),
+            pause: self.pause.clone(),
+            schedule: Mutex::new(Schedule::new(wanted, device_id(self.core.endpoint.id()), self.peers.clone())),
+            work: Notify::new(),
+            news: Notify::new(),
+            active: (0..self.peers.len()).map(|_| AtomicUsize::new(0)).collect(),
+            memory: Semaphore::new(budget_kib as usize),
+            budget_kib,
+            storers: Arc::new(Semaphore::new(threads as usize)),
+            max_storers: threads,
+            buffers: Mutex::default(),
+            alive: AtomicBool::new(false),
+            unflushed: AtomicU64::new(0),
+        })
+    }
 }
 
 impl BlobSource for RemoteBlobs {
@@ -172,27 +196,7 @@ impl BlobSource for RemoteBlobs {
             // What is there may not have been safely stored yet.
             return self.store.flush();
         }
-        let threads = std::thread::available_parallelism().map_or(4, usize::from).clamp(2, 16) as u32;
-        let budget_kib = (self.core.settings.max_in_flight_bytes / 1024).clamp(1, u64::from(u32::MAX >> 4)) as u32;
-        let job = Arc::new(Job {
-            core: self.core.clone(),
-            collection: self.collection,
-            store: self.store.clone(),
-            pause: self.pause.clone(),
-            schedule: Mutex::new(Schedule::new(wanted, device_id(self.core.endpoint.id()), self.peers.clone())),
-            work: Notify::new(),
-            news: Notify::new(),
-            active: (0..self.peers.len()).map(|_| AtomicUsize::new(0)).collect(),
-            memory: Semaphore::new(budget_kib as usize),
-            budget_kib,
-            storers: Arc::new(Semaphore::new(threads as usize)),
-            max_storers: threads,
-            buffers: Mutex::default(),
-            clock: Instant::now(),
-            last_data: AtomicU64::new(0),
-            unflushed: AtomicU64::new(0),
-        });
-        self.runtime.block_on(supervise(job, &self.peers, &self.status, status, ctx))
+        self.runtime.block_on(supervise(self.job(wanted), &self.peers, &self.status, status, ctx))
     }
 }
 
@@ -218,20 +222,26 @@ pub(crate) struct Job {
     max_storers: u32,
     /// Receive buffers for reuse.
     pub(crate) buffers: Mutex<Vec<Vec<u8>>>,
-    clock: Instant,
-    /// When content last arrived, in milliseconds on `clock`.
-    last_data: AtomicU64,
+    /// Whether a peer gave a sign of life since the supervisor last looked.
+    alive: AtomicBool,
     unflushed: AtomicU64,
 }
 
 impl Job {
-    /// Content arrived: the download is not stalled.
+    /// Content arrived, or a peer that has some: the download is not stalled.
     pub(crate) fn touch(&self) {
-        self.last_data.store(self.clock.elapsed().as_millis() as u64, Ordering::Relaxed);
+        self.alive.store(true, Ordering::Relaxed);
     }
 
-    fn idle_time(&self) -> Duration {
-        self.clock.elapsed().saturating_sub(Duration::from_millis(self.last_data.load(Ordering::Relaxed)))
+    /// Records what a peer says it has.
+    pub(crate) fn offered(&self, peer: usize, asked: &[u32], covered: usize, bitmap: &[u8]) {
+        // Reaching a peer can take most of the time a download may stand still.
+        // It gets as long as the others to deliver, but only once: what it says
+        // it has is no more than a claim.
+        if self.schedule.lock().offer(peer, asked, covered, bitmap) {
+            self.touch();
+        }
+        self.news.notify_one();
     }
 
     /// Records blobs that are in the store.
@@ -276,7 +286,7 @@ fn failed(error: tokio::task::JoinError) -> Error {
 }
 
 /// Watches over a download until it is complete, hopeless or cancelled.
-async fn supervise(
+pub(crate) async fn supervise(
     job: Arc<Job>,
     peers: &[DeviceId],
     shared: &Mutex<DownloadStatus>,
@@ -291,6 +301,7 @@ async fn supervise(
     let mut flushed = Instant::now();
     let mut reported: Option<Instant> = None;
     let mut waiting = None;
+    let mut patience = Patience::new(job.core.settings.stall_timeout);
     let mut result = loop {
         tokio::select! {
             () = tokio::time::sleep(TICK) => {}
@@ -327,10 +338,8 @@ async fn supervise(
         }
         // While our own disk is busy, the peers are not what we wait for.
         let storing = job.storers.available_permits() < job.max_storers as usize || !flushing.is_empty();
-        if job.pause.is_paused() || storing {
-            job.touch();
-        }
-        if drivers.is_empty() || job.idle_time() >= job.core.settings.stall_timeout {
+        let alive = job.alive.swap(false, Ordering::Relaxed);
+        if patience.is_over(alive || storing || job.pause.is_paused()) || drivers.is_empty() {
             break Err(Error::new(ErrorKind::MissingData, "no connected device can provide the rest of the files"));
         }
         job.open_stretches(&mut waiting);

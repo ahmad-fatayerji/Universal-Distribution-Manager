@@ -323,7 +323,7 @@ impl ImportAddonDialog {
                         if let Some(request) = request {
                             request.settle();
                         }
-                        let expected = Expected { done: Some(done), retry: true, on_page: false };
+                        let expected = Expected { done: Some(done), retry: true };
                         let run = cx.new(|cx| JobRun::new(job, expected, window, cx));
                         dialog._run_events =
                             Some(cx.subscribe_in(&run, window, |dialog, _, event: &RunEvent, window, cx| {

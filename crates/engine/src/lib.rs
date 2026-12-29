@@ -24,13 +24,14 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use parking_lot::Mutex;
 use udm_api::*;
-use udm_core::Result;
+use udm_core::{InvitationId, Result};
 use udm_manifest::SqliteScanCache;
 use udm_storage::{ChunkStore, Database};
 
 mod app_update;
 mod config;
 mod diagnostics;
+mod differences;
 mod files;
 mod items;
 mod jobs;
@@ -97,7 +98,7 @@ impl Inner {
     pub(crate) fn start_store_over(&self, folder: &Path) -> Result<()> {
         self.store.start_over(folder, &self.db)?;
         self.emit(Event::StorageChanged);
-        Ok(())
+        keeping::copy::look_at_all(self)
     }
 
     /// The saved settings, or the defaults.
@@ -212,6 +213,9 @@ impl Backend for Engine {
     fn inspect_path(&self, path: &Path) -> Result<FolderSuggestion> {
         items::add::inspect_path(&self.inner, path)
     }
+    fn free_space(&self, path: &Path) -> Result<u64> {
+        udm_platform::free_space(path)
+    }
     fn add_folder(&self, request: AddFolder) -> Result<(CollectionId, JobId)> {
         items::add::add_folder(&self.inner, request)
     }
@@ -235,6 +239,10 @@ impl Backend for Engine {
     }
     fn set_exclusions(&self, id: CollectionId, patterns: Vec<String>) -> Result<JobId> {
         items::scan::set_exclusions(&self.inner, id, patterns)
+    }
+
+    fn leave_out(&self, id: CollectionId, patterns: Vec<String>) -> Result<JobId> {
+        items::leave_out::start(&self.inner, id, patterns)
     }
     fn discover_games(&self) -> Result<Vec<DiscoveredGame>> {
         items::add::discover_games(&self.inner)
@@ -267,7 +275,9 @@ impl Backend for Engine {
         versions::list(&self.inner, id)
     }
     fn edit_version(&self, id: CollectionId, build: BuildId, edit: VersionEdit) -> Result<()> {
-        versions::edit::edit_version(&self.inner, id, build, edit)?.answer()
+        let overruled = versions::edit::edit_version(&self.inner, id, build, edit)?;
+        sharing::renew_release(&self.inner, id, build)?;
+        overruled.answer()
     }
     fn relate_versions(
         &self,
@@ -284,6 +294,15 @@ impl Backend for Engine {
     fn set_retention(&self, id: CollectionId, policy: RetentionPolicy) -> Result<()> {
         keeping::set_retention(&self.inner, id, policy)
     }
+
+    fn keep_copy_needs(&self, id: CollectionId) -> Result<CopyNeeds> {
+        keeping::copy::needs(&self.inner, id)
+    }
+
+    fn set_keep_copy(&self, id: CollectionId, keep: bool) -> Result<()> {
+        keeping::copy::set_keep(&self.inner, id, keep)
+    }
+
     fn set_version_pinned(&self, id: CollectionId, build: BuildId, pinned: bool) -> Result<()> {
         keeping::set_version_pinned(&self.inner, id, build, pinned)
     }
@@ -353,6 +372,18 @@ impl Backend for Engine {
     fn create_invitation(&self, group: Option<GroupId>, role: Role) -> Result<Invitation> {
         sharing::create_invitation(&self.inner, group, role)
     }
+    fn invitations(&self) -> Result<Vec<IssuedInvitation>> {
+        sharing::invitations(&self.inner)
+    }
+
+    fn invitation(&self, id: InvitationId) -> Result<Invitation> {
+        sharing::invitation(&self.inner, id)
+    }
+
+    fn withdraw_invitation(&self, id: InvitationId) -> Result<()> {
+        sharing::withdraw_invitation(&self.inner, id)
+    }
+
     fn inspect_invitation(&self, text: &str) -> Result<InvitationInfo> {
         sharing::inspect_invitation(&self.inner, text)
     }
@@ -374,8 +405,8 @@ impl Backend for Engine {
     fn set_blocked(&self, device: DeviceId, blocked: bool) -> Result<()> {
         sharing::set_blocked(&self.inner, device, blocked)
     }
-    fn preview_share(&self, id: CollectionId) -> Result<SharePreview> {
-        sharing::preview_share(&self.inner, id)
+    fn preview_share(&self, id: CollectionId, build: Option<BuildId>) -> Result<SharePreview> {
+        sharing::preview_share(&self.inner, id, build)
     }
     fn share(&self, request: ShareRequest) -> Result<JobId> {
         sharing::share(&self.inner, request)
@@ -388,6 +419,28 @@ impl Backend for Engine {
     }
     fn link_shared_item(&self, collection: CollectionId, target: LinkTarget) -> Result<()> {
         sharing::link_shared_item(&self.inner, collection, target)
+    }
+
+    fn offer(&self, request: OfferRequest) -> Result<OfferId> {
+        sharing::offer(&self.inner, request)
+    }
+    fn withdraw_offer(&self, id: OfferId) -> Result<()> {
+        sharing::withdraw_offer(&self.inner, id)
+    }
+    fn offers(&self) -> Result<Vec<Offer>> {
+        sharing::offers(&self.inner)
+    }
+    fn incoming_offers(&self) -> Result<Vec<IncomingOffer>> {
+        sharing::incoming_offers(&self.inner)
+    }
+    fn answer_offer(&self, id: OfferId, answer: OfferAnswer) -> Result<()> {
+        sharing::answer_offer(&self.inner, id, answer)
+    }
+    fn friend_versions(&self, id: CollectionId) -> Result<Vec<FriendVersion>> {
+        sharing::friend_versions(&self.inner, id)
+    }
+    fn estimate_patch(&self, base: PatchBase, new: PatchTarget) -> Result<Option<PatchEstimate>> {
+        patches::estimate::estimate(&self.inner, base, new)
     }
 
     fn jobs(&self) -> Result<Vec<JobInfo>> {

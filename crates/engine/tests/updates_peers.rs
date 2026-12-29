@@ -9,7 +9,7 @@ mod updates_support;
 
 use std::fs;
 
-use people::{befriend, friend, id_of, offered, person, receive, share};
+use people::{befriend, friend, id_of, offered, person, receive, reopen_impatient, share};
 use udm_api::{
     Backend, Channel, ConflictChoice, Event, EventReceiver, FollowMode, Following, JobKind, JobState, LinkTarget,
     PackageSource, PatchBase, RecoveryAction, Relationship, RetentionPolicy, UpdateSource,
@@ -50,7 +50,11 @@ fn shut(alex: &TestEngine, sam: &TestEngine) {
 fn what_was_downloaded_for_an_update_that_was_undone_is_not_downloaded_again() {
     let (alex, mut sam, id) = shared();
     publish(&alex, &sam, id, &version(2), "2", &[build(&version(1))]);
-    people::version(&sam, id, "2");
+    // Its number may arrive a moment before what it follows.
+    wait_for("the order of the versions", || {
+        let newer = matches!(people::version(&sam, id, "2").relationship, Relationship::Newer(_));
+        newer.then_some(())
+    });
     let shown = preview(&sam, kept_version(id, &version(2)));
     assert!(matches!(shown.relationship, Relationship::Newer(_)));
     assert!(shown.download_bytes > 0 && shown.unavailable_bytes == 0);
@@ -59,7 +63,7 @@ fn what_was_downloaded_for_an_update_that_was_undone_is_not_downloaded_again() {
     let job = sam.engine.install(request(&shown, true, ConflictChoice::Stop)).unwrap();
     assert!(matches!(sam.finish(job), JobState::Failed(_)));
     alex.engine.close();
-    sam.reopen();
+    reopen_impatient(&mut sam);
     let waiting = sam.engine.interrupted_updates().unwrap().remove(0);
     sam.done(sam.engine.resolve_interrupted(waiting.id, RecoveryAction::Restore).unwrap());
     assert_folder(&sam.path("App"), &version(1));
@@ -160,11 +164,13 @@ fn a_download_pauses_and_goes_on_and_reports_what_travelled() {
     wait_for("part of the download", || (progress().1 > 100_000).then_some(()));
     sam.engine.pause_job(job).unwrap();
     wait_for("the pause", || progress().0.then_some(()));
-    // What was on its way still arrives.
-    std::thread::sleep(std::time::Duration::from_millis(500));
-    let before = progress().1;
-    std::thread::sleep(std::time::Duration::from_millis(700));
-    assert_eq!(progress().1, before, "nothing travels while it is paused");
+    // What was on its way still arrives, and then nothing more.
+    let (paused, done) = wait_for("nothing to travel while it is paused", || {
+        let before = progress();
+        std::thread::sleep(std::time::Duration::from_millis(700));
+        (progress() == before).then_some(before)
+    });
+    assert!(paused && done < shown.download_bytes, "{done}");
     assert_folder(&sam.path("App"), &version(1));
     settings.download_limit = None;
     sam.engine.save_settings(settings).unwrap();
@@ -239,7 +245,7 @@ fn a_patch_with_a_release_of_the_publisher_tells_its_name_and_order_without_a_ne
     create(&alex, alex.path("App"), base, &file);
     alex.engine.close();
 
-    sam.reopen();
+    reopen_impatient(&mut sam);
     let info = sam.engine.inspect_patch(&file).unwrap();
     assert_eq!(
         (info.publisher.map(|publisher| (publisher.id, publisher.name)), info.label.as_deref()),

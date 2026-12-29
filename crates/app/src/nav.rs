@@ -1,16 +1,36 @@
-//! Where the app can go: tabs, the side panel and dialogs. Screens call these
-//! functions; the shell does the rest.
+//! Where the app can go: pages and dialogs. Screens call these functions; the
+//! shell does the rest.
 
 use std::path::PathBuf;
 
-use gpui_kit::{App, EntityId, Global, KeyBinding, SharedString, WeakEntity, Window, actions};
-use udm_api::{BuildId, CollectionId, GroupId, JobId, PatchBase, PatchTarget, ProfileId, TransactionId, UpdateSource};
+use gpui_kit::{App, Entity, EntityId, Global, KeyBinding, SharedString, WeakEntity, Window, actions};
+use udm_api::{
+    BuildId, CollectionId, DeviceId, GroupId, InvitationId, JobId, PatchBase, PatchTarget, ProfileId, TransactionId,
+    UpdateSource,
+};
 
+use crate::dialogs::private_files::PrivateFilesDialog;
+use crate::flows::change::{Asked, Change};
 use crate::shell::Shell;
 
-actions!(udm, [NewPatch, ApplyPatch, AddFolder, Search, CloseTab, NextTab, PreviousTab, OpenSettings, ShowShortcuts]);
+actions!(
+    udm,
+    [
+        NewPatch,
+        ApplyPatch,
+        AddFolder,
+        Search,
+        GoHome,
+        GoBack,
+        NextFolder,
+        PreviousFolder,
+        OpenSettings,
+        ShowActivity,
+        ShowShortcuts
+    ]
+);
 
-/// What a tab shows. Home is always the first tab.
+/// A page.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Place {
     Home,
@@ -20,10 +40,32 @@ pub enum Place {
     },
     /// "Which two versions?", possibly with sides already chosen.
     NewPatch(PatchSides),
+    /// "Who gets it?"
+    Offer {
+        item: CollectionId,
+        /// `None` is the installed version.
+        build: Option<BuildId>,
+        /// Whom it begins with; `None` leaves that to the page.
+        to: Option<OfferTo>,
+    },
     /// A patch file, if one is known already.
     ApplyPatch {
         file: Option<PathBuf>,
+        /// Where it is meant to go. `None` leaves that to the page.
+        folder: Option<PathBuf>,
     },
+    Activity,
+}
+
+/// Whom the offer page is about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum OfferTo {
+    Friend(DeviceId),
+    Group(GroupId),
+    /// Whoever will use this invitation.
+    Invited(InvitationId),
+    /// Somebody who has to be invited first.
+    SomeoneNew,
 }
 
 /// What a new patch starts with: what people have, and what they get.
@@ -33,23 +75,6 @@ pub struct PatchSides {
     pub to: Option<PatchTarget>,
 }
 
-/// The one side panel at the right.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Panel {
-    People,
-    Activity,
-}
-
-impl Panel {
-    pub fn title(self) -> &'static str {
-        match self {
-            Self::People => "People",
-            Self::Activity => "Activity",
-        }
-    }
-}
-
-/// The parts of a folder's tab.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ItemTab {
     #[default]
@@ -75,24 +100,38 @@ impl ItemTab {
     }
 }
 
+/// What the profile dialog does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProfileForm {
+    New,
+    Rename(ProfileId),
+    Duplicate(ProfileId),
+}
+
+/// The profile the profile dialog has just made, to be shown.
+pub struct MadeProfile(pub ProfileId);
+
+impl Global for MadeProfile {}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SettingsSection {
     #[default]
     General,
     Storage,
-    Sharing,
+    /// Only there while sharing is on.
+    Friends,
     Advanced,
     About,
 }
 
 impl SettingsSection {
-    pub const ALL: [Self; 5] = [Self::General, Self::Storage, Self::Sharing, Self::Advanced, Self::About];
+    pub const ALL: [Self; 5] = [Self::General, Self::Storage, Self::Friends, Self::Advanced, Self::About];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::General => "General",
             Self::Storage => "Storage",
-            Self::Sharing => "Sharing",
+            Self::Friends => "Friends",
             Self::Advanced => "Advanced",
             Self::About => "About & updates",
         }
@@ -110,12 +149,13 @@ impl SettingsSection {
 /// opening another replaces it.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Dialog {
-    Settings(SettingsSection),
     AddFolder {
         path: Option<PathBuf>,
     },
     /// What an update would do, and the button that does it.
     Preview(UpdateSource),
+    /// The same for a change that a page has compared already.
+    Decide(Entity<Change>),
     Progress(JobId),
     Recovery(TransactionId),
     ImportAddon {
@@ -137,9 +177,8 @@ pub enum Dialog {
         item: CollectionId,
         build: BuildId,
     },
-    Share {
-        item: CollectionId,
-    },
+    /// The question about files that look private, which the offer page asks.
+    PrivateFiles(Entity<PrivateFilesDialog>),
     Invite {
         group: Option<GroupId>,
     },
@@ -150,9 +189,8 @@ pub enum Dialog {
     Group {
         id: Option<GroupId>,
     },
-    LinkItem {
-        collection: CollectionId,
-    },
+    /// The question whether to leave it.
+    LeaveGroup(GroupId),
     Cleanup {
         item: Option<CollectionId>,
         /// The update that had too little room. It is shown again afterwards.
@@ -160,35 +198,18 @@ pub enum Dialog {
     },
     /// The keyboard shortcuts.
     Shortcuts,
+    /// The name of a profile: a new one, or one that is renamed or copied.
+    Profile {
+        item: CollectionId,
+        form: ProfileForm,
+    },
+    Settings(SettingsSection),
 }
 
 impl Dialog {
     /// "Free up space" for one folder, or for all of them.
     pub fn cleanup(item: Option<CollectionId>) -> Self {
         Self::Cleanup { item, back_to: None }
-    }
-
-    /// Holds what somebody may have filled in, which would be lost if another
-    /// dialog took its place. In the others there is little or nothing.
-    pub fn is_form(&self) -> bool {
-        match self {
-            Self::NewAddon { .. }
-            | Self::VersionInfo { .. }
-            | Self::Relate { .. }
-            | Self::Share { .. }
-            | Self::Invite { .. }
-            | Self::AcceptInvitation { .. }
-            | Self::Group { .. }
-            | Self::LinkItem { .. } => true,
-            Self::Settings(_)
-            | Self::AddFolder { .. }
-            | Self::ImportAddon { .. }
-            | Self::Preview(_)
-            | Self::Progress(_)
-            | Self::Recovery(_)
-            | Self::Cleanup { .. }
-            | Self::Shortcuts => false,
-        }
     }
 }
 
@@ -201,7 +222,7 @@ pub enum Arrival {
 
 /// Files and folders that were dropped, opened or handed over. Two folders at
 /// once start a patch between them; otherwise the first path counts. `folder` is
-/// the folder whose tab is open, which an add-on is then for.
+/// the folder of the page shown, which an add-on is then for.
 pub fn arrival(paths: &[PathBuf], folder: Option<CollectionId>) -> Option<Arrival> {
     let kind = |path: &PathBuf| {
         let extension = path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
@@ -222,7 +243,7 @@ pub fn arrival(paths: &[PathBuf], folder: Option<CollectionId>) -> Option<Arriva
     }
     let path = paths.first()?.clone();
     Some(match kind(&path).as_str() {
-        "udmpatch" => Arrival::Place(Place::ApplyPatch { file: Some(path) }),
+        "udmpatch" => Arrival::Place(Place::ApplyPatch { file: Some(path), folder: None }),
         "udmaddon" => Arrival::Dialog(Dialog::ImportAddon { file: path, item: folder }),
         "udmlist" => Arrival::Place(Place::NewPatch(PatchSides { from: Some(PatchBase::FileList(path)), to: None })),
         _ => Arrival::Dialog(Dialog::AddFolder { path: Some(path) }),
@@ -239,10 +260,12 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("ctrl-o", ApplyPatch, None),
         KeyBinding::new("ctrl-d", AddFolder, None),
         KeyBinding::new("ctrl-f", Search, None),
-        KeyBinding::new("ctrl-w", CloseTab, None),
-        KeyBinding::new("ctrl-tab", NextTab, None),
-        KeyBinding::new("ctrl-shift-tab", PreviousTab, None),
+        KeyBinding::new("ctrl-w", GoHome, None),
+        KeyBinding::new("alt-left", GoBack, None),
+        KeyBinding::new("ctrl-tab", NextFolder, None),
+        KeyBinding::new("ctrl-shift-tab", PreviousFolder, None),
         KeyBinding::new("ctrl-,", OpenSettings, None),
+        KeyBinding::new("ctrl-j", ShowActivity, None),
         KeyBinding::new("f1", ShowShortcuts, None),
     ]);
 }
@@ -266,14 +289,19 @@ fn with_shell(
     });
 }
 
-/// Opens a tab, or shows the one that is open already.
+/// Goes to a page, which is found as it was left.
 pub fn go(place: Place, window: &mut Window, cx: &mut App) {
     with_shell(window, cx, move |shell, window, cx| shell.go(place, window, cx));
 }
 
-/// Shows a folder's tab as it was left, or opens it. [`go`] is for one part of it.
+/// Goes to a folder's page as it was left. [`go`] is for one part of it.
 pub fn open_folder(id: CollectionId, window: &mut Window, cx: &mut App) {
     with_shell(window, cx, move |shell, window, cx| shell.open_folder(id, window, cx));
+}
+
+/// The same, with a change that was asked for on Home and is being compared.
+pub fn hand_over(asked: Asked, id: CollectionId, window: &mut Window, cx: &mut App) {
+    with_shell(window, cx, move |shell, window, cx| shell.hand_over(asked, id, window, cx));
 }
 
 pub fn new_patch(sides: PatchSides, window: &mut Window, cx: &mut App) {
@@ -281,42 +309,64 @@ pub fn new_patch(sides: PatchSides, window: &mut Window, cx: &mut App) {
 }
 
 pub fn apply_patch(file: Option<PathBuf>, window: &mut Window, cx: &mut App) {
-    go(Place::ApplyPatch { file }, window, cx);
+    go(Place::ApplyPatch { file, folder: None }, window, cx);
 }
 
-/// The page of a tab went on to something else, which its label and the next
-/// start should say.
-pub fn tab_shows(page: EntityId, place: Place, window: &mut Window, cx: &mut App) {
-    with_shell(window, cx, move |shell, _, cx| shell.tab_shows(page, place, cx));
+/// The page before this one, or Home.
+pub fn back(window: &mut Window, cx: &mut App) {
+    with_shell(window, cx, |shell, window, cx| shell.back(window, cx));
+}
+
+/// The page has done what it was for: goes to `place`, and the way back does not
+/// lead here again.
+pub fn finish(place: Place, window: &mut Window, cx: &mut App) {
+    with_shell(window, cx, move |shell, window, cx| shell.finish(place, window, cx));
+}
+
+/// The same kind of page for another folder, without lengthening the way back.
+pub fn switch_folder(id: CollectionId, window: &mut Window, cx: &mut App) {
+    with_shell(window, cx, move |shell, window, cx| shell.switch_folder(id, window, cx));
+}
+
+/// A page went on to something else than it was opened for.
+pub fn page_shows(page: EntityId, place: Place, window: &mut Window, cx: &mut App) {
+    with_shell(window, cx, move |shell, _, cx| shell.page_shows(page, place, cx));
 }
 
 pub fn open_dialog(dialog: Dialog, window: &mut Window, cx: &mut App) {
     with_shell(window, cx, move |shell, window, cx| shell.open_dialog(dialog, window, cx));
 }
 
+/// The settings lie over the page; it stays as it is.
 pub fn open_settings(section: SettingsSection, window: &mut Window, cx: &mut App) {
     open_dialog(Dialog::Settings(section), window, cx);
 }
 
-/// Shows the panel, or hides it if it is the one that is shown.
-pub fn toggle_panel(panel: Panel, window: &mut Window, cx: &mut App) {
-    with_shell(window, cx, move |shell, window, cx| shell.toggle_panel(panel, window, cx));
+// The open settings went on to another section.
+pub fn settings_show(section: SettingsSection, window: &mut Window, cx: &mut App) {
+    with_shell(window, cx, move |shell, _, _| shell.settings_show(section));
 }
 
-#[cfg(test)]
-pub fn open_panel(panel: Panel, window: &mut Window, cx: &mut App) {
-    with_shell(window, cx, move |shell, window, cx| shell.open_panel(panel, window, cx));
+/// A question is about to take the place of the open dialog. If that is the
+/// settings, they come back once it is answered.
+pub fn keep_settings(window: &mut Window, cx: &mut App) {
+    with_shell(window, cx, |shell, _, _| shell.keep_settings());
 }
 
-/// Closes the tab in front; Home stays.
-pub fn close_tab(window: &mut Window, cx: &mut App) {
-    with_shell(window, cx, |shell, window, cx| shell.close_current_tab(window, cx));
+/// *Quit UDM*, which asks first where work would be lost.
+pub fn quit(window: &mut Window, cx: &mut App) {
+    with_shell(window, cx, |shell, window, cx| shell.quit(window, cx));
 }
 
-/// Says in the status bar that something worked. There are no toasts for that.
+/// A short confirmation at the lower edge.
 pub fn report(text: impl Into<SharedString>, window: &mut Window, cx: &mut App) {
     let text = text.into();
     with_shell(window, cx, move |shell, window, cx| shell.report(text, window, cx));
+}
+
+/// The same with a second, muted line.
+pub fn report_with(text: String, more: String, window: &mut Window, cx: &mut App) {
+    with_shell(window, cx, move |shell, window, cx| shell.report_with(text.into(), more.into(), window, cx));
 }
 
 #[cfg(test)]
@@ -327,7 +377,7 @@ mod tests {
     #[test]
     fn what_arrives_goes_to_the_matching_place() {
         let one = |path: &str| arrival(&[path.into()], None).expect("somewhere");
-        assert!(matches!(one("a.UDMPATCH"), Arrival::Place(Place::ApplyPatch { file: Some(_) })));
+        assert!(matches!(one("a.UDMPATCH"), Arrival::Place(Place::ApplyPatch { file: Some(_), .. })));
         assert!(matches!(one("a.udmaddon"), Arrival::Dialog(Dialog::ImportAddon { .. })));
         assert!(matches!(one("a.udmlist"), Arrival::Place(Place::NewPatch(sides)) if sides.from.is_some()));
         assert!(matches!(one("D:/Games"), Arrival::Dialog(Dialog::AddFolder { path: Some(_) })));

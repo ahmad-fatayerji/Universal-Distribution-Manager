@@ -1,12 +1,14 @@
 //! The sample world: what it holds at the start and the lookups on it.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use udm_api::*;
 
+use super::copies::Copies;
+use super::invitations::SampleInvite;
 use super::jobs::{Again, Effect, Job};
-use super::seed::{self, DAY, GB, Item, MB, NOW, id};
+use super::seed::{self, DAY, GB, Item, MB, NOW, Trouble, id};
 use crate::cli::DemoState;
 
 pub struct State {
@@ -14,6 +16,15 @@ pub struct State {
     pub(super) shared: Vec<SharedItem>,
     pub(super) friends: Vec<Friend>,
     pub(super) groups: Vec<GroupInfo>,
+    /// Invitations made from here, the newest first, and every text of them,
+    /// which stays this PC's own after it was used.
+    pub(super) invites: Vec<SampleInvite>,
+    pub(super) own_texts: Vec<String>,
+    /// Offers made from here and to here.
+    pub(super) sent: Vec<Offer>,
+    pub(super) incoming: Vec<IncomingOffer>,
+    /// Seconds of progress that nobody has been told of yet.
+    pub(super) offers_told: f32,
     pub(super) me: MyDevice,
     pub(super) interrupted: Vec<InterruptedUpdate>,
     pub(super) jobs: Vec<Job>,
@@ -23,6 +34,11 @@ pub struct State {
     pub(super) app_update: AppUpdateStatus,
     /// Left over from earlier work, until a cleanup.
     pub(super) temporary_bytes: u64,
+    pub(super) copies: Copies,
+    /// Changed folders whose launcher says nothing about it.
+    pub(super) silent_launchers: HashSet<CollectionId>,
+    /// Patches made here, with the name and the notes that were typed for them.
+    pub(super) patched: Vec<(PathBuf, Option<String>, String)>,
     /// Orders jobs started within the same instant, and numbers them.
     pub(super) clock: i64,
     /// Seconds of work until a followed friend offers something new.
@@ -55,6 +71,11 @@ impl State {
             shared: if empty { Vec::new() } else { seed::shared_items(&groups) },
             friends: if empty { Vec::new() } else { seed::friends() },
             groups: if empty { Vec::new() } else { groups },
+            invites: Vec::new(),
+            own_texts: Vec::new(),
+            sent: Vec::new(),
+            incoming: Vec::new(),
+            offers_told: 0.0,
             me: MyDevice { id: seed::device(9), display_name: "Jordan".into(), connection },
             interrupted: Vec::new(),
             jobs: Vec::new(),
@@ -63,21 +84,47 @@ impl State {
             settings: Settings { sharing_enabled: !empty, ..Settings::default() },
             app_update: AppUpdateStatus {
                 current: env!("CARGO_PKG_VERSION").into(),
+                early: env!("CARGO_PKG_VERSION").contains('-'),
                 last_checked: Some(NOW - 3 * DAY),
                 state: AppUpdateState::UpToDate,
             },
             temporary_bytes: if empty { 0 } else { 620 * MB },
+            copies: Copies::default(),
+            silent_launchers: HashSet::new(),
+            patched: Vec::new(),
             clock: 0,
             offer_in: None,
             share_breaks: true,
             mode,
         };
+        if !empty {
+            state.seed_offers();
+            state.seed_invitations();
+        }
+        match mode {
+            DemoState::Private => state.settings.sharing_enabled = false,
+            DemoState::Alone => {
+                state.items.iter_mut().flat_map(|item| &mut item.versions).for_each(|version| version.peers.clear());
+                state.friends.clear();
+                state.groups.clear();
+                state.shared.clear();
+                state.invites.clear();
+                state.sent.clear();
+                state.incoming.clear();
+                state.items.iter_mut().for_each(|item| {
+                    item.audiences.clear();
+                    item.info.shared_with = 0;
+                });
+            }
+            _ => {}
+        }
         match mode {
             DemoState::Empty => {}
             DemoState::Calm => state.seed_finished(),
             _ => {
                 state.seed_activity();
-                state.offer_in = Some(40.0);
+                state.seed_copies_in_the_way();
+                state.offer_in = (!matches!(mode, DemoState::Private | DemoState::Alone)).then_some(40.0);
             }
         }
         state
@@ -151,22 +198,32 @@ impl State {
                 debug_assert_eq!(job.info.collection, Some(item));
             }
         }
+        let anybody = self.settings.sharing_enabled && !self.friends.is_empty();
+        if anybody {
+            self.seed_transfers(meridian);
+        }
+        if let Some((id, _)) = self.named("Field Recordings") {
+            self.start(JobKind::Scan, Some(id), "Field Recordings".into(), 45.0, 9 * GB, Effect::Scan(id), &mut silent);
+        }
+    }
+
+    /// One upload that waits, and one download that runs.
+    fn seed_transfers(&mut self, meridian: Option<CollectionId>) {
+        let mut silent = Vec::new();
         let upload = self.start(
             JobKind::Upload,
             meridian,
-            "Project Meridian to Alex".into(),
+            "Project Meridian".into(),
             240.0,
             3 * GB,
             Effect::Nothing,
             &mut silent,
         );
+        self.jobs[0].info.person = Some(seed::peer(1));
         self.advance(95.0, &mut silent);
         if let Some(job) = self.jobs.iter_mut().find(|j| j.info.id == upload) {
             job.info.state = JobState::Paused(job.progress());
             job.again = Some(Again::Same(Box::new(Effect::Nothing)));
-        }
-        if let Some((id, _)) = self.named("Field Recordings") {
-            self.start(JobKind::Scan, Some(id), "Field Recordings".into(), 45.0, 9 * GB, Effect::Scan(id), &mut silent);
         }
         if let Some((id, _)) = self.named("Orbital Sandbox")
             && let Ok(preview) = self.preview(UpdateSource::Version { item: id, build: seed::build(9, 1) })
@@ -203,9 +260,10 @@ impl State {
 
     /// Whether both sides of a patch hold the same files.
     pub(super) fn identical(&self, request: &CreatePatch) -> bool {
-        // A folder holds what is installed in the item that lives there.
+        // A folder holds what is installed in the item that lives there, unless
+        // something has changed it.
         let installed = |folder: &Path| {
-            let item = self.items.iter().find(|item| item.info.path == folder)?;
+            let item = self.items.iter().find(|item| item.info.path == folder && item.trouble != Trouble::Changed)?;
             Some((item.info.id, item.current()?.build))
         };
         let new = match &request.new {
@@ -243,7 +301,7 @@ impl State {
         self.jobs.iter().find(|job| {
             job.info.collection == Some(id)
                 && job.info.state.is_active()
-                && !matches!(job.info.kind, JobKind::Upload | JobKind::Preview | JobKind::Export)
+                && !matches!(job.info.kind, JobKind::Upload | JobKind::Preview | JobKind::Export | JobKind::KeepCopy)
         })
     }
 
@@ -257,6 +315,26 @@ impl State {
 
     pub(super) fn at_path(&self, folder: &Path) -> Option<CollectionId> {
         self.items.iter().find(|item| item.info.path == folder).map(|item| item.info.id)
+    }
+
+    /// The versions of an item. Without sharing nobody can be reached.
+    pub(super) fn versions_of(&self, item: &Item) -> Vec<VersionInfo> {
+        let mut versions = item.versions.clone();
+        for version in &mut versions {
+            if !self.settings.sharing_enabled {
+                version.peers.iter_mut().for_each(|peer| peer.presence = Presence::Offline);
+            }
+            let is_out_of_reach = version.peers.iter().all(|peer| peer.presence == Presence::Offline);
+            if version.availability == Availability::NeedsDownload && is_out_of_reach {
+                version.availability = Availability::Unavailable;
+            }
+            // What a launcher replaced is missing, unless it was copied.
+            let replaced = version.is_current && item.trouble == Trouble::Changed && item.info.origin.is_some();
+            if replaced && version.kept_bytes == 0 && !self.has_copy(item) {
+                version.download_bytes = Some(40 * MB);
+            }
+        }
+        versions
     }
 
     pub(super) fn library_item(&self, item: &Item) -> LibraryItem {
@@ -282,6 +360,10 @@ impl State {
                 preview.removed_versions.push((item.info.name.clone(), version.title().into()));
             }
         }
+        for item in self.left_copies(only) {
+            preview.freed_bytes += item.info.size;
+            preview.removed_copies.push(item.info.name.clone());
+        }
         preview
     }
 
@@ -301,48 +383,11 @@ impl State {
         friends
     }
 
-    pub(super) fn accept(&mut self, invitation: InvitationInfo) -> Result<()> {
-        if invitation.is_expired {
-            return Err(Error::new(ErrorKind::Unauthorized, "this invitation has expired"));
-        }
-        self.set_sharing(true);
-        let member = |device, name: &str, role, is_me| GroupMember {
-            device,
-            name: name.into(),
-            role,
-            presence: Presence::Direct,
-            is_me,
-        };
-        if let Some(name) = invitation.group {
-            if !self.groups.iter().any(|group| group.name == name) {
-                self.groups.push(GroupInfo {
-                    id: id(203),
-                    name,
-                    my_role: invitation.role,
-                    members: vec![
-                        member(invitation.from_device, &invitation.from, Role::Owner, false),
-                        member(self.me.id, "You", invitation.role, true),
-                    ],
-                    shared_items: Vec::new(),
-                });
-            }
-        } else if !self.friends.iter().any(|friend| friend.id == invitation.from_device) {
-            self.friends.push(Friend {
-                id: invitation.from_device,
-                name: invitation.from,
-                presence: Presence::Direct,
-                blocked: false,
-                shared_items: 0,
-                last_seen: None,
-            });
-        }
-        Ok(())
-    }
-
     /// Lets Robin share something new, once the app has been open for a while.
     pub(super) fn offer_something(&mut self, events: &mut Vec<Event>) {
         let Some(item) = self.items.iter_mut().find(|item| item.info.name == "Brand Design Kit") else { return };
         let offer = seed::spring_refresh();
+        let (id, offered) = (item.info.id, offer.clone());
         events.push(Event::VersionOffered {
             collection: item.info.id,
             name: item.info.name.clone(),
@@ -351,6 +396,7 @@ impl State {
         });
         events.push(Event::ItemChanged(item.info.id));
         item.versions.insert(0, offer);
+        self.receive_offer(id, offered, events);
     }
 
     pub(super) fn profile_mut(&mut self, id: ProfileId) -> Result<(&mut Item, usize)> {
@@ -389,22 +435,6 @@ pub(super) fn name_of(text: &str) -> Result<String> {
         "" => Err(Error::new(ErrorKind::Malformed, "a name cannot be empty")),
         name => Ok(name.into()),
     }
-}
-
-/// `udm1-friend…`, `udm1-group…` and `udm1-expired…` all work.
-pub(super) fn read_invitation(text: &str) -> Result<InvitationInfo> {
-    let Some(rest) = text.trim().strip_prefix("udm1-") else {
-        return Err(Error::new(ErrorKind::Malformed, "an invitation starts with udm1"));
-    };
-    let is_expired = rest.starts_with("expired");
-    Ok(InvitationInfo {
-        from: "Morgan".into(),
-        from_device: seed::device(7),
-        group: rest.starts_with("group").then(|| "Weekend Builders".into()),
-        role: Role::Member,
-        expires: if is_expired { NOW - DAY } else { NOW + DAY },
-        is_expired,
-    })
 }
 
 pub(super) fn title_of(path: &Path) -> String {

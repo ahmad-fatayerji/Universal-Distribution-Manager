@@ -4,10 +4,13 @@
 
 mod addons;
 mod backend;
+mod copies;
 mod effects;
 mod history;
 mod imports;
+mod invitations;
 mod jobs;
+mod offers;
 mod seed;
 mod state;
 mod updates;
@@ -16,6 +19,10 @@ mod updates;
 mod tests;
 #[cfg(test)]
 mod tests_additions;
+#[cfg(test)]
+mod tests_invitations;
+#[cfg(test)]
+mod tests_offers;
 
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Duration;
@@ -42,8 +49,11 @@ fn sample_failure() -> Error {
     Error::new(ErrorKind::Database, "sample failure asked for with --demo-state error")
 }
 
+/// Something in the sample world happens with time: a job, or somebody who is
+/// about to use an invitation.
 fn running(state: &State) -> bool {
-    state.jobs.iter().any(|job| matches!(job.info.state, JobState::Running(_)))
+    let busy = state.jobs.iter().any(|job| matches!(job.info.state, JobState::Running(_)));
+    busy || state.awaits_somebody() || state.copies.is_waiting()
 }
 
 impl DemoBackend {
@@ -88,11 +98,30 @@ impl DemoBackend {
         self.state().jobs[0].fails = Some((ErrorKind::Io, "the drive was unplugged"));
     }
 
+    /// Whoever offered a version of the folder does not any more.
+    #[cfg(test)]
+    pub fn take_back(&self, item: CollectionId) {
+        self.apply(|state, events| {
+            state.incoming.retain(|offer| offer.item != item);
+            events.push(Event::OffersChanged);
+        });
+    }
+
     /// Gives a folder another history, for lists that the sample world does not have.
     #[cfg(test)]
     pub fn edit_versions(&self, id: CollectionId, edit: impl FnOnce(&mut Vec<VersionInfo>)) {
         self.apply(|state, events| {
             edit(&mut state.item_mut(id).expect("in the sample library").versions);
+            events.push(Event::ItemChanged(id));
+        });
+    }
+
+    /// The changed files of a folder, without its launcher saying that it was
+    /// the one.
+    #[cfg(test)]
+    pub fn launcher_says_nothing(&self, id: CollectionId) {
+        self.apply(|state, events| {
+            state.silent_launchers.insert(id);
             events.push(Event::ItemChanged(id));
         });
     }

@@ -6,6 +6,8 @@
 //! restart and is not in the database in `notes`.
 
 pub(crate) mod add;
+mod changes;
+pub(crate) mod leave_out;
 mod memory;
 pub(crate) mod notes;
 pub(crate) mod observe;
@@ -19,7 +21,9 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use udm_api::{Event, FollowMode, Following, ItemDetail, ItemStatus, LibraryItem, RetentionPolicy};
+use udm_api::{
+    ChangeList, Event, FollowMode, Following, ItemDetail, ItemStatus, LibraryItem, LocalChanges, RetentionPolicy,
+};
 use udm_core::scope::ScopeMatcher;
 use udm_core::{BuildId, CollectionId, Error, ErrorKind, Manifest, RelPath, Result};
 use udm_storage::retention::RetentionPolicy as StoredRetention;
@@ -27,7 +31,7 @@ use udm_storage::{Collection, Installation, StoreUsage};
 
 pub(crate) use memory::{OnDisk, State};
 
-use crate::{Inner, jobs, packages, sharing, update, versions};
+use crate::{Inner, jobs, keeping, packages, sharing, update, versions};
 
 const PAGE: u32 = 500;
 
@@ -41,6 +45,11 @@ pub(crate) struct ItemRecord {
 impl ItemRecord {
     pub(crate) fn id(&self) -> CollectionId {
         self.collection.id
+    }
+
+    /// The build of [`given`].
+    pub(crate) fn given_build(&self) -> Option<BuildId> {
+        self.installation.given_build.or(self.installation.applied_build)
     }
 
     /// The folder that is scanned and updated. For a single file, its parent.
@@ -129,13 +138,15 @@ pub(crate) fn description_changed(engine: &Inner, id: CollectionId) {
 
 /// An item goes on under the id of a shared collection. Call right after the
 /// database changed, still holding the folder.
-pub(crate) fn identity_changed(engine: &Inner, old: CollectionId, new: CollectionId) {
+pub(crate) fn identity_changed(engine: &Arc<Inner>, old: CollectionId, new: CollectionId) {
     engine.items.rename(old, new);
     engine.jobs.collection_renamed(old, new);
     engine.items.forget_usage();
     engine.versions.forget_item(old);
     update::item_changed(engine, old);
     content_changed(engine, new);
+    keeping::copy::stop(engine, old);
+    keeping::copy::recorded(engine, new);
     engine.emit(Event::LibraryChanged);
 }
 
@@ -186,6 +197,12 @@ pub(crate) fn applied(engine: &Inner, item: &ItemRecord) -> Result<Option<Arc<Ma
     stored(engine, item, item.installation.applied_build)
 }
 
+/// What the add-ons gave: [`applied`], except where their program had changed a
+/// file of theirs when the folder was last recorded.
+pub(crate) fn given(engine: &Inner, item: &ItemRecord) -> Result<Option<Arc<Manifest>>> {
+    stored(engine, item, item.given_build())
+}
+
 /// The installed version without add-ons.
 pub(crate) fn base(engine: &Inner, item: &ItemRecord) -> Result<Option<Arc<Manifest>>> {
     stored(engine, item, item.installation.base_build)
@@ -227,11 +244,19 @@ pub(crate) fn including_installed(engine: &Inner, item: &ItemRecord, rules: Scop
 /// True while an interrupted update of this folder waits for a decision. For
 /// callers that have the folder.
 pub(crate) fn needs_recovery(engine: &Inner, item: &ItemRecord) -> bool {
-    if let Some(known) = engine.items.with(item.id(), |memory| memory.interrupted) {
+    let known = || engine.items.with(item.id(), |memory| memory.interrupted);
+    if let Some(known) = known() {
         return known;
     }
     if !item.is_present() {
         return false;
+    }
+    // Looking locks the folder. Two at once would take each other for another
+    // program at work.
+    let looking = engine.items.with(item.id(), |memory| memory.looking.clone());
+    let _turn = looking.lock();
+    if let Some(known) = known() {
+        return known;
     }
     let found = match udm_transactions::interrupted(item.root()) {
         Ok(found) => found.is_some(),
@@ -250,13 +275,15 @@ pub(crate) fn needs_recovery(engine: &Inner, item: &ItemRecord) -> bool {
 }
 
 /// The same for everybody else. Looking takes the folder for a moment, because
-/// it must not get in the way of an update that is just starting.
+/// it must not get in the way of an update that is just starting. Quiet work
+/// makes room for it, or an update that waits would not be shown as long as a
+/// large folder is read.
 pub(crate) fn waits_for_decision(engine: &Arc<Inner>, item: &ItemRecord) -> bool {
     if let Some(known) = engine.items.with(item.id(), |memory| memory.interrupted) {
         return known;
     }
-    // In use: it will be asked again when that has ended.
-    let Some(_hold) = jobs::hold(engine, item.root()) else { return false };
+    // Used by a job: it will be asked again when that has ended.
+    let Some(_hold) = jobs::take_over(engine, item.root()) else { return false };
     needs_recovery(engine, item)
 }
 
@@ -362,6 +389,7 @@ pub(crate) fn detail(engine: &Arc<Inner>, id: CollectionId) -> Result<ItemDetail
     Ok(ItemDetail {
         item: summary(engine, &item, &usage(engine))?,
         retention: retention_to_api(item.collection.retention),
+        copy: keeping::copy::state(engine, &item)?,
         versions: versions::list(engine, id)?,
         profiles: packages::profiles(engine, id)?,
         shared_with: sharing::audiences(engine, id)?,
@@ -370,7 +398,45 @@ pub(crate) fn detail(engine: &Arc<Inner>, id: CollectionId) -> Result<ItemDetail
             mode: if following.install { FollowMode::Install } else { FollowMode::Notify },
         }),
         last_checked: item.installation.last_check,
+        changes: local_changes(engine, &item),
     })
+}
+
+/// File lists that stood for the recorded version until files were left out of
+/// it, or until that was taken back. They are no versions of their own.
+pub(crate) fn replaced(engine: &Inner, item: &ItemRecord) -> Vec<BuildId> {
+    let mut replaced = notes::replaced(engine, item.installation.id);
+    replaced.retain(|build| Some(*build) != item.installation.base_build);
+    replaced
+}
+
+/// The one of them that is recorded again if leaving out is taken back.
+pub(crate) fn can_come_back(engine: &Inner, item: &ItemRecord) -> Option<BuildId> {
+    let installation = &item.installation;
+    let undo = notes::left_out(engine, installation.id)?;
+    let still = (Some(undo.after.0), Some(undo.after.1)) == (installation.base_build, installation.applied_build);
+    still.then_some(undo.before.0)
+}
+
+/// What the last comparison found, while the folder still counts as changed.
+fn local_changes(engine: &Inner, item: &ItemRecord) -> Option<LocalChanges> {
+    let applied = item.installation.applied_build?;
+    if observe::on_disk(engine, item) == OnDisk::Installed {
+        return None;
+    }
+    let found = notes::differs(engine, item.installation.id, applied)?;
+    Some(LocalChanges {
+        files: ChangeList { count: found.files, bytes: found.bytes, examples: found.examples },
+        leave_out: found.leave_out,
+        updated_by: changes::updated_by(engine, item),
+    })
+}
+
+/// Notes what the launcher has installed, as the version `base` is recorded.
+pub(crate) fn note_launcher(engine: &Inner, item: &ItemRecord, base: BuildId, afresh: bool) {
+    if let Some(number) = changes::launcher_build(engine, item) {
+        notes::set_launcher(engine, item.installation.id, base, number, afresh);
+    }
 }
 
 pub(crate) fn retention_to_api(policy: StoredRetention) -> RetentionPolicy {

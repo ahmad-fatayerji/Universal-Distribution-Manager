@@ -140,6 +140,7 @@ mod tests {
     use std::path::Path;
     use std::process::Command;
 
+    use udm_api::{Backend as _, Channel, Settings};
     use udm_engine::testing::TestEngine;
 
     use super::Lifecycle;
@@ -156,6 +157,9 @@ mod tests {
             // A point on the curve; nothing is verified with it here.
             config.app_update.release_keys = Some(format!("58{}", "66".repeat(31)));
         });
+        // What an early version looks for by itself is another channel.
+        let finished = Settings { app_channel: Some(Channel::Stable), ..t.engine.settings().expect("settings") };
+        t.engine.save_settings(finished).expect("saved");
         let artifact = t.temp.path().join("next.udmapp");
         std::fs::write(&artifact, "bundle").expect("written");
         let release = r#"{"version": "99.0.0", "notes": "", "bytes": 6, "channel": "Stable"}"#;

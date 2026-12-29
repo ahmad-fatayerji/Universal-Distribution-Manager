@@ -1,0 +1,14 @@
+# Only the actions, which are pinned by commit and would otherwise age unseen.
+# Rust crates are watched by the Dependencies workflow and updated by hand.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    target-branch: develop
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: ci
+    groups:
+      actions:
+        patterns: ['*']

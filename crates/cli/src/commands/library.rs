@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 
 use serde_json::{Value, json};
-use udm_api::{AddFolder, ItemStatus, JobOutcome, LibraryItem, format};
+use udm_api::{AddFolder, ItemStatus, JobOutcome, LibraryItem, LocalChanges, format};
 use udm_core::Error;
 
 use super::versions;
@@ -171,12 +171,41 @@ pub fn show(session: &Session, typed: &str) -> Result<Report, Failed> {
         format::plural(item.file_count, "file", "files"),
         format::bytes(item.history_bytes),
     );
+    if let Some(changes) = &detail.changes {
+        text += &changes_text(changes);
+    }
     text += &versions::text(&detail.versions);
     let json = json!({
         "item": item_json(item),
+        "changes": detail.changes.as_ref().map(changes_json),
         "versions": detail.versions.iter().map(versions::version_json).collect::<Vec<_>>(),
     });
     Ok(Report::new(text, json))
+}
+
+fn changes_text(changes: &LocalChanges) -> String {
+    let files = format::plural(changes.files.count, "file differs", "files differ");
+    let mut text = format!("  Since it was recorded: {files}, {}\n", format::bytes(changes.files.bytes));
+    for path in &changes.files.examples {
+        text += &format!("    {path}\n");
+    }
+    if let Some(launcher) = &changes.updated_by {
+        text += &format!("  {launcher} has updated the program since.\n");
+    }
+    if !changes.leave_out.is_empty() {
+        text += &format!("  Could be left out: {}\n", changes.leave_out.join(", "));
+    }
+    text + "\n"
+}
+
+fn changes_json(changes: &LocalChanges) -> Value {
+    json!({
+        "files": changes.files.count,
+        "bytes": changes.files.bytes,
+        "examples": changes.files.examples.iter().map(ToString::to_string).collect::<Vec<_>>(),
+        "leaveOut": changes.leave_out,
+        "updatedBy": changes.updated_by,
+    })
 }
 
 pub fn rename(session: &Session, typed: &str, name: &str) -> Result<Report, Failed> {

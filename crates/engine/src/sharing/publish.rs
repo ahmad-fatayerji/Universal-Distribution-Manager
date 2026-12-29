@@ -1,30 +1,30 @@
 //! Sharing from here: what the share dialog shows, "Share my version", and taking
 //! it back.
 
-use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use udm_api::{
-    Audience, Channel, Event, JobId, JobKind, JobOutcome, RelationChoice, SharePreview, ShareRequest, UnixTime,
-    VersionEdit, VersionLabel,
+    Audience, Channel, Event, JobId, JobKind, JobOutcome, Predecessor, RelationChoice, SharePreview, ShareRequest,
+    UnixTime, VersionEdit, VersionInfo,
 };
 use udm_core::release::ReleaseRecord;
 use udm_core::version::{MetadataSource, VersionDescription, describe};
 use udm_core::{
-    BuildId, CalendarDate, CollectionId, Confidence, ContentHash, Error, ErrorKind, Manifest, OpContext, Phase,
-    RelPath, Relationship, ReleaseId, Result, VersionClaim,
+    BuildId, CalendarDate, CollectionId, Confidence, Error, ErrorKind, GroupId, OpContext, Phase, RelPath,
+    Relationship, ReleaseId, Result, VersionClaim,
 };
 use udm_integrations::{DetectRequest, detect};
 use udm_sharing::Action;
 use udm_storage::{SharedWith, VersionEvent};
 
+use super::ledger::To;
 use super::worker::Task;
-use super::{book, devices, enable, facts, friends, groups, identity, node, refresh, releases};
+use super::{book, devices, enable, facts, friends, groups, identity, node, offers, refresh, releases};
 use crate::items::{self, ItemRecord};
 use crate::jobs::{self, JobContext, JobSpec, Step};
+use crate::patches::estimate;
 use crate::{Inner, now_unix, versions};
 
-const PAGE: u32 = 500;
 /// Most versions this one can be said to follow.
 const MAX_PREDECESSORS: usize = 64;
 /// Parts of file names that suggest something private.
@@ -70,27 +70,15 @@ pub(crate) fn looks_private(path: &RelPath) -> bool {
     PRIVATE_NAMES.iter().any(|part| name.contains(part)) || PRIVATE_ENDINGS.iter().any(|end| name.ends_with(end))
 }
 
-/// Files that differ, and the bytes that are not in the old version.
-fn changes(old: &Manifest, new: &Manifest) -> (u64, u64) {
-    let before: HashMap<&RelPath, ContentHash> = old.files.iter().map(|file| (&file.path, file.hash)).collect();
-    let after: HashSet<&RelPath> = new.files.iter().map(|file| &file.path).collect();
-    let different = new.files.iter().filter(|file| before.get(&file.path) != Some(&file.hash)).count();
-    let removed = old.files.iter().filter(|file| !after.contains(&file.path)).count();
-    let mut known: HashSet<ContentHash> = old.files.iter().flat_map(|f| &f.chunks).map(|c| c.hash).collect();
-    let added = new.files.iter().flat_map(|file| &file.chunks).filter(|chunk| known.insert(chunk.hash));
-    let bytes = added.map(|chunk| u64::from(chunk.len)).sum();
-    ((different + removed) as u64, bytes)
-}
-
-/// The best date that can be offered: what is known, or what the folder itself
-/// suggests.
+/// The best date that can be offered: what is known, or, for the installed
+/// version, what the folder itself suggests.
 fn suggested_date(
     engine: &Inner,
     item: &ItemRecord,
     build: BuildId,
 ) -> Result<Option<udm_core::version::Resolved<CalendarDate>>> {
     let mut claims = engine.db.claims(item.id(), build)?;
-    if item.is_present() {
+    if item.is_present() && item.installation.base_build == Some(build) {
         let scope = item.rules()?;
         let path = item.path();
         let request = DetectRequest { path: &path, build, scope: Some(&scope), steam: None, now_unix: now_unix() };
@@ -102,49 +90,48 @@ fn suggested_date(
     Ok(describe(build, &claims).release_date)
 }
 
-/// What this version probably follows: what was shared last, otherwise what this
-/// folder held most recently before it. Never one that is known to be newer.
-fn predecessor(engine: &Inner, id: CollectionId, build: BuildId) -> Result<Option<BuildId>> {
+/// What a version probably follows: of those that this folder held before, the
+/// one that was shared last, otherwise the one that was there most recently.
+/// Never one that is known to be newer. When things happened here says nothing
+/// about their order, so unless that is known the user has to confirm it.
+fn predecessor(
+    engine: &Inner,
+    id: CollectionId,
+    version: &VersionInfo,
+    versions: &[VersionInfo],
+) -> Result<Option<Predecessor>> {
     let graph = engine.db.version_graph(id)?.0;
-    let possible = |before: &BuildId| {
-        *before != build && matches!(graph.relationship(build, *before), Relationship::Unknown | Relationship::Newer(_))
-    };
-    let shared = book(engine).read(|records| records.last_shared.get(&id).copied())?;
-    if let Some(shared) = shared.filter(possible) {
-        return Ok(Some(shared));
-    }
-    let mut latest = None;
-    let mut offset = 0;
-    loop {
-        let page = engine.db.known_versions(id, offset, PAGE)?;
-        offset += page.len() as u32;
-        let last = page.len() < PAGE as usize;
-        for known in page.into_iter().filter(|known| possible(&known.build)) {
-            // A launcher updates a folder without this app installing anything.
-            latest = latest.max(known.installed.max(known.scanned).map(|at| (at, known.build)));
-        }
-        if last {
-            return Ok(latest.map(|(_, build)| build));
-        }
-    }
+    let possible = versions.iter().filter_map(|before| {
+        // A launcher updates a folder without this app installing anything.
+        let held = before.dates.installed.max(before.dates.scanned)?;
+        let known = match graph.relationship(version.build, before.build) {
+            Relationship::Newer(basis) => Some(basis),
+            Relationship::Unknown if before.dates.first_seen <= version.dates.first_seen => None,
+            _ => return None,
+        };
+        Some((before.dates.shared, held, before, known))
+    });
+    let likely = possible.max_by_key(|(shared, held, before, _)| (*shared, *held, before.build));
+    Ok(likely.map(|(_, _, before, known)| Predecessor { version: before.label(), known }))
 }
 
-pub(super) fn preview(engine: &Inner, id: CollectionId) -> Result<SharePreview> {
+pub(super) fn preview(engine: &Inner, id: CollectionId, build: Option<BuildId>) -> Result<SharePreview> {
     let item = items::find(engine, id)?;
     let preparing = || Error::new(ErrorKind::NotPossible, "this item is still being prepared");
-    let build = item.installation.base_build.ok_or_else(preparing)?;
-    let version = versions::list(engine, id)?.into_iter().find(|version| version.build == build);
-    let version = version.ok_or_else(preparing)?;
-    let base = items::base(engine, &item)?.ok_or_else(preparing)?;
+    let build = build.or(item.installation.base_build).ok_or_else(preparing)?;
+    let versions = versions::list(engine, id)?;
+    let unknown = || Error::new(ErrorKind::NotFound, "this version is not known");
+    let version = versions.iter().find(|version| version.build == build).cloned().ok_or_else(unknown)?;
+    let base = items::manifest(engine, &item, build)?.ok_or_else(preparing)?;
     let last = book(engine).read(|records| records.last_shared.get(&id).copied())?;
     let compared = match last {
-        Some(last) => items::manifest(engine, &item, last)?.map(|old| changes(&old, &base)),
+        Some(last) => match items::manifest(engine, &item, last)? {
+            Some(old) => Some(estimate::compare(&old, &base)?),
+            None => None,
+        },
         None => None,
     };
-    let suggested_predecessor: Option<VersionLabel> = match predecessor(engine, id, build)? {
-        Some(before) => Some(versions::version_label(engine, id, before)?),
-        None => None,
-    };
+    let suggested_predecessor = predecessor(engine, id, &version, &versions)?;
     let private = base.files.iter().map(|file| &file.path).filter(|path| looks_private(path));
     let shared_with = audiences(engine, id)?;
     Ok(SharePreview {
@@ -157,8 +144,8 @@ pub(super) fn preview(engine: &Inner, id: CollectionId) -> Result<SharePreview> 
         suggested_date: suggested_date(engine, &item, build)?,
         suggested_predecessor,
         scope: items::scan::file_scope(engine, id)?,
-        changed_files: compared.map(|(files, _)| files),
-        changed_bytes: compared.map(|(_, bytes)| bytes),
+        changed_files: compared.as_ref().map(|found| found.changed_files + found.added_files + found.removed_files),
+        changed_bytes: compared.map(|found| found.new_bytes),
         sensitive: private.take(MAX_SENSITIVE).cloned().collect(),
         audiences: candidates(engine)?,
     })
@@ -178,14 +165,27 @@ fn check(engine: &Inner, request: &ShareRequest) -> Result<()> {
     if request.version.release_date.is_some_and(|date| latest_date().is_none_or(|latest| date > latest)) {
         return Err(refused("the release date is in the future"));
     }
-    if request.audience.is_empty() {
+    check_audience(engine, request.item, &request.audience, request.allow_uploads, false)
+}
+
+/// Whether this device may give the item to them, and the user has agreed.
+/// `waits` for somebody who has yet to use an invitation, so that there need not
+/// be anybody else.
+pub(super) fn check_audience(
+    engine: &Inner,
+    item: CollectionId,
+    audience: &[Audience],
+    allowed: bool,
+    waits: bool,
+) -> Result<()> {
+    if audience.is_empty() && !waits {
         return Err(refused("choose who may receive this"));
     }
-    if !request.allow_uploads {
+    if !allowed {
         return Err(refused("sharing needs your agreement that they may download from this computer"));
     }
     let current = facts(engine)?;
-    for audience in &request.audience {
+    for audience in audience {
         match audience {
             Audience::Friend { id, .. } => {
                 let friend = engine.db.device(*id)?.is_some_and(|device| device.friend && !device.blocked);
@@ -195,7 +195,7 @@ fn check(engine: &Inner, request: &ShareRequest) -> Result<()> {
             }
             Audience::Group { id, .. } => {
                 let group = friends::mine(engine, *id)?;
-                if !group.shares(request.item) && group.role(current.me) < Some(udm_sharing::Role::Publisher) {
+                if !group.shares(item) && group.role(current.me) < Some(udm_sharing::Role::Publisher) {
                     return Err(Error::new(
                         ErrorKind::Unauthorized,
                         "only publishers can add an item to this group; ask an admin for that role",
@@ -230,17 +230,8 @@ fn publish(engine: &Arc<Inner>, request: ShareRequest, job: &JobContext) -> Resu
     let build = items::scan::record(engine, id, job)?.build;
     let edit: VersionEdit = request.version.clone();
     versions::edit::edit_version(engine, id, build, edit)?;
-    let mut follows = Vec::new();
-    for &before in request.follows.iter().filter(|before| **before != build).take(MAX_PREDECESSORS) {
-        job.checkpoint()?;
-        match versions::edit::relate_versions(engine, id, build, RelationChoice::Newer, before) {
-            Ok(()) => follows.push(before),
-            // Going back to earlier content: it is already known to come
-            // before, so it cannot also come after. The share still counts.
-            Err(error) if error.kind() == ErrorKind::Conflict => {}
-            Err(error) => return Err(error),
-        }
-    }
+    job.checkpoint()?;
+    let follows = confirm_order(engine, id, build, &request.follows)?;
     admit(engine, &request)?;
     // Read once: the others are told the same date that is shown here.
     let now = now_unix();
@@ -266,19 +257,77 @@ fn publish(engine: &Arc<Inner>, request: ShareRequest, job: &JobContext) -> Resu
     Ok(())
 }
 
+/// Notes that `build` is newer than each of `before`, which the user has said.
+/// Returns those for which that can be true.
+pub(super) fn confirm_order(
+    engine: &Inner,
+    id: CollectionId,
+    build: BuildId,
+    before: &[BuildId],
+) -> Result<Vec<BuildId>> {
+    let mut follows = Vec::new();
+    for &before in before.iter().filter(|before| **before != build).take(MAX_PREDECESSORS) {
+        match versions::edit::relate_versions(engine, id, build, RelationChoice::Newer, before) {
+            Ok(()) => follows.push(before),
+            // Going back to earlier content: it is already known to come
+            // before, so it cannot also come after. The share still counts.
+            Err(error) if error.kind() == ErrorKind::Conflict => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(follows)
+}
+
+/// Signs the order that goes out with an offer. Without one there is nothing to
+/// sign, unless that takes back what was signed about the version before.
+pub(super) fn sign_order(engine: &Inner, id: CollectionId, build: BuildId, follows: &[BuildId]) -> Result<()> {
+    let current = facts(engine)?;
+    if !current.may_publish(current.me, id) {
+        return Ok(());
+    }
+    let channel = releases::known(engine, id)?.last_of(current.me, build).map(|last| last.channel);
+    if channel.is_none() && follows.is_empty() {
+        return Ok(());
+    }
+    release(engine, id, build, follows, channel.unwrap_or(Channel::Stable), now_unix())
+}
+
+/// Signs again what this device has signed about a build, if the user has
+/// changed what it says since. The signed words count more than any others, so
+/// everybody else would go on reading the old ones.
+pub(super) fn renew(engine: &Inner, id: CollectionId, build: BuildId) -> Result<()> {
+    let current = facts(engine)?;
+    if !current.may_publish(current.me, id) {
+        return Ok(());
+    }
+    let known = releases::known(engine, id)?;
+    let Some(last) = known.last_of(current.me, build) else { return Ok(()) };
+    release(engine, id, build, &last.predecessors, last.channel, now_unix())?;
+    items::description_changed(engine, id);
+    Ok(())
+}
+
+/// Puts an item into a group's list, without which its members would not take it
+/// from this device.
+pub(super) fn list(engine: &Inner, group: GroupId, id: CollectionId) -> Result<()> {
+    if friends::mine(engine, group)?.shares(id) {
+        return Ok(());
+    }
+    let name = engine.db.collection(id)?.map(|collection| collection.name).unwrap_or_default();
+    groups::append(engine, &*identity(engine)?, group, Action::ShareCollection { collection: id, name })?;
+    // Before anything is written down that is for the group because of it: the
+    // facts would lack that otherwise, however shortly.
+    refresh(engine)
+}
+
 /// Records who may receive the item, and adds it to the groups among them.
 fn admit(engine: &Inner, request: &ShareRequest) -> Result<()> {
     let id = request.item;
-    let identity = identity(engine)?;
-    let name = engine.db.collection(id)?.map(|collection| collection.name).unwrap_or_default();
     for audience in &request.audience {
         match audience {
             Audience::Friend { id: friend, .. } => engine.db.share_with(id, SharedWith::Friend(*friend))?,
             Audience::Group { id: group, .. } => {
-                if !friends::mine(engine, *group)?.shares(id) {
-                    let action = Action::ShareCollection { collection: id, name: name.clone() };
-                    groups::append(engine, &identity, *group, action)?;
-                }
+                list(engine, *group, id)?;
                 engine.db.share_with(id, SharedWith::Group(*group))?;
                 friends::tell_members(engine, *group)?;
             }
@@ -370,6 +419,26 @@ fn release(
     if same { Ok(()) } else { releases::publish(engine, &*identity(engine)?, &record) }
 }
 
+/// Takes an item out of a group's list for everybody, if it was added from
+/// here. What this device gave out has ended before.
+pub(super) fn unlist(engine: &Inner, group: GroupId, id: CollectionId) -> Result<()> {
+    let current = facts(engine)?;
+    let listed = current.my_group(group).and_then(|state| state.collections().get(&id));
+    if listed.is_none_or(|listed| listed.shared_by != current.me) {
+        return Ok(());
+    }
+    // Somebody who is no publisher any more can only stop giving it out
+    // themselves, which has happened.
+    let action = Action::WithdrawCollection { collection: id };
+    match groups::append(engine, &*identity(engine)?, group, action) {
+        Ok(()) => refresh(engine),
+        Err(error) => {
+            tracing::warn!(%error, "the item stays listed in the group");
+            Ok(())
+        }
+    }
+}
+
 pub(super) fn stop(engine: &Inner, id: CollectionId, audience: Audience) -> Result<()> {
     let current = facts(engine)?;
     let told: Vec<_> = current.contacts().into_iter().filter(|d| current.may_download(*d, id)).collect();
@@ -379,20 +448,14 @@ pub(super) fn stop(engine: &Inner, id: CollectionId, audience: Audience) -> Resu
         Audience::Group { id: group, .. } => SharedWith::Group(group),
     };
     engine.db.stop_sharing_with(id, with)?;
+    let ended = match with {
+        SharedWith::Friend(friend) => To::Friend(friend),
+        SharedWith::Group(group) => To::Group(group),
+    };
+    offers::retain(engine, |collection, to| collection != id || to != ended)?;
     refresh(engine)?;
     if let SharedWith::Group(group) = with {
-        let state = current.groups.iter().find(|state| state.id() == group);
-        // Only who added it takes it out of the group for everybody.
-        let added = state.and_then(|state| state.collections().get(&id)).is_some_and(|s| s.shared_by == current.me);
-        if added && state.is_some_and(|state| state.role(current.me).is_some()) {
-            // Somebody who is no publisher any more can only stop giving it out
-            // themselves, which has happened.
-            let action = Action::WithdrawCollection { collection: id };
-            match groups::append(engine, &*identity(engine)?, group, action) {
-                Ok(()) => refresh(engine)?,
-                Err(error) => tracing::warn!(%error, "the item stays listed in the group"),
-            }
-        }
+        unlist(engine, group, id)?;
     }
     for device in told {
         engine.sharing.queue.push(Task::News(device));
@@ -405,7 +468,6 @@ pub(super) fn stop(engine: &Inner, id: CollectionId, audience: Audience) -> Resu
 #[cfg(test)]
 mod tests {
     use udm_core::DeviceId;
-    use udm_core::testkit::{TEST_CHUNKING, Tree};
     use udm_core::version::VersionFact;
 
     use super::*;
@@ -431,14 +493,11 @@ mod tests {
     }
 
     #[test]
-    fn private_looking_names_and_changes_are_found() {
+    fn private_looking_names_are_found() {
         let path = |text: &str| RelPath::parse(text).unwrap();
         for name in ["saves/slot1.sav", "Passwords.txt", "config/.env", "crash.DMP"] {
             assert!(looks_private(&path(name)), "{name}");
         }
         assert!(!looks_private(&path("secret_level/map.bin")) && !looks_private(&path("game.exe")));
-        let old = Tree::new().file("a", b"one").file("b", b"two").manifest(TEST_CHUNKING);
-        let new = Tree::new().file("a", b"one").file("c", b"three").manifest(TEST_CHUNKING);
-        assert_eq!(changes(&old, &new), (2, 5));
     }
 }

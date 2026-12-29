@@ -33,11 +33,13 @@ async fn an_update_is_previewed_installed_and_reported(cx: &mut TestAppContext) 
     // Enter does the main thing without looking for the button.
     app.press(cx, "enter");
     assert_eq!(app.jobs_of(JobKind::Download), before + 1);
-    assert!(app.shows(cx, "Hide"));
+    assert!(!app.has_dialog(cx), "the page shows the work");
+    let toasts = app.toasts(cx);
     app.advance(cx, 20.0);
-    assert!(app.shows(cx, "Project Meridian is now V1.4.2"));
-    app.click(cx, "Done");
-    assert!(!app.has_dialog(cx));
+    assert_eq!(app.toasts(cx), toasts, "its row on Home says how it ended");
+    assert!(app.labels(cx).iter().any(|label| label.starts_with("Project Meridian, V1.4.2, ")));
+    let installed = app.backend.library().expect("sample library")[0].version.clone().expect("a version");
+    assert_eq!(installed.title(), "V1.4.2");
 }
 
 #[gpui_kit::test]
@@ -90,16 +92,17 @@ async fn the_installed_version_has_nothing_to_do(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-async fn a_folder_is_added_scanned_and_opened(cx: &mut TestAppContext) {
+async fn a_folder_is_added_and_read_in_its_row(cx: &mut TestAppContext) {
     let app = App::open(cx, 900.0).await;
     app.dialog(cx, Dialog::AddFolder { path: Some(PathBuf::from("D:/Games/Tidewater")) });
     app.click(cx, "Add");
-    assert!(app.shows(cx, "Hide"));
+    assert!(!app.has_dialog(cx), "the dialog closes at the start");
+    assert_eq!(app.place(cx), Place::Home);
+    assert!(app.shows(cx, "Stop adding Tidewater"));
     app.advance(cx, 6.0);
-    assert!(!app.has_dialog(cx));
+    assert!(!app.shows(cx, "Stop adding Tidewater"), "it has been read");
     let added = app.backend.library().expect("sample library");
-    let added = added.iter().find(|item| item.name == "Tidewater").expect("in the library").id;
-    assert_eq!(app.place(cx), Place::Folder { id: added, tab: ItemTab::Versions });
+    assert!(added.iter().any(|item| item.name == "Tidewater"));
 }
 
 #[gpui_kit::test]
@@ -191,8 +194,8 @@ async fn add_ons_that_no_longer_fit_are_mentioned_afterwards(cx: &mut TestAppCon
     assert!(!app.shows(cx, "Show add-ons"));
     app.press(cx, "enter");
     app.advance(cx, 20.0);
-    app.click(cx, "Show add-ons");
-    assert!(!app.has_dialog(cx));
+    app.go(cx, Place::Folder { id: app.meridian(), tab: ItemTab::Versions });
+    app.click(cx, "Review add-ons");
     assert_eq!(app.place(cx), Place::Folder { id: app.meridian(), tab: ItemTab::Profiles });
 }
 
@@ -216,7 +219,7 @@ async fn an_install_that_is_refused_can_be_tried_again(cx: &mut TestAppContext) 
 async fn a_found_game_is_chosen_named_and_added_with_the_keyboard(cx: &mut TestAppContext) {
     let app = App::open(cx, 900.0).await;
     app.dialog(cx, Dialog::AddFolder { path: None });
-    app.click(cx, "Games found on this PC");
+    app.click(cx, "Games found on this PC…");
     // The list has the focus; the one that is added already is passed over.
     app.press(cx, "down");
     app.press(cx, "down");
@@ -225,7 +228,7 @@ async fn a_found_game_is_chosen_named_and_added_with_the_keyboard(cx: &mut TestA
     app.press(cx, "ctrl-a");
     app.input(cx, "Harbour");
     app.press(cx, "enter");
-    assert!(app.shows(cx, "Stop adding"));
+    assert!(app.shows(cx, "Stop adding Harbour"));
     app.advance(cx, 6.0);
     let library = app.backend.library().expect("sample library");
     let added = library.iter().find(|item| item.name == "Harbour").expect("added under its new name");
@@ -239,8 +242,8 @@ async fn adding_can_be_stopped(cx: &mut TestAppContext) {
     app.dialog(cx, Dialog::AddFolder { path: Some(PathBuf::from("D:/Games/Tidewater")) });
     app.click(cx, "Add");
     assert_eq!(app.backend.library().expect("sample library").len(), before + 1);
-    app.click(cx, "Stop adding");
-    assert!(!app.has_dialog(cx));
+    app.click(cx, "Stop adding Tidewater");
+    app.advance(cx, 1.0);
     assert_eq!(app.backend.library().expect("sample library").len(), before);
     let scanning = |job: &udm_api::JobInfo| job.kind == JobKind::Scan && job.state.is_active();
     assert!(!app.backend.jobs().expect("jobs").iter().any(|job| scanning(job) && job.subject == "Tidewater"));
@@ -250,12 +253,13 @@ async fn adding_can_be_stopped(cx: &mut TestAppContext) {
 async fn a_dropped_folder_is_named_and_can_be_taken_back(cx: &mut TestAppContext) {
     let app = App::open(cx, 900.0).await;
     app.dialog(cx, Dialog::AddFolder { path: None });
-    assert!(app.is_disabled(cx, "Add"));
-    app.drop_on(cx, "Drop a folder or a file here", &["D:/Games/Tidewater"]);
+    assert!(!app.shows(cx, "Add"), "nothing to add yet");
+    app.drop_on(cx, "Choose a folder…", &["D:/Games/Tidewater"]);
     assert!(app.shows(cx, "Name"));
     assert!(!app.is_disabled(cx, "Add"));
     app.click(cx, "Choose something else");
-    assert!(app.is_disabled(cx, "Add"));
+    assert!(!app.shows(cx, "Add"));
+    assert!(app.shows(cx, "Choose a folder…"), "the ways are back");
 }
 
 #[gpui_kit::test]
@@ -297,13 +301,13 @@ async fn the_files_of_a_new_add_on_are_chosen_before_it_is_made(cx: &mut TestApp
     app.drop_on(cx, "Drop a folder of changed files here", &["D:/Mods/Night"]);
     app.advance(cx, 2.0);
     // What looks private is named with the reason and left out.
-    assert!(app.shows(cx, "5 of 7 files · 254 MB"));
-    assert!(app.shows(cx, "Possibly private · 0 of 2"));
-    let slot = "saves/slot1.sav, 2.0 MB, Added · Looks like a saved game";
+    assert!(app.shows(cx, "5 of 7 files, 254 MB"));
+    assert!(app.shows(cx, "Possibly private, 0 of 2"));
+    let slot = "saves/slot1.sav, 2.0 MB, Added. Looks like a saved game";
     app.click(cx, slot);
-    assert!(app.shows(cx, "Possibly private · 1 of 2"));
-    app.click(cx, "Replaced · 3 of 3");
-    assert!(app.shows(cx, "Replaced · 0 of 3"), "the whole group is unticked");
+    assert!(app.shows(cx, "Possibly private, 1 of 2"));
+    app.click(cx, "Replaced, 3 of 3");
+    assert!(app.shows(cx, "Replaced, 0 of 3"), "the whole group is unticked");
     app.click(cx, "Add add-on");
     app.advance(cx, 10.0);
     let packages = app.backend.packages(item).expect("add-ons");
@@ -386,7 +390,7 @@ async fn the_space_check_follows_the_choice_to_keep(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-async fn a_profile_is_switched_in_the_same_dialog(cx: &mut TestAppContext) {
+async fn a_profile_is_switched_by_the_same_dialog(cx: &mut TestAppContext) {
     let app = App::open(cx, 900.0).await;
     let item = app.meridian();
     let photo = app.backend.profiles(item).expect("profiles");
@@ -394,6 +398,8 @@ async fn a_profile_is_switched_in_the_same_dialog(cx: &mut TestAppContext) {
     app.dialog(cx, Dialog::Preview(UpdateSource::Profile { item, profile: Some(photo) }));
     app.advance(cx, 1.0);
     app.click(cx, "Switch");
+    assert!(!app.has_dialog(cx));
     app.advance(cx, 30.0);
-    assert!(app.shows(cx, "Project Meridian now uses Photo mode"));
+    let profiles = app.backend.profiles(item).expect("profiles");
+    assert!(profiles.iter().any(|profile| profile.id == photo && profile.is_active));
 }

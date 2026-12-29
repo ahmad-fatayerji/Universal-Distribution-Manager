@@ -10,7 +10,7 @@ use super::Shell;
 use super::session::Session;
 use crate::backend::Lifecycle;
 use crate::cli::{Cli, PageArg};
-use crate::nav::{Dialog, ItemTab, Panel, PatchSides, Place, SettingsSection};
+use crate::nav::{Dialog, ItemTab, PatchSides, Place, SettingsSection};
 
 #[derive(Clone, Default)]
 pub struct Start {
@@ -28,10 +28,12 @@ pub struct Start {
     pub is_sample: bool,
     /// The real engine, which is closed before the window goes.
     pub lifecycle: Option<Arc<Lifecycle>>,
-    /// Where the tabs are kept, if they are.
+    /// Where the order of the folders is kept, if it is.
     pub session: Option<PathBuf>,
-    /// What was open the last time.
+    /// What was kept the last time.
     pub restored: Session,
+    /// The window was opened in the tray, not on screen.
+    pub hidden: bool,
 }
 
 impl Start {
@@ -49,6 +51,7 @@ impl Start {
             lifecycle: None,
             session: None,
             restored: Session::default(),
+            hidden: false,
         }
     }
 
@@ -59,19 +62,12 @@ impl Start {
                 shell.go(Place::NewPatch(PatchSides::default()), window, cx);
             }),
             Some(PageArg::ApplyPatch) if self.file.is_none() => cx.defer_in(window, |shell, window, cx| {
-                shell.go(Place::ApplyPatch { file: None }, window, cx);
+                shell.go(Place::ApplyPatch { file: None, folder: None }, window, cx);
             }),
-            Some(PageArg::People) => {
-                cx.defer_in(window, |shell, window, cx| shell.open_panel(Panel::People, window, cx));
-            }
-            Some(PageArg::Activity) => {
-                cx.defer_in(window, |shell, window, cx| shell.open_panel(Panel::Activity, window, cx));
-            }
+            Some(PageArg::Activity) => cx.defer_in(window, |shell, window, cx| shell.go(Place::Activity, window, cx)),
             Some(PageArg::Settings) => {
                 let section = self.tab.as_deref().and_then(SettingsSection::parse).unwrap_or_default();
-                cx.defer_in(window, move |shell, window, cx| {
-                    shell.open_dialog(Dialog::Settings(section), window, cx);
-                });
+                cx.defer_in(window, move |shell, window, cx| shell.open_dialog(Dialog::Settings(section), window, cx));
             }
             Some(PageArg::ApplyPatch | PageArg::Folder) | None => {}
         }
@@ -87,7 +83,10 @@ impl Start {
         cx.spawn_in(window, async move |shell, cx| {
             let (place, dialog) = cx
                 .background_spawn(async move {
-                    let item = backend.library().ok().and_then(|library| library.get(self.item).map(|item| item.id));
+                    // Behind the folders of the library come those that friends share.
+                    let library = backend.library().unwrap_or_default().into_iter().map(|item| item.id);
+                    let shared = backend.shared_items().unwrap_or_default().into_iter().map(|item| item.collection);
+                    let item = library.chain(shared).nth(self.item);
                     let wanted = self.tab.as_deref();
                     let tab = wanted.and_then(ItemTab::parse).unwrap_or_default();
                     let place = item.filter(|_| wants_item).map(|id| Place::Folder { id, tab });
@@ -114,17 +113,14 @@ pub const DIALOG_NAMES: &[&str] = &[
     "preview",
     "progress",
     "recovery",
-    "settings",
     "import-addon",
     "new-addon",
     "version-info",
     "relate",
-    "share",
     "invite",
     "accept-invitation",
     "group",
     "new-group",
-    "link-item",
     "cleanup",
     "shortcuts",
 ];
@@ -151,7 +147,6 @@ fn resolve_dialog(
         }
         "progress" => Dialog::Progress(backend.jobs().ok()?.iter().find(|j| j.state.is_active())?.id),
         "recovery" => Dialog::Recovery(backend.interrupted_updates().ok()?.first()?.id),
-        "settings" => Dialog::Settings(wanted.and_then(SettingsSection::parse).unwrap_or_default()),
         "import-addon" => Dialog::ImportAddon { file: PathBuf::from("Better Lighting.udmaddon"), item: None },
         "new-addon" => Dialog::NewAddon { item: item?, profile: None },
         "version-info" => {
@@ -162,12 +157,10 @@ fn resolve_dialog(
             let (item, build) = version()?;
             Dialog::Relate { item, build }
         }
-        "share" => Dialog::Share { item: item? },
         "invite" => Dialog::Invite { group: None },
         "accept-invitation" => Dialog::AcceptInvitation { text: None },
         "group" => Dialog::Group { id: backend.groups().ok()?.first().map(|g| g.id) },
         "new-group" => Dialog::Group { id: None },
-        "link-item" => Dialog::LinkItem { collection: backend.shared_items().ok()?.first()?.collection },
         "cleanup" => Dialog::cleanup(None),
         "shortcuts" => Dialog::Shortcuts,
         _ => return None,

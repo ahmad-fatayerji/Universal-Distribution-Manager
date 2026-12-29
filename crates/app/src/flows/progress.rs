@@ -78,7 +78,7 @@ impl DialogView for ProgressDialog {
         if run.has_succeeded() {
             buttons.extend(run.job().and_then(|job| job.collection).map(|id| {
                 Button::new("open-folder")
-                    .label("Open folder")
+                    .caption("Open folder")
                     .on_click(move |_, window, cx| show_folder(id, window, cx))
             }));
         }
@@ -97,9 +97,9 @@ impl DialogView for ProgressDialog {
             buttons.push(
                 Button::new("retry")
                     .primary()
-                    .label("Try again")
+                    .caption("Try again")
                     .loading(self.retrying.is_some())
-                    .off(self.retrying.is_some(), &tokens(cx))
+                    .main_off(self.retrying.is_some(), &tokens(cx))
                     .on_click(cx.listener(move |dialog, _, window, cx| dialog.retry(job, window, cx))),
             );
         }
@@ -107,7 +107,7 @@ impl DialogView for ProgressDialog {
             buttons.push(
                 Button::new("review-again")
                     .primary()
-                    .label("Review changes")
+                    .caption("Review changes")
                     .on_click(move |_, window, cx| nav::open_dialog(Dialog::Preview(source.clone()), window, cx)),
             );
         }

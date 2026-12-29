@@ -11,7 +11,8 @@ use udm_core::{Error, ErrorKind, Result};
 
 /// Schema steps, oldest first. The database's `user_version` is the number of
 /// steps applied. Released steps are never edited; add a new one instead.
-const MIGRATIONS: &[&str] = &[include_str!("schema_v1.sql")];
+const MIGRATIONS: &[&str] =
+    &[include_str!("schema_v1.sql"), include_str!("schema_v2.sql"), include_str!("schema_v3.sql")];
 /// Set by the first step; tells our files from other programs' databases.
 const APPLICATION_ID: i64 = 0x5544_4D31;
 

@@ -1,18 +1,21 @@
-//! One version: a mark, its name, its date and one value. Its action shows on
-//! hover and focus; a click opens everything known about it.
+//! One version: a tile, its name, its date and one value. What can be done with
+//! it shows in the place of the value under the pointer and with the keyboard; a
+//! click opens everything known about it.
 
 use gpui_kit::TestSupportExt as _;
+use gpui_kit::assets::IconName;
 use gpui_kit::component::button::Button;
-use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use udm_api::{BuildId, UpdateSource, VersionInfo};
+use udm_api::{Availability, BuildId, PatchBase, PatchTarget, Relationship, UpdateSource, VersionInfo};
 
+use super::super::words::is_idle;
 use super::VersionsTab;
-use super::model::{action_label, date_line, dispute, value_words};
-use crate::nav::{self, Dialog};
+use super::model::{action_label, date_line, dispute, files_here, list_here, value_words};
+use crate::nav::{self, PatchSides, Place};
 use crate::theme::{TextRole as _, dp, tokens};
-use crate::ui::{ButtonExt as _, OpenSelected, SelectNext, SelectPrevious, Tone, dot, reveal_line};
+use crate::ui::room::Room;
+use crate::ui::{ButtonExt as _, OpenSelected, SelectNext, SelectPrevious, Tile, Tone, dot, quiet_button, reveal_line};
 
 /// A stable element id for a version.
 pub(super) fn key(build: BuildId) -> u64 {
@@ -21,90 +24,59 @@ pub(super) fn key(build: BuildId) -> u64 {
     u64::from_be_bytes(first)
 }
 
-/// Where a row is on its surface.
-pub(super) struct Edges<'a> {
-    pub first: bool,
-    pub last: bool,
-    /// Every version there is, to make a patch with and to be told apart from.
-    pub all: &'a [VersionInfo],
+/// Below this width the date goes under the name.
+const DATE_BESIDE: f32 = 800.0;
+
+fn glyph(version: &VersionInfo) -> IconName {
+    let unknown = version.title.is_none() && version.custom_name.is_none() && version.number.is_none();
+    match version.availability {
+        _ if unknown => IconName::CircleQuestionMark,
+        Availability::Installed | Availability::Offline => IconName::RotateCcwClock,
+        Availability::NeedsDownload | Availability::Unavailable => IconName::CloudDownload,
+    }
 }
 
-/// Below this width the date goes under the name.
-const DATE_BESIDE: f32 = 620.0;
+/// From this version and the installed one, the older first where that is known.
+fn patch_from(item: udm_api::CollectionId, version: &VersionInfo, installed: Option<&VersionInfo>) -> PatchSides {
+    let known = |build| PatchBase::KnownVersion { item, build };
+    let target = |build| PatchTarget::KnownVersion { item, build };
+    match installed {
+        Some(installed) => match version.relationship {
+            Relationship::Newer(_) => {
+                PatchSides { from: Some(known(installed.build)), to: Some(target(version.build)) }
+            }
+            _ => PatchSides { from: Some(known(version.build)), to: Some(target(installed.build)) },
+        },
+        None => PatchSides { from: None, to: Some(target(version.build)) },
+    }
+}
 
 impl VersionsTab {
     pub(super) fn version_row(
         &self,
         version: &VersionInfo,
-        edges: &Edges<'_>,
+        all: &[VersionInfo],
+        room: &Room,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Div {
         let t = tokens(cx);
         let item = self.item;
         let build = version.build;
-        let open = self.expanded.contains(&build);
+        let open = self.open == Some(build);
         let title = version.title().to_string();
         let value = value_words(version);
-        let date = date_line(version, edges.all);
-        let pairs = edges.all.len() > 1;
+        let date = date_line(version, all);
         let spoken: SharedString = format!("{title}, {date}, {value}").into();
         let group = SharedString::from(format!("version-{}", key(build)));
         let cursor = self.cursor() == Some(build);
-        // What the keyboard can go to is visible, also while it is on the box or
-        // the button instead of the row.
+        // What the keyboard can go to is visible, also while it is on a button
+        // instead of the row.
         let reached = cursor && window.last_input_was_keyboard() && self.focus.contains_focused(window, cx);
         let selected = reached && self.focus.is_focused(window);
-        let ticked = self.ticked.contains(&build);
-        let beside = self.width >= DATE_BESIDE;
-
-        let installed = version.is_current;
-        let bullet = div()
-            .size(dp(8.0))
-            .rounded_full()
-            .border_1()
-            .border_color(t.fg_muted)
-            .when(installed, |bullet| bullet.bg(t.fg).border_color(t.fg));
-        // The dot becomes a checkbox under the pointer and the keyboard.
-        let shows_box = pairs && (ticked || reached);
-        let mark = div()
-            .relative()
-            .flex_none()
-            .size(dp(28.0))
-            .child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .when(shows_box, |dot| dot.opacity(0.))
-                    .when(pairs, |dot| dot.group_hover(group.clone(), |s| s.opacity(0.)))
-                    .child(bullet),
-            )
-            .when(pairs, |mark| {
-                let tick = Checkbox::new(("pick", key(build)))
-                    .checked(ticked)
-                    .tab_stop(cursor)
-                    .accessibility_label(format!("Pick for a patch: {title}"))
-                    .on_change(cx.listener(move |tab, _: &bool, window, cx| tab.tick(build, window, cx)));
-                mark.child(
-                    div()
-                        .id("tick")
-                        .absolute()
-                        .inset_0()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .opacity(if shows_box { 1. } else { 0. })
-                        .group_hover(group.clone(), |s| s.opacity(1.))
-                        // Ticking is not opening the row.
-                        .on_click(|_, _, cx| cx.stop_propagation())
-                        .child(tick),
-                )
-            });
-
+        let beside = room.width >= DATE_BESIDE;
         let unknown = version.title.is_none() && version.custom_name.is_none() && version.number.is_none();
+
         let date = div()
             .flex()
             .items_center()
@@ -114,54 +86,92 @@ impl VersionsTab {
             // Something waits for a decision.
             .children(dispute(version).map(|_| dot(Tone::Warning.color(&t))))
             .child(div().min_w_0().truncate().child(date));
-        let name = div()
-            .flex_1()
-            .min_w_0()
-            .child(div().truncate().text_item_name().when(unknown, |n| n.text_color(t.fg_muted)).child(title.clone()));
-        let (name, date) = if beside { (name, Some(date)) } else { (name.child(date), None) };
+        let name =
+            div().truncate().text_item_name().when(unknown, |name| name.text_color(t.fg_muted)).child(title.clone());
+        let words = match beside {
+            true => div()
+                .flex()
+                .flex_1()
+                .min_w_0()
+                .items_center()
+                .gap(dp(16.0))
+                .child(div().w(dp(190.0)).flex_none().child(name))
+                .child(div().min_w_0().flex_1().child(date)),
+            false => div().flex_1().min_w_0().child(name).child(date),
+        };
 
-        let action = action_label(version).map(|label| {
-            Button::new(("switch", key(build)))
-                .label(label)
-                .accessibility_label(format!("{label}: {title}"))
-                .slim()
+        let installed = all.iter().find(|version| version.is_current);
+        let (social, idle) = {
+            let store = crate::app::store(cx).read(cx);
+            (store.is_social(), store.item(item).is_some_and(|item| is_idle(&item.status)))
+        };
+        let is_here = idle && files_here(version);
+        // Of what is gone, a patch to what is installed can still be made.
+        let gone = version.availability == Availability::Unavailable && list_here(version);
+        let from_it = gone && installed.is_some() && !matches!(version.relationship, Relationship::Newer(_));
+        let patch = (is_here || (idle && from_it)).then(|| {
+            let sides = patch_from(item, version, installed);
+            quiet_button("patch-row", None, "Create patch", cx)
+                .accessibility_label(format!("Create patch: {title}"))
+                .tab_stop(cursor)
+                .on_click(move |_, window, cx| nav::new_patch(sides.clone(), window, cx))
+        });
+        // Only what is complete here can go from here to somebody else.
+        let offer = (social && is_here).then(|| {
+            quiet_button("offer-row", None, "Offer…", cx)
+                .accessibility_label(format!("Offer {title} to a friend"))
                 .tab_stop(cursor)
                 .on_click(move |_, window, cx| {
-                    nav::open_dialog(Dialog::Preview(UpdateSource::Version { item, build }), window, cx)
+                    nav::go(Place::Offer { item, build: Some(build), to: None }, window, cx);
                 })
         });
-        let has_action = action.is_some();
+        let action = action_label(version).filter(|_| idle).map(|label| {
+            let page = self.page.clone();
+            Button::new(("switch", key(build)))
+                .caption(label)
+                .accessibility_label(format!("{label}: {title}"))
+                .tab_stop(cursor)
+                .on_click(move |_, window, cx| {
+                    let _ = page.update(cx, |page, cx| {
+                        page.start(UpdateSource::Version { item, build }, window, cx);
+                    });
+                })
+        });
+        let actions: Vec<Button> = offer.into_iter().chain(patch).chain(action).collect();
+        let has_actions = !actions.is_empty();
+        let value = div().text_support().text_color(t.fg_muted).text_right().truncate().child(value);
         let trailing = div()
             .relative()
             .flex_none()
-            .w(dp(if beside { 140. } else { 96. }))
-            .h(dp(28.0))
+            .h(dp(36.0))
+            .min_w(dp(if beside { 200.0 } else { 120.0 }))
+            .flex()
+            .items_center()
+            .justify_end()
             .child(
                 div()
-                    .absolute()
-                    .inset_0()
-                    .flex()
-                    .items_center()
-                    .justify_end()
-                    .text_support()
-                    .text_color(t.fg_muted)
-                    .when(has_action && reached, |value| value.opacity(0.))
-                    .when(has_action, |value| value.group_hover(group.clone(), |s| s.opacity(0.)))
-                    .child(value.clone()),
+                    .when(has_actions && reached, |value| value.opacity(0.))
+                    .when(has_actions, |value| value.group_hover(group.clone(), |s| s.opacity(0.)))
+                    .child(value),
             )
-            .children(action.map(|action| {
-                div()
-                    .absolute()
-                    .inset_0()
-                    .flex()
-                    .items_center()
-                    .justify_end()
-                    .opacity(if reached { 1. } else { 0. })
-                    .group_hover(group.clone(), |s| s.opacity(1.))
-                    .child(div().id("action").on_click(|_, _, cx| cx.stop_propagation()).child(action))
-            }));
+            .when(has_actions, |trailing| {
+                trailing.child(
+                    div()
+                        .absolute()
+                        .right_0()
+                        .top_0()
+                        .bottom_0()
+                        .flex()
+                        .items_center()
+                        .justify_end()
+                        .gap(dp(8.0))
+                        .opacity(if reached { 1. } else { 0. })
+                        .group_hover(group.clone(), |s| s.opacity(1.))
+                        .child(div().id("action").flex().gap(dp(8.0)).occlude().children(actions)),
+                )
+            });
 
-        let (hover, ring) = (t.row_hover(), t.focus_ring_inside());
+        let (hover, ring) = (t.hover, t.focus_ring_inside());
         let line = div()
             .id(("version", key(build)))
             .role(Role::ListItem)
@@ -170,24 +180,23 @@ impl VersionsTab {
             .aria_selected(selected)
             .flex()
             .items_center()
-            .gap(dp(8.0))
-            .h(dp(if beside { 44. } else { 56. }))
-            .px(dp(8.0))
-            .rounded(px(6.))
+            .gap(dp(room.tile_gap()))
+            .min_h(dp(room.row))
+            .pl(dp(room.tile_left))
+            .pr(dp(16.0))
+            .rounded(px(14.0))
             .cursor_pointer()
             .hover(move |s| s.bg(hover))
-            .when(reached, |row| row.bg(hover))
+            .when(reached || open, |row| row.bg(hover))
             .when(selected, |row| row.shadow(ring))
-            .on_click(cx.listener(move |tab, event: &ClickEvent, _, cx| {
-                // Space ticks the row, which its key handler has done by now.
-                let space = matches!(event, ClickEvent::Keyboard(key) if key.button == KeyboardButton::Space);
-                if !space {
-                    tab.toggle(build, cx);
-                }
-            }))
-            .child(mark)
-            .child(name)
-            .children(date.map(|date| date.flex_none().w(dp(240.0))))
+            .when(open, |row| {
+                row.relative().child(
+                    div().absolute().left_0().top(dp(22.0)).bottom(dp(22.0)).w(dp(3.0)).rounded_full().bg(t.accent),
+                )
+            })
+            .on_click(cx.listener(move |tab, _: &ClickEvent, _, cx| tab.toggle(build, cx)))
+            .child(Tile::new(glyph(version), room).quiet(!reached))
+            .child(words)
             .child(trailing)
             .test_support()
             // Only the line has the focus, not the details below it, which can
@@ -203,12 +212,6 @@ impl VersionsTab {
                     // Enter on a button of the row belongs to the button.
                     cx.propagate();
                 }
-            }))
-            .on_key_down(cx.listener(move |tab, event: &KeyDownEvent, window, cx| {
-                if event.keystroke.key == "space" && tab.focus.is_focused(window) {
-                    cx.stop_propagation();
-                    tab.tick(build, window, cx);
-                }
             }));
 
         let reveal = (self.reveal == Some(build)).then(|| {
@@ -217,25 +220,15 @@ impl VersionsTab {
                 let _ = tab.update(cx, |tab, _| tab.reveal = None);
             })
         });
-        let row = div()
-            .group(group.clone())
+        div()
+            .group(group)
             .relative()
+            .w_full()
             // As a column, what is laid over the row starts at its top.
             .flex()
             .flex_col()
             .child(line)
-            .when(open, |row| row.child(self.version_details(version, cx)))
-            .children(reveal);
-
-        // Each row is its part of the one surface under all of them.
-        div()
-            .px(dp(4.))
-            .bg(t.surface)
-            .border_color(t.border)
-            .border_l_1()
-            .border_r_1()
-            .when(edges.first, |part| part.pt(dp(4.)).border_t_1().rounded_t(px(8.)))
-            .when(edges.last, |part| part.pb(dp(4.)).border_b_1().rounded_b(px(8.)))
-            .child(row)
+            .when(open, |row| row.child(self.version_details(version, room.text, cx)))
+            .children(reveal)
     }
 }

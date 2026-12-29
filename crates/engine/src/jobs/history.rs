@@ -67,6 +67,7 @@ pub(super) fn restore(record: JobRecord) -> Option<JobInfo> {
         kind: KINDS.iter().find(|(_, name)| *name == record.kind)?.0,
         subject: record.subject,
         collection: record.collection,
+        person: None,
         state,
         started: record.started,
         finished: Some(record.finished),

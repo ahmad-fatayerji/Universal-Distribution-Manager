@@ -462,13 +462,8 @@ impl VersionGraph {
         if a == b {
             return Relationship::Same;
         }
-        for basis in [RelationBasis::ReleaseHistory, RelationBasis::Person] {
-            if self.path(a, b, basis).is_some() {
-                return Relationship::Newer(basis);
-            }
-            if self.path(b, a, basis).is_some() {
-                return Relationship::Older(basis);
-            }
+        if let Some((order, _)) = self.order(a, b) {
+            return order;
         }
         match self.unordered(a, b).next().map(|r| r.kind) {
             Some(RelationKind::Alternative) => Relationship::Alternative,
@@ -476,6 +471,15 @@ impl VersionGraph {
             None if self.have_common_ancestor(a, b) => Relationship::Divergent,
             None => Relationship::Unknown,
         }
+    }
+
+    /// Which of the two is newer, where that is known, with the statements that
+    /// say so.
+    pub fn order(&self, a: BuildId, b: BuildId) -> Option<(Relationship, Vec<BuildRelation>)> {
+        [RelationBasis::ReleaseHistory, RelationBasis::Person].into_iter().find_map(|basis| {
+            let newer = self.path(a, b, basis).map(|steps| (Relationship::Newer(basis), steps));
+            newer.or_else(|| self.path(b, a, basis).map(|steps| (Relationship::Older(basis), steps)))
+        })
     }
 
     /// The relations with this subject, in the order they were added.

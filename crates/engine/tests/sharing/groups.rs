@@ -1,6 +1,6 @@
-use udm_api::{Audience, Backend, ConnectionState, FollowMode, Following, LinkTarget, Presence, Role};
-use udm_core::ErrorKind;
-use udm_engine::testing::{assert_folder, wait_for};
+use udm_api::{Audience, Backend, ConnectionState, Event, FollowMode, Following, JobState, LinkTarget, Presence, Role};
+use udm_core::{CollectionId, ErrorKind};
+use udm_engine::testing::{TestEngine, assert_folder, wait_for};
 
 use super::support::*;
 
@@ -68,6 +68,71 @@ fn a_group_has_roles_and_members_share_with_each_other() {
     assert!(
         member.engine.item(item).unwrap().versions.iter().all(|v| v.number.as_ref().is_none_or(|n| n.value != "1.2"))
     );
+}
+
+/// Waits for the signed release of a version. Its number alone can be here a
+/// moment earlier, as something that its publisher says.
+fn released(test: &TestEngine, item: CollectionId, number: &str) {
+    wait_for(&format!("the release of {number}"), || {
+        let mut known = test.engine.item(item).unwrap().versions.into_iter();
+        known.find(|v| v.channel.is_some() && v.number.as_ref().is_some_and(|n| n.value == number)).map(drop)
+    });
+}
+
+/// Members pass on what publishers sign, so a release can be here long before
+/// anybody who has the version.
+#[test]
+fn a_followed_version_is_told_of_or_installed_once_somebody_has_it() {
+    let (owner, mut publisher, mut member) = (person("Olga"), person("Pat"), person("Mia"));
+    let group = owner.engine.create_group("Crew").unwrap();
+    join(&owner, &publisher, group, Role::Publisher);
+    join(&owner, &member, group, Role::Member);
+    let to_group = || vec![Audience::Group { id: group, name: "Crew".into() }];
+    let mut content = game(110);
+    let item = owner.add(&owner.folder("Mod", &content));
+    share(&owner, item, to_group(), "1", &[]);
+    receive(&publisher, "Mod", &publisher.path("Mod"));
+    receive(&member, "Mod", &member.path("Mod"));
+
+    for (number, mode) in [("2", FollowMode::Notify), ("3", FollowMode::Install)] {
+        member.engine.follow(item, Following { publisher: id_of(&publisher), mode }).unwrap();
+        member.engine.close();
+        let before = current(&publisher, item).build;
+        content = patched(&content, 910 + before.0[0] as u64);
+        content.write_to(&publisher.path("Mod"));
+        share(&publisher, item, to_group(), number, &[before]);
+        released(&owner, item, number);
+        publisher.engine.close();
+
+        member.reopen();
+        let mut events = member.engine.subscribe();
+        released(&member, item, number);
+        // Waiting outlasts the app.
+        member.engine.close();
+        while let Ok(event) = events.try_recv() {
+            let in_vain = match &event {
+                Event::VersionOffered { .. } => true,
+                Event::JobChanged(job) => matches!(job.state, JobState::Failed(_)),
+                _ => false,
+            };
+            assert!(!in_vain, "nobody has it yet: {event:?}");
+        }
+        member.reopen();
+
+        let mut events = member.engine.subscribe();
+        publisher.reopen();
+        if mode == FollowMode::Install {
+            installed(&member, item, number);
+            assert_folder(&member.path("Mod"), &content);
+        } else {
+            wait_for("to be told", || {
+                let told = std::iter::from_fn(|| events.try_recv().ok());
+                told.filter(|e| matches!(e, Event::VersionOffered { from, .. } if from == "Pat")).count().checked_sub(1)
+            });
+            version(&member, item, number);
+            assert_eq!(current(&member, item).number.unwrap().value, "1");
+        }
+    }
 }
 
 #[test]

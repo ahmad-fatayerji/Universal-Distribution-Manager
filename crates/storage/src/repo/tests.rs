@@ -11,8 +11,8 @@ use udm_core::{
 
 use crate::retention::RetentionPolicy;
 use crate::{
-    Checkpoint, Collection, Database, Device, Following, Installation, JOB_HISTORY_LIMIT, JobRecord, SharedWith,
-    StoredRelease, VersionEvent,
+    Checkpoint, Collection, Database, Device, Following, Installation, JOB_HISTORY_LIMIT, JobRecord, SafetyCopy,
+    SharedWith, StoredRelease, VersionEvent,
 };
 
 fn database() -> (tempfile::TempDir, Database) {
@@ -56,13 +56,14 @@ fn collections_folders_and_their_state() {
         base_build: None,
         active_profile: None,
         applied_build: None,
+        given_build: None,
         last_scan: None,
         last_check: None,
     };
     db.save_installation(&installation).unwrap();
     let again = Installation { id: InstallationId::new(), ..installation.clone() };
     assert_eq!(db.save_installation(&again).unwrap_err().kind(), ErrorKind::Conflict);
-    db.set_installed_state(installation.id, Some(build(1)), None, Some(build(1))).unwrap();
+    db.set_installed_state(installation.id, Some(build(1)), None, Some(build(1)), None).unwrap();
     db.set_last_scan(installation.id, 10).unwrap();
     db.set_last_check(installation.id, 11).unwrap();
     let stored = db.installation_at(&installation.root).unwrap().unwrap();
@@ -70,7 +71,7 @@ fn collections_folders_and_their_state() {
     assert_eq!(db.installation(installation.id).unwrap().unwrap(), stored);
     assert_eq!(db.current_builds(id).unwrap(), [build(1)]);
     let foreign = db.create_profile(collection(&db), "other", &[]).unwrap();
-    let wrong = db.set_installed_state(installation.id, None, Some(foreign), None);
+    let wrong = db.set_installed_state(installation.id, None, Some(foreign), None, None);
     assert_eq!(wrong.unwrap_err().kind(), ErrorKind::NotFound);
 
     db.share_with(id, SharedWith::Friend(DeviceId([4; 32]))).unwrap();
@@ -103,6 +104,7 @@ fn folder(db: &Database, collection: CollectionId, root: PathBuf) -> Installatio
         base_build: None,
         active_profile: None,
         applied_build: None,
+        given_build: None,
         last_scan: None,
         last_check: None,
     };
@@ -127,7 +129,7 @@ fn a_folder_is_the_same_however_it_is_spelled() {
     assert!(db.installation_at(Path::new(r"\\?\UNC\SERVER\games\x")).unwrap().is_some());
 
     // Changing the registration leaves alone what is installed there.
-    db.set_installed_state(first.id, Some(build(1)), None, Some(build(2))).unwrap();
+    db.set_installed_state(first.id, Some(build(1)), None, Some(build(2)), None).unwrap();
     db.set_last_scan(first.id, 5).unwrap();
     db.save_installation(&Installation { root: r"D:\Överlord".into(), ..first.clone() }).unwrap();
     let stored = db.installation(first.id).unwrap().unwrap();
@@ -157,12 +159,24 @@ fn file_lists_go_when_nothing_needs_them() {
     db.record_version(b, builds[1], VersionEvent::Seen, 1).unwrap();
     db.keep_version(b, builds[2], false).unwrap();
     let root = folder(&db, a, r"C:\Games\X".into()).id;
-    db.set_installed_state(root, Some(builds[0]), None, Some(builds[3])).unwrap();
-    db.set_installed_state(root, Some(builds[0]), None, Some(builds[4])).unwrap();
+    db.set_installed_state(root, Some(builds[0]), None, Some(builds[3]), None).unwrap();
+    db.set_installed_state(root, Some(builds[0]), None, Some(builds[4]), None).unwrap();
     assert_eq!(there(), [true, true, true, false, true], "what was applied before is not needed any more");
-    db.set_installed_state(root, Some(builds[0]), None, Some(builds[0])).unwrap();
-    db.set_installed_state(root, Some(builds[1]), None, Some(builds[1])).unwrap();
+    db.set_installed_state(root, Some(builds[0]), None, Some(builds[0]), None).unwrap();
+    db.set_installed_state(root, Some(builds[1]), None, Some(builds[1]), None).unwrap();
     assert_eq!(there(), [true, true, true, false, false], "known versions keep theirs");
+    for n in [3, 4] {
+        db.put_manifest(&list(n)).unwrap();
+    }
+    db.set_installed_state(root, Some(builds[1]), None, Some(builds[3]), None).unwrap();
+    db.set_installed_state(root, Some(builds[1]), None, Some(builds[4]), Some(builds[3])).unwrap();
+    assert_eq!(there(), [true; 5], "applied before, and still what the add-ons gave");
+    assert_eq!(db.installation(root).unwrap().unwrap().given_build, Some(builds[3]));
+    db.set_installed_state(root, Some(builds[1]), None, Some(builds[4]), Some(builds[4])).unwrap();
+    assert_eq!(there(), [true, true, true, false, true]);
+    assert_eq!(db.installation(root).unwrap().unwrap().given_build, None, "only where it is something else");
+    db.put_manifest(&list(3)).unwrap();
+    db.set_installed_state(root, Some(builds[1]), None, Some(builds[4]), Some(builds[3])).unwrap();
     db.remove_collection(a).unwrap();
     assert_eq!(there(), [false, true, true, false, false]);
     assert!(db.build_totals(builds[0]).unwrap().is_none());
@@ -494,6 +508,7 @@ fn a_collection_goes_on_under_the_id_of_a_shared_one_with_everything_it_has() {
         base_build: None,
         active_profile: None,
         applied_build: None,
+        given_build: None,
         last_scan: None,
         last_check: None,
     };
@@ -516,7 +531,7 @@ fn a_collection_goes_on_under_the_id_of_a_shared_one_with_everything_it_has() {
     db.keep_version(old, build(1), true).unwrap();
     db.share_with(old, SharedWith::Friend(friend)).unwrap();
     let profile = db.create_profile(old, "with extras", &[]).unwrap();
-    db.set_installed_state(installation.id, Some(build(1)), Some(profile), Some(build(1))).unwrap();
+    db.set_installed_state(installation.id, Some(build(1)), Some(profile), Some(build(1)), None).unwrap();
 
     let blob = |bytes: &[u8]| udm_core::BlobRef { hash: udm_core::ContentHash::of(bytes), len: bytes.len() as u32 };
     let chunk = blob(b"kept bytes");
@@ -524,8 +539,18 @@ fn a_collection_goes_on_under_the_id_of_a_shared_one_with_everything_it_has() {
     store.set_owner_blobs(crate::Owner::Version { collection: old, build: build(1) }, &[chunk]).unwrap();
     store.set_owner_blobs(crate::Owner::ProfileOriginals(old), &[chunk]).unwrap();
 
+    db.set_keep_copy(old, true).unwrap();
+    let gathered = udm_core::TransactionId::new();
+    store.set_owner_blobs(crate::Owner::Transaction(gathered), &[chunk]).unwrap();
+    db.gather_safety_copy(old, build(1), gathered).unwrap();
+    assert!(db.finish_safety_copy(old, build(1)).unwrap());
+    db.gather_safety_copy(old, build(2), gathered).unwrap();
+
     db.change_collection_id(old, new).unwrap();
     assert!(db.collection(old).unwrap().is_none());
+    let gathering = Some((build(2), gathered));
+    let copy = SafetyCopy { keep: true, copied: Some(build(1)), before: None, gathering };
+    assert_eq!((db.safety_copy(old).unwrap(), db.safety_copy(new).unwrap()), (SafetyCopy::default(), copy));
     let moved = db.installations_of(new).unwrap();
     assert_eq!((moved[0].id, moved[0].active_profile), (installation.id, Some(profile)));
     let known = db.known_version(new, build(1)).unwrap().unwrap();
@@ -538,8 +563,10 @@ fn a_collection_goes_on_under_the_id_of_a_shared_one_with_everything_it_has() {
     let report = store.collect_garbage(false, &udm_core::OpContext::detached()).unwrap();
     assert_eq!(report.removed_chunks, 0, "the kept chunk still has its owners");
     let owners = [crate::Owner::Version { collection: new, build: build(1) }, crate::Owner::ProfileOriginals(new)];
-    assert!(store.freed_by_releasing(&owners).unwrap() > 0, "they belong to the new id now");
+    assert!(store.freed_by_releasing(&owners, &[]).unwrap() > 0, "they belong to the new id now");
 
+    db.withdraw_order_by(new, friend).unwrap();
+    assert_eq!(db.claims(new, build(1)).unwrap().len(), 3, "what versions are called has nothing to do with it");
     db.withdraw_statements_by(new, friend).unwrap();
     let left = db.claims(new, build(1)).unwrap();
     assert_eq!(left.len(), 2, "own statements and releases stay");

@@ -1,131 +1,115 @@
-//! The top of a folder's tab: its name, one muted line, *Create patch* and
-//! everything else in a menu. *Share* is beside it for those who have turned
-//! sharing on, and waits in the menu for everybody else.
+//! What stands beside the tab of a folder's page: the three parts, *Create patch*
+//! and everything else in a menu. The name in the tab turns into a field while the
+//! folder is renamed.
 
 use gpui_kit::assets::IconName as Icons;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Escape, InputEvent, InputState};
-use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu};
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use udm_api::{ItemDetail, ItemStatus, JobState, LibraryItem, PatchBase, PatchTarget, format};
+use udm_api::{FollowMode, Following, ItemDetail, ItemStatus, LibraryItem, PatchBase, PatchTarget, UpdateSource};
 
-use super::{ItemPage, keep, version_before, words};
+use super::{ItemPage, keep, own_files, version_before, words};
+use crate::flows::people;
 use crate::flows::pick::safe_name;
-use crate::nav::{self, Dialog, ItemTab, PatchSides};
-use crate::pages::actions::record_changes;
-use crate::panels::people::sharing_is_on;
-use crate::store::{perform, perform_then};
-use crate::theme::{TextRole as _, dp, tokens};
-use crate::ui::{self, ButtonExt as _, ConfirmSpec, confirm, menu_item, text_input};
+use crate::nav::{self, Dialog, ItemTab, PatchSides, Place, SettingsSection};
+use crate::pages::actions::{record_changes, remove_from_library};
+use crate::store::perform;
+use crate::theme::{dp, tokens};
+use crate::ui::menu::{MenuItem, MenuRow, commands, menu};
+use crate::ui::room::{Room, Step};
+use crate::ui::{self, ButtonExt as _, IconButton, Segmented, text_input};
 
 impl ItemPage {
-    /// The name, one muted line, the actions and the menu.
-    pub(super) fn header(&mut self, item: &LibraryItem, cx: &mut Context<Self>) -> Div {
-        let t = tokens(cx);
-        let renaming = self.rename.is_some();
-        let name = match &self.rename {
-            Some((input, _)) => self.rename_field(input, cx).into_any_element(),
-            None => div()
-                .id("page-title")
-                .role(Role::Heading)
-                .aria_level(1)
-                .aria_label(item.name.clone())
-                .line_clamp(2)
-                .text_ellipsis()
-                .text_page_title()
-                .child(item.name.clone())
-                .into_any_element(),
+    /// The sides of a patch of this folder, as far as they are certain.
+    pub fn sides(&self, cx: &App) -> PatchSides {
+        let idle = crate::app::store(cx).read(cx).item(self.id).is_some_and(|item| words::is_idle(&item.status));
+        self.detail.read(cx).ready().filter(|_| idle).map(|data| self.sides_of(data)).unwrap_or_default()
+    }
+
+    /// From the version before the installed one to that. After a launcher's update
+    /// that is not recorded yet, from what was recorded to what is there now.
+    fn sides_of(&self, data: &ItemDetail) -> PatchSides {
+        let item = data.item.id;
+        let version = |build| PatchBase::KnownVersion { item, build };
+        let Some(installed) = data.versions.iter().find(|version| version.is_current).map(|version| version.build)
+        else {
+            return PatchSides::default();
         };
-        let line = self.summary(item, cx);
-        let location = item.path.display().to_string();
-        let summary = div()
-            .id("summary")
-            .role(Role::Status)
-            .aria_label(format!("{line} · {location}"))
-            .flex()
-            .items_center()
-            .gap(dp(6.0))
-            .text_support()
-            .text_color(t.fg_muted)
-            .child(div().flex_none().child(format!("{line} ·")))
-            // A long path keeps both of its ends.
-            .child(div().min_w_0().truncate().text_ellipsis_middle().child(location));
-        let title = div().flex_1().min_w(dp(240.0)).child(name).child(summary);
-        let header = div().flex().flex_wrap().items_start().gap(dp(12.0)).child(title);
-        if renaming {
-            return header;
+        if data.changes.as_ref().is_some_and(|changes| changes.updated_by.is_some()) {
+            let now = PatchTarget::Folder(data.item.path.clone());
+            return PatchSides { from: Some(version(installed)), to: Some(now) };
         }
-        header.child(self.actions(item, cx))
+        let before = self.work.just_replaced().or_else(|| version_before(&data.versions).map(|version| version.build));
+        PatchSides { from: before.map(version), to: Some(PatchTarget::KnownVersion { item, build: installed }) }
     }
 
-    /// "V1.4.1 · 48 GB", and what is being done to the folder right now.
-    fn summary(&self, item: &LibraryItem, cx: &App) -> String {
-        let empty = self.detail.read(cx).ready().is_some_and(|data| words::is_still_empty(data));
-        if empty {
-            return "Nothing downloaded yet".into();
-        }
-        let version = item.version.as_ref().and_then(|v| v.title.clone()).unwrap_or_else(|| "Unknown version".into());
-        let mut line = format!("{version} · {}", format::bytes(item.size));
-        let store = crate::app::store(cx);
-        let store = store.read(cx);
-        // The first reading has its own notice.
-        let job = item.active_job.filter(|_| item.status != ItemStatus::Preparing).and_then(|job| store.job(job));
-        if let Some(job) = job
-            && let JobState::Running(live) | JobState::Paused(live) = &job.state
-        {
-            let done = live.overall.map(|done| format!(" {}", ui::percent(done))).unwrap_or_default();
-            line.push_str(&format!(" · {}{done}", ui::step_label(job.kind, live.progress.phase)));
-        }
-        line
-    }
-
-    fn actions(&self, item: &LibraryItem, cx: &mut Context<Self>) -> Div {
+    /// The parts, then *Create patch* and the menu.
+    pub(super) fn commands(
+        &mut self,
+        item: &LibraryItem,
+        room: &Room,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let t = tokens(cx);
-        let id = item.id;
         let data = self.detail.read(cx).ready();
         let empty = data.is_some_and(|data| words::is_still_empty(data));
         let idle = words::is_idle(&item.status) && !empty;
-        let sides = data.map(|data| patch_sides(data)).unwrap_or_default();
-        // The bar below has the main button while two versions are ticked, and
-        // a notice may have one of its own.
-        let unapplied = self.tab == ItemTab::Profiles
-            && data.is_some_and(|data| data.profiles.iter().any(|p| p.is_active && p.needs_apply));
-        let leads = item.status != ItemStatus::ChangedLocally
-            && !unapplied
-            && !self
-                .versions
-                .as_ref()
-                .is_some_and(|(versions, _)| self.tab == ItemTab::Versions && versions.read(cx).has_pair());
-        div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(dp(8.0))
-            .child(
-                Button::new("create-patch")
-                    .label("Create patch")
-                    .sized()
-                    .when(leads, |button| button.primary())
-                    .off(!idle, &t)
-                    .on_click(move |_, window, cx| nav::new_patch(sides.clone(), window, cx)),
-            )
-            .children(sharing_is_on(cx).then(|| {
-                Button::new("share")
-                    .label("Share")
-                    .accessibility_label("Share this folder")
-                    .sized()
-                    .off(!idle, &t)
-                    .on_click(move |_, window, cx| nav::open_dialog(Dialog::Share { item: id }, window, cx))
-            }))
-            .child(self.more_button(item, cx))
+        let sides = data.map(|data| self.sides_of(data)).unwrap_or_default();
+        let parts = if room.narrow() {
+            self.parts_menu(window, cx).into_any_element()
+        } else {
+            self.parts().into_any_element()
+        };
+        // With very little room it is in the menu.
+        let small = room.step == Step::Small;
+        let patch = (idle && small).then(|| sides.clone());
+        let create = (!small).then(|| {
+            let create = Button::new("create-patch").caption("Create patch").off(!idle, &t);
+            create.on_click(move |_, window, cx| nav::new_patch(sides.clone(), window, cx))
+        });
+        let more = self.more_button(item, patch, window, cx);
+        let both = div().flex().items_center().gap(dp(8.0)).children(create).child(more);
+        div().flex().flex_none().items_center().gap(dp(24.0)).child(parts).child(both)
+    }
+
+    fn parts(&self) -> Segmented {
+        let (id, parts) = (self.id, self.parts.clone());
+        Segmented::new("folder-parts", ItemTab::ALL.map(ItemTab::label), self.tab as usize, move |at, window, cx| {
+            if let Some(tab) = ItemTab::ALL.get(at) {
+                nav::go(Place::Folder { id, tab: *tab }, window, cx);
+                // Opening a place puts the focus on the page, and this is only
+                // another part of it. Deferred, as opening is.
+                let parts = parts.clone();
+                window.defer(cx, move |window, cx| parts.focus(window, cx));
+            }
+        })
+        .track_focus(&self.parts)
+    }
+
+    /// In a narrow window the parts are one button.
+    fn parts_menu(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let (id, current) = (self.id, self.tab);
+        let trigger = ui::dropdown("folder-part", current.label(), format!("Part: {}", current.label()), cx);
+        let entries = move |_: &mut App| {
+            ItemTab::ALL
+                .into_iter()
+                .map(|tab| {
+                    let go = move |window: &mut Window, cx: &mut App| {
+                        nav::go(Place::Folder { id, tab }, window, cx);
+                    };
+                    MenuRow::new(tab.label(), go).chosen(tab == current).into()
+                })
+                .collect()
+        };
+        div().w(dp(140.0)).child(menu("part-menu", trigger, entries, window, cx))
     }
 
     fn export_information(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         let id = self.id;
         let dialog = rfd::AsyncFileDialog::new()
             .set_parent(window)
-            .add_filter("Version information", &["udmlist"])
+            .add_filter("Version file", &["udmlist"])
             .set_file_name(format!("{}.udmlist", safe_name(name)));
         self.picking = Some(cx.spawn_in(window, async move |_, cx| {
             if let Some(file) = dialog.save_file().await {
@@ -164,138 +148,207 @@ impl ItemPage {
         }
         let id = self.id;
         self.rename = None;
+        self.resting.focus(window, cx);
         perform(window, cx, Some("Renamed"), move |b| b.rename_item(id, &name));
         cx.notify();
     }
 
-    fn cancel_rename(&mut self, cx: &mut Context<Self>) {
+    fn cancel_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.rename = None;
+        self.resting.focus(window, cx);
         cx.notify();
     }
 
-    fn rename_field(&self, input: &Entity<InputState>, cx: &mut Context<Self>) -> Div {
+    pub(super) fn rename_field(&self, cx: &mut Context<Self>) -> Div {
+        let Some((input, _)) = &self.rename else { return div() };
         let empty = input.read(cx).value().trim().is_empty();
         div()
             .flex()
-            .flex_wrap()
+            .flex_1()
             .items_center()
-            .gap(dp(8.0))
-            .pb(dp(4.0))
-            .on_action(cx.listener(|page, _: &Escape, _, cx| page.cancel_rename(cx)))
-            .child(div().flex_1().min_w(dp(200.0)).child(text_input(input, "Folder name", cx)))
+            .gap(dp(4.0))
+            .on_action(cx.listener(|page, _: &Escape, window, cx| page.cancel_rename(window, cx)))
+            .child(div().flex_1().min_w(dp(120.0)).child(text_input(input, "Folder name")))
+            // A folder without a name cannot be saved.
+            .children((!empty).then(|| {
+                IconButton::new("save-name", Icons::Check, "Save name")
+                    .tooltip("Save name (Enter)")
+                    .on_click(cx.listener(|page, _, window, cx| page.finish_rename(window, cx)))
+            }))
             .child(
-                Button::new("save-name")
-                    .primary()
-                    .label("Save name")
-                    .off(empty, &tokens(cx))
-                    .on_click(cx.listener(|page, _, window, cx| page.finish_rename(window, cx))),
-            )
-            .child(
-                Button::new("cancel-name")
-                    .label("Cancel")
-                    .on_click(cx.listener(|page, _, _, cx| page.cancel_rename(cx))),
+                IconButton::new("cancel-name", Icons::X, "Cancel")
+                    .tooltip("Cancel (Escape)")
+                    .on_click(cx.listener(|page, _, window, cx| page.cancel_rename(window, cx))),
             )
     }
 
-    fn more_button(&self, item: &LibraryItem, cx: &mut Context<Self>) -> impl IntoElement {
+    /// `patch` are the sides of a patch where the menu has *Create patch* too.
+    fn more_button(
+        &self,
+        item: &LibraryItem,
+        patch: Option<PatchSides>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let item = item.clone();
+        let copy = self.detail.read(cx).ready().map(|data| data.copy.clone());
         let kept = self.detail.read(cx).ready().map(|data| keep::Kept::of(data));
+        let following = self.detail.read(cx).ready().and_then(|data| data.following);
+        // Where only the program's own files differ, its piece does not offer it.
+        let detail = self.detail.read(cx).ready();
+        let restorable = detail.is_some_and(|data| own_files::is_own_writing(data) && keep::can_restore(data));
+        let publishers = publishers(self.detail.read(cx).ready().map(|data| data.as_ref()), item.id, cx);
         let page = cx.weak_entity();
-        Button::new("more")
+        let trigger = Button::new("more")
             .ghost()
             .icon(Icons::Ellipsis)
-            .h(dp(32.0))
-            .w(dp(32.0))
+            .size(dp(36.0))
             .px(dp(0.0))
+            .rounded(px(10.0))
             .accessibility_label("More actions")
-            .tooltip("More actions")
-            .dropdown_menu(move |menu, window, cx| overflow_menu(menu, &item, kept, page.clone(), window, cx))
+            .tooltip("More actions");
+        let entries = move |_: &mut App| {
+            let create = patch.clone().map(|sides| {
+                let create = move |window: &mut Window, cx: &mut App| nav::new_patch(sides.clone(), window, cx);
+                row(Icons::FilePlusCorner, "Create patch", create).into()
+            });
+            create
+                .into_iter()
+                .chain(entries(&item, copy.as_ref(), kept, restorable, &publishers, following, &page))
+                .collect()
+        };
+        commands("folder-menu", trigger, entries, window, cx).anchor(Anchor::TopRight)
     }
 }
 
-/// From the version before the installed one to that.
-fn patch_sides(data: &ItemDetail) -> PatchSides {
-    let item = data.item.id;
-    let installed = data.versions.iter().find(|version| version.is_current);
-    PatchSides {
-        from: version_before(&data.versions).map(|version| PatchBase::KnownVersion { item, build: version.build }),
-        to: installed.map(|version| PatchTarget::KnownVersion { item, build: version.build }),
+/// Somebody else who offers versions of a folder.
+type Publisher = (udm_api::DeviceId, String);
+
+/// Those who offer a version of this folder to this PC, or have one.
+fn publishers(data: Option<&ItemDetail>, item: udm_api::CollectionId, cx: &App) -> Vec<Publisher> {
+    if !crate::app::store(cx).read(cx).is_social() {
+        return Vec::new();
     }
+    let people = crate::app::store(cx).read(cx).people();
+    let offered = people.incoming.iter().filter(|offer| offer.item == item).map(|offer| &offer.from);
+    let held = data.into_iter().flat_map(|data| data.versions.iter().flat_map(|version| &version.peers));
+    let mut all: Vec<Publisher> = Vec::new();
+    for peer in offered.chain(held) {
+        if !all.iter().any(|(id, _)| *id == peer.id) {
+            all.push((peer.id, peer.name.clone()));
+        }
+    }
+    all
 }
 
-fn overflow_menu(
-    menu: PopupMenu,
+fn entries(
     item: &LibraryItem,
+    copy: Option<&udm_api::CopyState>,
     kept: Option<keep::Kept>,
-    page: WeakEntity<ItemPage>,
-    window: &mut Window,
-    cx: &mut Context<PopupMenu>,
-) -> PopupMenu {
+    restorable: bool,
+    publishers: &[Publisher],
+    following: Option<Following>,
+    page: &WeakEntity<ItemPage>,
+) -> Vec<MenuItem> {
     let id = item.id;
     let idle = words::is_idle(&item.status);
-    let name = item.name.clone();
-    let rename = page.clone();
-    let menu = menu
-        .item(menu_item("Rename…").on_click(move |_, window, cx| {
-            let _ = rename.update(cx, |page, cx| page.start_rename(window, cx));
-        }))
-        .item(menu_item("Open in Explorer").disabled(item.status == ItemStatus::Missing).on_click({
-            let path = item.path.clone();
-            move |_, _, cx| cx.reveal_path(&path)
-        }))
-        .separator()
-        .item(menu_item("Check files").disabled(!idle).on_click(move |_, window, cx| {
-            perform(window, cx, None, move |b| b.check_files(id));
-        }))
-        .item(menu_item("Keep as a new version…").disabled(!idle).on_click({
-            let item = item.clone();
-            move |_, window, cx| record_changes(&item, window, cx)
-        }))
-        .when(!sharing_is_on(cx), |menu| {
-            menu.item(menu_item("Share…").disabled(!idle).on_click(move |_, window, cx| {
-                nav::open_dialog(Dialog::Share { item: id }, window, cx);
-            }))
-        })
-        .item(menu_item("Export version information…").disabled(!idle).on_click({
-            let (page, name) = (page.clone(), name.clone());
-            move |_, window, cx| {
-                let _ = page.update(cx, |page, cx| page.export_information(&name, window, cx));
-            }
-        }))
-        .separator()
-        .map(|menu| match kept {
-            Some(kept) => {
-                menu.submenu("Keep previous versions", window, cx, move |menu, _, _| keep::menu(menu, id, kept))
-            }
-            None => menu,
-        })
-        .item(
-            menu_item("Free up space…")
-                .on_click(move |_, window, cx| nav::open_dialog(Dialog::cleanup(Some(id)), window, cx)),
-        )
-        .separator();
-    let path = item.path.display().to_string();
-    menu.item(menu_item("Remove from library…").on_click(move |_, window, cx| {
-        let spec = ConfirmSpec {
-            title: format!("Remove {name} from your library?").into(),
-            message: format!(
-                "The files in {path} stay exactly as they are. UDM only forgets this folder, its kept versions and \
-                 its version information."
-            )
-            .into(),
-            action: "Remove from library".into(),
-            destructive: true,
-        };
-        confirm(spec, window, cx, move |window, cx| {
-            perform_then(
-                window,
-                cx,
-                move |b| b.remove_item(id),
-                |(), window, cx| {
-                    crate::nav::report("Removed from your library. Your files were not touched.", window, cx);
-                    nav::close_tab(window, cx);
-                },
-            );
+    // A folder to receive into, before anything has come.
+    let empty = item.version.is_none() && item.file_count == 0;
+    let mut all: Vec<MenuItem> = Vec::new();
+    let path = item.path.clone();
+    let explorer = row(Icons::FolderOpen, "Open in Explorer", move |_, cx| cx.reveal_path(&path));
+    all.push(explorer.off(item.status == ItemStatus::Missing).into());
+    let renamed = page.clone();
+    let rename = row(Icons::Pencil, "Rename…", move |window, cx| {
+        let _ = renamed.update(cx, |page, cx| page.start_rename(window, cx));
+    });
+    all.extend([rename.into(), MenuItem::Line]);
+    let check = row(Icons::Check, "Check files", move |window, cx| {
+        perform(window, cx, None, move |b| b.check_files(id));
+    });
+    all.push(check.off(!idle).into());
+    let recorded = item.clone();
+    let record = match item.status == ItemStatus::ChangedLocally {
+        true => row(Icons::Save, "Keep as a new version…", move |window, cx| record_changes(&recorded, window, cx)),
+        // Nothing is known to have changed: it looks, and says so if that is true.
+        false => row(Icons::Save, "Keep as a new version", move |window, cx| {
+            perform(window, cx, None, move |b| b.scan(id));
+        }),
+    };
+    all.push(record.off(!idle).into());
+    if restorable && item.status == ItemStatus::ChangedLocally {
+        let restore = row(Icons::RotateCcw, "Restore files…", move |window, cx| {
+            nav::open_dialog(Dialog::Preview(UpdateSource::Restore { item: id }), window, cx)
         });
-    }))
+        all.push(restore.off(!idle).into());
+    }
+    let (saved, name) = (page.clone(), item.name.clone());
+    let save = row(Icons::FileText, "Save a version file…", move |window, cx| {
+        let _ = saved.update(cx, |page, cx| page.export_information(&name, window, cx));
+    });
+    all.extend([save.off(!idle).into(), MenuItem::Line]);
+    if let Some(row) = copy.and_then(|copy| keep::copy_row(item, copy)) {
+        all.extend([row.glyph(Icons::Copy).into(), MenuItem::Line]);
+    }
+    // Also for somebody alone: it is the way to the first friend.
+    let offer = row(Icons::Share2, "Offer to a friend…", move |window, cx| {
+        nav::go(Place::Offer { item: id, build: None, to: None }, window, cx);
+    });
+    all.push(offer.off(!idle || empty).into());
+    let folder = item.name.clone();
+    let follow = |publisher: &Publisher, name: String| {
+        let (publisher, folder) = (publisher.clone(), folder.clone());
+        let choices = move |_: &mut App| follow_choices(id, &folder, &publisher, following);
+        MenuItem::from(MenuRow::leading(name, choices).glyph(Icons::Bell))
+    };
+    if let [who] = publishers {
+        all.push(follow(who, format!("New versions from {}", who.1)));
+    } else if !publishers.is_empty() {
+        let each: Vec<MenuItem> = publishers.iter().map(|who| follow(who, who.1.clone())).collect();
+        let friends = move |_: &mut App| each.clone();
+        all.push(MenuRow::leading("New versions from friends", friends).glyph(Icons::Bell).into());
+    }
+    if let Some(kept) = kept {
+        let choices = move |_: &mut App| keep::choices(id, kept);
+        all.push(MenuRow::leading("Keep previous versions", choices).glyph(Icons::RotateCcwClock).into());
+    }
+    let free = row(Icons::HardDrive, "Free up space…", move |window, cx| {
+        nav::open_dialog(Dialog::cleanup(Some(id)), window, cx);
+    });
+    let apply = row(Icons::PackageOpen, "Apply a patch…", |window, cx| nav::apply_patch(None, window, cx));
+    let settings =
+        row(Icons::Settings, "Settings", |window, cx| nav::open_settings(SettingsSection::default(), window, cx));
+    let removed = item.clone();
+    let remove = row(Icons::X, "Remove from library…", move |window, cx| remove_from_library(&removed, window, cx));
+    all.extend([free.into(), MenuItem::Line, apply.value("Ctrl+O").into(), settings.value("Ctrl+,").into()]);
+    all.extend([MenuItem::Line, remove.into()]);
+    all
+}
+
+fn row(glyph: Icons, name: &'static str, act: impl Fn(&mut Window, &mut App) + 'static) -> MenuRow {
+    MenuRow::new(name, act).glyph(glyph)
+}
+
+/// A folder follows one person at a time.
+fn follow_choices(
+    id: udm_api::CollectionId,
+    folder: &str,
+    (publisher, who): &Publisher,
+    following: Option<Following>,
+) -> Vec<MenuItem> {
+    let now = following.filter(|f| f.publisher == *publisher).map_or(FollowMode::Off, |f| f.mode);
+    let choices = [
+        (FollowMode::Off, "Only show them"),
+        (FollowMode::Notify, "Tell me"),
+        (FollowMode::Install, "Install them automatically…"),
+    ];
+    let choice = |(mode, label): (FollowMode, &'static str)| {
+        let (publisher, who, folder) = (*publisher, who.clone(), folder.to_string());
+        let choose = move |window: &mut Window, cx: &mut App| match mode {
+            FollowMode::Install => people::ask_to_install(id, publisher, &who, &folder, window, cx),
+            _ => people::follow(id, Following { publisher, mode }, window, cx),
+        };
+        MenuItem::from(MenuRow::new(label, choose).chosen(now == mode))
+    };
+    choices.into_iter().map(choice).collect()
 }

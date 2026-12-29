@@ -1,0 +1,47 @@
+name: Dependencies
+
+on:
+  # New holes become known without anything changing here. (Schedules run on the
+  # default branch only.)
+  schedule:
+    - cron: '23 5 * * 1'
+  push:
+    branches: [main, develop, 'release/**']
+    paths: [Cargo.lock, '**/Cargo.toml', deny.toml, .github/workflows/dependencies.yml]
+  pull_request:
+    paths: [Cargo.lock, '**/Cargo.toml', deny.toml, .github/workflows/dependencies.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    name: Security holes, licences and sources
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install cargo-deny
+        env:
+          VERSION: 0.22.3
+          SHA256: f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c
+        run: |
+          name="cargo-deny-$VERSION-x86_64-unknown-linux-musl"
+          curl -sSfL -o "$RUNNER_TEMP/$name.tar.gz" \
+            "https://github.com/EmbarkStudios/cargo-deny/releases/download/$VERSION/$name.tar.gz"
+          echo "$SHA256  $RUNNER_TEMP/$name.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$name.tar.gz" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/$name" >> "$GITHUB_PATH"
+      - name: Check
+        run: |
+          set -o pipefail
+          if ! cargo deny --color never check advisories licenses sources 2>&1 | tee deny.log; then
+            { echo '## Something in the dependencies needs a look'; echo '```'
+              grep -E '^(error|advisories|licenses|sources)|ID:|Solution:' deny.log | head -60; echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          echo 'No known security holes; licences and sources are as they should be.' >> "$GITHUB_STEP_SUMMARY"

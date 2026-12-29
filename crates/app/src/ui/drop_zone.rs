@@ -14,7 +14,6 @@ type Dropped = Rc<dyn Fn(Vec<PathBuf>, &mut Window, &mut App)>;
 pub struct DropZone {
     id: ElementId,
     prompt: SharedString,
-    height: f32,
     actions: Vec<AnyElement>,
     on_drop: Dropped,
 }
@@ -25,13 +24,7 @@ impl DropZone {
         prompt: impl Into<SharedString>,
         on_drop: impl Fn(Vec<PathBuf>, &mut Window, &mut App) + 'static,
     ) -> Self {
-        Self { id: id.into(), prompt: prompt.into(), height: 128., actions: Vec::new(), on_drop: Rc::new(on_drop) }
-    }
-
-    /// At least that high, in design pixels.
-    pub fn height(mut self, height: f32) -> Self {
-        self.height = height;
-        self
+        Self { id: id.into(), prompt: prompt.into(), actions: Vec::new(), on_drop: Rc::new(on_drop) }
     }
 
     /// A button, or a button that opens a menu.
@@ -54,20 +47,20 @@ impl RenderOnce for DropZone {
             .items_center()
             .justify_center()
             .gap(dp(12.))
-            .min_h(dp(self.height))
+            .min_h(dp(128.))
             .p(dp(16.))
-            .rounded(px(8.))
+            .rounded(px(14.))
             .border_1()
             .border_dashed()
             .border_color(t.border_strong)
-            .drag_over::<ExternalPaths>(move |style, _, _, _| style.border_color(t.accent).bg(t.accent_soft))
+            .drag_over::<ExternalPaths>(move |style, _, _, _| style.border_color(t.fg).bg(t.tile))
             .on_drop(move |paths: &ExternalPaths, window, cx| {
                 // Not also a drop on the window.
                 cx.stop_propagation();
                 on_drop(paths.paths().to_vec(), window, cx);
             })
-            .child(div().text_support().text_color(t.fg_muted).child(self.prompt))
-            .child(div().flex().flex_wrap().justify_center().gap(dp(8.)).children(self.actions))
+            .child(div().text_body().text_color(t.fg_muted).child(self.prompt))
+            .child(div().flex().flex_wrap().justify_center().gap(dp(12.)).children(self.actions))
             .test_support()
     }
 }

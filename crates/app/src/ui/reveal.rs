@@ -1,6 +1,7 @@
 //! Bringing into view what has just opened, and showing that there is more
 //! below what can be seen.
 
+use gpui_kit::component::scroll::ScrollbarHandle;
 use gpui_kit::*;
 
 use crate::theme::{dp, tokens};
@@ -44,6 +45,30 @@ pub fn fade_when_more(content: impl IntoElement) -> impl IntoElement {
         let line = point(edge.left(), visible.bottom() - px(1.0));
         window.paint_quad(fill(Bounds::new(line, size(edge.size.width, px(1.0))), t.border));
     })
+}
+
+/// Lies over something that `scroll` moves and fades its ends into `ground` where
+/// it goes on, `height` high.
+pub fn fade_ends<S: ScrollbarHandle + Clone>(scroll: &S, ground: Hsla, height: f32) -> impl IntoElement + use<S> {
+    let scroll = scroll.clone();
+    let paint = move |bounds: Bounds<Pixels>, (): (), window: &mut Window, _: &mut App| {
+        let height = dp(height).to_pixels(window.rem_size()).min(bounds.size.height);
+        let mut fade = |top: Pixels, from: f32, to: f32| {
+            let edge = Bounds::new(point(bounds.left(), top), size(bounds.size.width, height));
+            let (from, to) = (ground.opacity(from), ground.opacity(to));
+            let colors = linear_gradient(180.0, linear_color_stop(from, 0.0), linear_color_stop(to, 1.0));
+            window.paint_quad(fill(edge, colors));
+        };
+        let moved = -scroll.offset().y;
+        let all = scroll.content_size().height - scroll.viewport_bounds().size.height;
+        if moved > px(1.0) {
+            fade(bounds.top(), 1.0, 0.0);
+        }
+        if all - moved > px(1.0) {
+            fade(bounds.bottom() - height, 0.0, 1.0);
+        }
+    };
+    canvas(|_, _, _| {}, paint).absolute().inset_0()
 }
 
 /// Calls `paint` with the bounds of the content and of what can be seen, in every

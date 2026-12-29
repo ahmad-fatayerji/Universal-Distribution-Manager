@@ -132,6 +132,21 @@ pub(super) fn create(engine: &Inner, identity: &Identity, name: &str) -> Result<
     Ok(group)
 }
 
+/// Forgets a group that only this device is in, with its history and what is
+/// shared with it.
+pub(super) fn remove(engine: &Inner, identity: &Identity, group: GroupId) -> Result<()> {
+    let mut logs = held(engine)?;
+    let stored = logs.iter().flatten().find(|(id, _)| **id == group).ok_or_else(unknown)?.1;
+    // Somebody may have accepted an invitation at this very moment.
+    if stored.log.state().members().keys().any(|member| *member != identity.device_id()) {
+        return Err(Error::new(ErrorKind::NotPossible, "somebody has joined this group in the meantime"));
+    }
+    // The founding hash first: a history without it is not read again.
+    book(engine).change(|records| _ = records.groups.remove(&group))?;
+    logs.get_or_insert_default().remove(&group);
+    engine.db.remove_group(group)
+}
+
 /// Runs a change of this device on a group's log and stores what it added.
 fn change<T>(engine: &Inner, group: GroupId, work: impl FnOnce(&mut GroupLog) -> Result<T>) -> Result<T> {
     let mut logs = held(engine)?;

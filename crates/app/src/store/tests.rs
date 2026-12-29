@@ -167,3 +167,33 @@ fn progress_goes_back_only_with_a_new_phase() {
     keep_progress(&shown, &mut next);
     assert_eq!((done(&next), whole(&next)), (0, Some(0.6)));
 }
+
+#[gpui_kit::test]
+async fn friends_are_spoken_of_only_where_there_are_some(cx: &mut TestAppContext) {
+    let social = |cx: &mut TestAppContext, store: &Entity<AppStore>| store.read_with(cx, |store, _| store.is_social());
+    let (_, private) = open(cx, DemoState::Private);
+    assert!(!social(cx, &private), "sharing is off");
+    let (_, crowd) = open(cx, DemoState::Full);
+    assert!(social(cx, &crowd));
+    crowd.read_with(cx, |store, _| {
+        let people = store.people();
+        assert!(!people.friends.is_empty() && !people.groups.is_empty() && !people.offers.is_empty());
+        let one = &people.friends[0];
+        assert!(!people.others(one.id).any(|name| name == one.name));
+    });
+
+    let (backend, alone) = open(cx, DemoState::Alone);
+    let (news, _subscription) = count(cx, &alone, |event| matches!(event, StoreEvent::People));
+    assert!(!social(cx, &alone));
+    // Read again without anybody in it, which is no news to any page.
+    alone.update(cx, |store, cx| store.reload(cx));
+    cx.run_until_parked();
+    assert_eq!(*news.borrow(), 0);
+    let invitation = backend.create_invitation(None, udm_api::Role::Member).expect("made");
+    cx.run_until_parked();
+    assert!(social(cx, &alone), "somebody may come");
+    assert!(*news.borrow() > 0);
+    backend.withdraw_invitation(invitation.id).expect("open");
+    cx.run_until_parked();
+    assert!(!social(cx, &alone));
+}

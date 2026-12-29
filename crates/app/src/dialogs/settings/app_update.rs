@@ -1,7 +1,6 @@
 //! Updates of the app itself: which version this is, whether there is another,
 //! and getting it.
 
-use gpui_kit::component::Disableable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::live_region::LiveRegion;
 use gpui_kit::*;
@@ -11,11 +10,12 @@ use udm_api::{
 };
 
 use super::choices::choices;
-use super::rows::{group, row};
+use super::rows::{group, row, toggle};
 use super::{change, current};
 use crate::store::{JobWatch, Loadable, Loaded, StoreEvent, run_in};
 use crate::theme::{TextRole as _, dp, tokens};
-use crate::ui::{ButtonExt as _, CHANNELS, ErrorNotice, JobProgressBar, SkeletonRows, local_day};
+use crate::ui::seam::SmallSeam;
+use crate::ui::{ButtonExt as _, ErrorNotice, SkeletonRows, local_day};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Work {
@@ -117,7 +117,7 @@ impl AppUpdate {
         let (headline, text, notes) = match &status.state {
             AppUpdateState::NotConfigured => (format!("Version {current}"), "This build is not updated.".into(), None),
             AppUpdateState::UpToDate => (
-                format!("Version {current} is the latest"),
+                "UDM is up to date".into(),
                 match status.last_checked.map(local_day) {
                     Some(date) => format!("Last checked {date}."),
                     None => "Not checked yet.".into(),
@@ -131,7 +131,7 @@ impl AppUpdate {
             ),
             AppUpdateState::ReadyToInstall { version, notes } => (
                 format!("Version {version} is ready"),
-                format!("It is installed when you close the app. Until then you have version {current}."),
+                format!("It is installed when you quit UDM. Until then you have version {current}."),
                 Some(notes),
             ),
         };
@@ -147,32 +147,35 @@ impl AppUpdate {
         };
         let download = (working == Some(Work::Install)).then(|| {
             let done = share(job);
+            let words = |text: AnyElement| div().text_support().text_color(t.fg_muted).child(text);
             div()
                 .flex()
-                .flex_col()
-                .gap(dp(6.0))
-                .child(
-                    div()
-                        .flex()
-                        .justify_between()
-                        .text_support()
-                        .text_color(t.fg_muted)
-                        .child(LiveRegion::new("app-update-loading", "Downloading the update"))
-                        .child(div().tabular().child(format!("{}%", (done * 100.0) as u32))),
-                )
-                .child(JobProgressBar::new("app-progress", Some(done)))
+                .items_center()
+                .gap(dp(12.0))
+                .child(words(LiveRegion::new("app-update-loading", "Downloading the update").into_any_element()))
+                .child(div().flex_1())
+                .child(SmallSeam::new("app-progress", Some(done), "The update of UDM"))
+                .child(words(format!("{}%", (done * 100.0) as u32).into_any_element()).tabular().min_w(dp(36.0)))
         });
         let install = matches!(status.state, AppUpdateState::Available { .. }).then(|| {
             Button::new("install-app")
                 .primary()
-                .label("Download and install")
-                .off(busy, &tokens(cx))
+                .caption("Download and install")
+                .main_off(busy, &tokens(cx))
                 .on_click(cx.listener(|update, _, window, cx| update.start(Work::Install, window, cx)))
+        });
+        // Closing leaves UDM in the tray, perhaps for weeks.
+        let quit = matches!(status.state, AppUpdateState::ReadyToInstall { .. }).then(|| {
+            Button::new("quit-and-install")
+                .primary()
+                .caption("Quit and install")
+                .main_off(busy, &tokens(cx))
+                .on_click(|_, window, cx| crate::nav::quit(window, cx))
         });
         let check = (!matches!(status.state, AppUpdateState::NotConfigured)).then(|| {
             Button::new("check-app")
-                .label("Check now")
-                .disabled(busy)
+                .caption("Check now")
+                .off(busy, &tokens(cx))
                 .on_click(cx.listener(|update, _, window, cx| update.start(Work::Check, window, cx)))
         });
         div()
@@ -195,7 +198,7 @@ impl AppUpdate {
                             .child(div().text_body().font_weight(FontWeight::MEDIUM).child(headline))
                             .child(div().text_support().text_color(t.fg_muted).child(line)),
                     )
-                    .child(div().flex().flex_none().gap(dp(8.0)).children(check).children(install)),
+                    .child(div().flex().flex_none().gap(dp(8.0)).children(check).children(install).children(quit)),
             )
             .children(notes.filter(|notes| !notes.is_empty()).map(|notes| {
                 div()
@@ -206,7 +209,7 @@ impl AppUpdate {
             .into_any_element()
     }
 
-    fn choices(settings: &Settings, cx: &App) -> [AnyElement; 2] {
+    fn choices(settings: &Settings, early: bool, cx: &App) -> [AnyElement; 2] {
         let policies = [
             (AppUpdatePolicy::Notify, "Tell me"),
             (AppUpdatePolicy::Download, "Download it"),
@@ -215,15 +218,19 @@ impl AppUpdate {
         let policy = choices("When there is an update", &policies, settings.app_updates, |value, _, cx| {
             change(cx, |settings| settings.app_updates = value)
         });
-        let help =
-            (settings.app_updates == AppUpdatePolicy::Download).then(|| "Installed when you close the app.".into());
-        let channel = choices("Channel", &CHANNELS, settings.app_channel, |value, _, cx| {
-            change(cx, |settings| settings.app_channel = value)
+        let help = (settings.app_updates == AppUpdatePolicy::Download).then(|| "Installed when you quit UDM.".into());
+        // There are three channels, but only one question: finished versions, or what
+        // comes next as well. Until somebody answers it, it is as the running version
+        // has it.
+        let follows = settings.app_channel.map_or(early, |channel| channel != Channel::Stable);
+        let early = toggle("Get early versions", follows, |on, _, cx| {
+            let channel = if on { Channel::Development } else { Channel::Stable };
+            change(cx, |settings| settings.app_channel = Some(channel))
         });
-        let risk = (settings.app_channel != Channel::Stable).then(|| "Newer, and can be less reliable.".into());
+        let risk = "For trying out what comes next. Can be less reliable.";
         [
+            row("Get early versions", Some(risk.into()), early, cx).into_any_element(),
             row("When there is an update", help, policy, cx).into_any_element(),
-            row("Channel", risk, channel, cx).into_any_element(),
         ]
     }
 }
@@ -245,7 +252,7 @@ impl Render for AppUpdate {
         let mut content = vec![self.state_row(&status, cx)];
         // Without updates there is nothing to choose.
         if let Some(settings) = current(cx).filter(|_| status.state != AppUpdateState::NotConfigured) {
-            content.extend(Self::choices(&settings, cx));
+            content.extend(Self::choices(&settings, status.early, cx));
         }
         let failure = self.failure.clone().map(|(work, failure)| {
             let update = cx.entity().downgrade();

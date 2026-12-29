@@ -4,18 +4,18 @@ use std::path::PathBuf;
 
 use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{InputEvent, InputState};
-use gpui_kit::component::menu::DropdownMenu as _;
 use gpui_kit::*;
-use udm_api::{MyDevice, Preset, Settings};
+use udm_api::{MyDevice, Settings};
 
 use super::choices::{choices, is_done};
 use super::model::parse_relay;
 use super::rows::{checked, group, row, toggle};
 use super::{change, current};
-use crate::pages::new_patch::PRESETS;
+use crate::pages::new_patch::{PRESETS, preset_words};
 use crate::store::{Loaded, StoreEvent, perform};
-use crate::theme::dp;
-use crate::ui::{SkeletonRows, menu_item, text_input};
+use crate::theme::{dp, tokens};
+use crate::ui::menu::{MenuRow, menu};
+use crate::ui::{ButtonExt as _, SkeletonRows, dropdown, text_input};
 
 /// In KiB.
 const DEFAULT_BLOCK: u32 = 64;
@@ -103,11 +103,11 @@ impl AdvancedSettings {
             row("Connect through a server when needed", Some(help.into()), relays, cx).into_any_element(),
         ];
         if settings.use_relays {
-            let field = div().w(dp(240.0)).child(text_input(&self.relay.input, "A server of your own", cx));
+            let field = div().w(dp(240.0)).child(text_input(&self.relay.input, "A server of your own"));
             let row = row("A server of your own", None, field, cx);
             rows.push(checked(row, self.relay.problem, cx));
         }
-        group(Some("Connection"), rows, cx)
+        group(None, rows, cx).border_t_1().border_color(tokens(cx).border)
     }
 
     /// Asks where to save, then writes the file.
@@ -126,35 +126,27 @@ impl AdvancedSettings {
         }));
     }
 
-    fn comparing(&self, settings: &Settings, cx: &App) -> Div {
-        let help = match settings.preset {
-            Preset::Fast => Some("Less work for this PC, downloads can be larger."),
-            Preset::Balanced => None,
-            Preset::MaximumSavings => Some("Takes much longer to transfer less."),
-        };
+    fn comparing(&self, settings: &Settings, window: &mut Window, cx: &mut App) -> Div {
+        let help = preset_words(settings.preset);
         let preset = choices("Speed or size", &PRESETS, settings.preset, |value, _, cx| {
             change(cx, |settings| settings.preset = value)
         });
         let current = settings.block_kib;
-        let choose = Button::new("block-size")
-            .label(block_words(current))
-            .accessibility_label(format!("Block size: {}", block_words(current)))
-            .dropdown_caret(true)
-            .dropdown_menu(move |mut menu, _, _| {
-                for size in BLOCKS {
-                    menu = menu.item(
-                        menu_item(block_words(size))
-                            .checked(size == current)
-                            .on_click(move |_, _, cx| change(cx, |settings| settings.block_kib = size)),
-                    );
-                }
-                menu
-            });
+        let shown = block_words(current);
+        let trigger = dropdown("block-size", shown.clone(), format!("Block size: {shown}"), cx);
+        let sizes = move |_: &mut App| {
+            let row = |size: u32| {
+                let choose = move |_: &mut Window, cx: &mut App| change(cx, |settings| settings.block_kib = size);
+                MenuRow::new(block_words(size), choose).chosen(size == current).into()
+            };
+            BLOCKS.map(row).into()
+        };
+        let choose = menu("block-sizes", trigger, sizes, window, cx);
         let warning = (current != DEFAULT_BLOCK).then(|| "Another size can make downloads larger.".into());
         group(
-            Some("Comparing files"),
+            None,
             [
-                row("Speed or size", help.map(Into::into), preset, cx).into_any_element(),
+                row("Speed or size", Some(help.into()), preset, cx).into_any_element(),
                 row("Block size", warning, choose, cx).into_any_element(),
             ],
             cx,
@@ -163,7 +155,7 @@ impl AdvancedSettings {
 
     fn diagnostics(&self, cx: &mut Context<Self>) -> Div {
         let button = Button::new("export-diagnostics")
-            .label("Export diagnostics…")
+            .caption("Export diagnostics…")
             .on_click(cx.listener(|page, _, window, cx| page.export(window, cx)));
         let help = "Folder places, names and keys are left out.";
         let export = row("File for somebody who helps you", Some(help.into()), button, cx).into_any_element();
@@ -171,18 +163,17 @@ impl AdvancedSettings {
             let id = me.id.to_string();
             row("ID of this PC", Some(id.into()), div(), cx).into_any_element()
         });
-        group(Some("Diagnostics"), std::iter::once(export).chain(id), cx)
+        group(None, std::iter::once(export).chain(id), cx).border_t_1().border_color(tokens(cx).border)
     }
 }
 
 impl Render for AdvancedSettings {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(settings) = current(cx) else { return SkeletonRows::new(4).into_any_element() };
         div()
             .flex()
             .flex_col()
-            .gap(dp(24.0))
-            .child(self.comparing(&settings, cx))
+            .child(self.comparing(&settings, window, cx))
             .child(self.connection(&settings, cx))
             .child(self.diagnostics(cx))
             .into_any_element()

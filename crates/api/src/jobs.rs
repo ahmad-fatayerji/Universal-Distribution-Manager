@@ -18,6 +18,8 @@ pub enum JobKind {
     ImportPackage,
     Share,
     CleanUp,
+    /// Making or completing the safety copy of an item.
+    KeepCopy,
     Recovery,
     Invitation,
     Export,
@@ -38,6 +40,8 @@ pub struct JobInfo {
     /// What it is about, e.g. the item's name. Not a sentence.
     pub subject: String,
     pub collection: Option<CollectionId>,
+    /// Whom an upload sends to.
+    pub person: Option<PeerRef>,
     pub state: JobState,
     pub started: UnixTime,
     pub finished: Option<UnixTime>,
@@ -104,6 +108,8 @@ pub enum JobOutcome {
     ImportPreview(Box<ImportPreview>),
     PackageImported(PackageId),
     Exported(PathBuf),
+    /// The safety copy now holds all of this version.
+    CopyKept(VersionLabel),
     CleanedUp {
         freed_bytes: u64,
     },

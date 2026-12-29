@@ -28,6 +28,18 @@ fn parse_palette(bytes: &[u8]) -> Option<AccentPalette> {
     Some(palette)
 }
 
+/// Seven colours as hex, separated by commas, from Light3 to Dark3.
+#[cfg(feature = "driver")]
+fn palette_of(text: &str) -> Option<AccentPalette> {
+    let mut colors = text.split(',').map(|one| u32::from_str_radix(one.trim(), 16).ok());
+    let mut palette = [[0; 3]; 7];
+    for color in &mut palette {
+        let [_, red, green, blue] = colors.next()??.to_be_bytes();
+        *color = [red, green, blue];
+    }
+    Some(palette)
+}
+
 #[cfg(windows)]
 mod windows_values {
     use std::ffi::c_void;
@@ -114,7 +126,11 @@ mod windows_values {
 pub fn read() -> System {
     #[cfg(windows)]
     {
-        System { accent: windows_values::palette(), reduce_motion: !windows_values::animations() }
+        let accent = windows_values::palette();
+        // Pictures with other colours than those of this computer.
+        #[cfg(feature = "driver")]
+        let accent = std::env::var("UDM_ACCENT").ok().and_then(|text| palette_of(&text)).or(accent);
+        System { accent, reduce_motion: !windows_values::animations() }
     }
     #[cfg(not(windows))]
     {

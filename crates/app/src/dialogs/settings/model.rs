@@ -110,6 +110,9 @@ pub struct FolderSpace {
     pub kept: u64,
     pub full_copies: u64,
     pub addons: u64,
+    /// What the safety copy takes. The kept versions share most of that, and once
+    /// it is finished `kept` has it too.
+    pub copy: u64,
 }
 
 impl FolderSpace {
@@ -117,12 +120,19 @@ impl FolderSpace {
         (self.kept_versions > 0).then(|| format::plural(self.kept_versions.into(), "kept version", "kept versions"))
     }
 
-    /// "3 kept versions use 6.0 GB instead of 93 GB"
+    /// "3 kept versions use 6.0 GB instead of 93 GB", "64 GB copy"
     pub fn kept_words(&self) -> Option<String> {
+        let all = format::bytes(self.kept.max(self.copy));
         let verb = if self.kept_versions == 1 { "uses" } else { "use" };
-        self.versions().map(|versions| {
-            format!("{versions} {verb} {} instead of {}", format::bytes(self.kept), format::bytes(self.full_copies))
-        })
+        match (self.versions(), self.copy) {
+            (None, 0) => None,
+            (None, _) => Some(format!("{all} copy")),
+            (Some(versions), 0) => {
+                Some(format!("{versions} {verb} {all} instead of {}", format::bytes(self.full_copies)))
+            }
+            // As one number: nobody could take apart what they share.
+            (Some(versions), _) => Some(format!("{versions} and a copy use {all}")),
+        }
     }
 }
 
@@ -146,10 +156,13 @@ pub fn space(overview: &StorageOverview) -> Space {
     let sum = |field: fn(&ItemStorage) -> u64| overview.items.iter().map(field).fold(0, u64::saturating_add);
     let installed = sum(|item| item.installed_bytes);
     let kept = sum(|item| item.history_bytes);
+    // A copy shares what it can with the kept versions: what it takes beyond them
+    // is the app's as well.
+    let copies = sum(|item| item.copy_bytes.saturating_sub(item.history_bytes));
     // Version information and leftovers are the app's as well.
     let extra = [sum(|item| item.profile_bytes), overview.database_bytes, overview.temporary_bytes]
         .into_iter()
-        .fold(kept, u64::saturating_add);
+        .fold(kept.saturating_add(copies), u64::saturating_add);
     let mut folders: Vec<_> = overview
         .items
         .iter()
@@ -161,10 +174,11 @@ pub fn space(overview: &StorageOverview) -> Space {
             kept: item.history_bytes,
             full_copies: item.logical_history_bytes,
             addons: item.profile_bytes,
+            copy: item.copy_bytes,
         })
         .collect();
     folders.sort_by_cached_key(|folder| {
-        let extra = folder.kept.saturating_add(folder.addons);
+        let extra = folder.kept.max(folder.copy).saturating_add(folder.addons);
         (Reverse(extra), Reverse(folder.installed), folder.name.to_lowercase())
     });
     let used = overview.disk_total.saturating_sub(overview.disk_free);
@@ -229,6 +243,26 @@ mod tests {
     }
 
     #[test]
+    fn a_copy_counts_once_with_what_it_shares() {
+        let item = |history_bytes, copy_bytes, kept_versions| ItemStorage {
+            id: CollectionId::new(),
+            name: "a".into(),
+            installed_bytes: 100,
+            history_bytes,
+            profile_bytes: 0,
+            copy_bytes,
+            logical_history_bytes: 0,
+            kept_versions,
+        };
+        // The first is not finished, the last one is.
+        let items = vec![item(30, 100, 1), item(0, 7, 0), item(50, 40, 2)];
+        let space = space(&StorageOverview { items, ..StorageOverview::default() });
+        assert_eq!(space.extra, 30 + 70 + 7 + 50);
+        let words = space.folders.iter().map(|folder| folder.kept_words().unwrap_or_default()).collect::<Vec<_>>();
+        assert_eq!(words, ["1 kept version and a copy use 100 B", "2 kept versions and a copy use 50 B", "7 B copy"]);
+    }
+
+    #[test]
     fn space_adds_up_and_lists_the_biggest_first() {
         let item = |name: &str, history, kept_versions| ItemStorage {
             id: CollectionId::new(),
@@ -236,6 +270,7 @@ mod tests {
             installed_bytes: 100,
             history_bytes: history,
             profile_bytes: 0,
+            copy_bytes: 0,
             logical_history_bytes: history * 10,
             kept_versions,
         };

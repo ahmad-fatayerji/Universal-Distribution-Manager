@@ -13,15 +13,15 @@ use udm_core::package::{Package, PackageChange};
 use udm_core::scope::TrackedScope;
 use udm_core::version::MAX_NAME_CHARS;
 use udm_core::{
-    BlobRef, BlobSink, BlobSource, CollectionId, Error, ErrorKind, Manifest, OpContext, PackageId, Phase, Progress,
-    RelPath, Result, TransactionId,
+    BlobRef, BlobSink, BlobSource, CollectionId, Error, ErrorKind, FileEntry, Manifest, OpContext, PackageId, Phase,
+    Progress, RelPath, Result, TransactionId,
 };
 use udm_manifest::FolderBlobs;
 use udm_patch::PackageFile;
 use udm_storage::{Owner, OwnerSink};
 
 use super::{owner_of, package};
-use crate::items::record::base_from_scan;
+use crate::items::record::behind_add_ons;
 use crate::items::{self, ItemRecord, notes, paths};
 use crate::jobs::{self, JobContext, JobSpec, Step, Task};
 use crate::patches::lies_in;
@@ -271,12 +271,15 @@ fn from_folder(
     Ok(Read { package, content: Box::new(FolderBlobs::new(&folder, found)?) })
 }
 
-/// The base version with what the user changed in the item's folder. What
-/// add-ons that are on have put there is not a change, and neither are files
-/// that lay beside the version when it was installed.
+/// The base version with what the user changed in the item's folder, also in
+/// files of add-ons. What add-ons that are on have put there is not a change,
+/// and neither are files that lay beside the version when it was installed.
 fn own_changes(engine: &Inner, item: &ItemRecord, base: &Manifest, found: &Manifest) -> Result<Manifest> {
-    let Some(applied) = items::applied(engine, item)? else { return Ok(found.clone()) };
-    let mut changed = base_from_scan(found, &applied, base, &items::scope(engine, item)?)?;
+    let (Some(applied), Some(gave)) = (items::applied(engine, item)?, items::given(engine, item)?) else {
+        return Ok(found.clone());
+    };
+    let is_changed = |now: Option<&FileEntry>, brought: &FileEntry| now.is_none_or(|now| now.hash != brought.hash);
+    let mut changed = behind_add_ons(found, &gave, base, &items::scope(engine, item)?, is_changed)?;
     let beside = notes::own_files(engine, item.installation.id, applied.build_id());
     changed.files.retain(|file| !beside.contains(&file.path));
     Ok(changed)

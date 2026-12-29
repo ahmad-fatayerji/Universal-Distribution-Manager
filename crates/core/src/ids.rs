@@ -50,6 +50,10 @@ uuid_id!(
     PackageId
 );
 uuid_id!(
+    /// One offer of a version, to friends and groups.
+    OfferId
+);
+uuid_id!(
     /// A private sharing group.
     GroupId
 );
@@ -66,6 +70,12 @@ uuid_id!(
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct BuildId(pub [u8; 32]);
 bytes32_traits!(BuildId);
+
+/// An invitation made on this device: the hash of its secret, which is what
+/// may be kept and shown of it.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct InvitationId(pub [u8; 32]);
+bytes32_traits!(InvitationId);
 
 /// A device's Ed25519 public key.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]

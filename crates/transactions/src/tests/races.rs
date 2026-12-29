@@ -12,7 +12,8 @@ use udm_core::{BlobRef, BlobSource, CancelToken, ErrorKind, MemoryBlobs, OpConte
 use super::{Case, Version, faulty, rich_case, unlock};
 use crate::engine::{apply_in, resume_in};
 use crate::env::Env;
-use crate::{Apply, InterruptedStage, interrupted, restore, resume};
+use crate::journal::WorkDir;
+use crate::{Apply, InterruptedStage, interrupted, restore, resume, tidy};
 
 /// Runs `action` once, the first time the operation reports `phase`.
 fn at(phase: Phase, action: impl FnOnce() + Send + 'static) -> OpContext {
@@ -297,4 +298,47 @@ fn data_from_a_patch_is_announced_before_it_is_read() {
     crate::apply(Apply { blobs: &source, ..case.request(dir.path(), None) }, &OpContext::detached()).unwrap();
     case.assert_new(dir.path(), "applied");
     unlock(dir.path());
+}
+
+#[test]
+fn tidying_up_takes_nothing_from_somebody_who_holds_the_folder() {
+    let temp = tempfile::tempdir().unwrap();
+    let held = WorkDir::lock(temp.path()).unwrap();
+    assert_eq!(tidy(temp.path()).unwrap_err().kind(), ErrorKind::Busy);
+    assert!(temp.path().join(".udm/tx").is_dir() && temp.path().join(".udm/lock").is_file());
+    drop(held);
+    tidy(temp.path()).unwrap();
+    assert!(!temp.path().join(".udm").exists());
+}
+
+#[test]
+fn whoever_starts_while_another_tidies_up_gets_a_work_folder_or_is_told_it_is_busy() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let stop = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            while !stop.load(Ordering::Relaxed) {
+                // Refused while the other one holds it.
+                let _ = tidy(root);
+            }
+        });
+        // Ends the other thread also when an assertion fails.
+        let _stopping = Stopping(&stop);
+        for _ in 0..300 {
+            match WorkDir::lock(root) {
+                Ok(_held) => assert!(root.join(".udm/tx").is_dir(), "it is there for as long as it is held"),
+                // What Windows says of a file or folder that is just going.
+                Err(error) => assert!(matches!(error.kind(), ErrorKind::Busy | ErrorKind::PermissionDenied), "{error}"),
+            }
+        }
+    });
+}
+
+struct Stopping<'a>(&'a AtomicBool);
+
+impl Drop for Stopping<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
 }

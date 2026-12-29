@@ -14,6 +14,7 @@ pub enum Effect {
     Preview(Box<UpdateSource>),
     Install { preview: PreviewId, keep_previous: bool },
     Scan(CollectionId),
+    LeaveOut(CollectionId, Vec<String>),
     Check(CollectionId),
     Relocate(CollectionId, PathBuf),
     Recover(TransactionId),
@@ -28,6 +29,7 @@ pub enum Effect {
     AppCheck,
     AppInstall,
     Summary(InstallSummary),
+    KeepCopy(CollectionId),
     Nothing,
 }
 
@@ -61,6 +63,7 @@ fn phase(kind: JobKind, fraction: f32) -> (Phase, f32, f32) {
         JobKind::Preview => only(Phase::Planning),
         JobKind::CreatePatch => only(Phase::Compressing),
         JobKind::CleanUp => only(Phase::CleaningUp),
+        JobKind::KeepCopy => only(Phase::KeepingHistory),
         JobKind::Upload => only(Phase::Downloading),
         JobKind::Download | JobKind::AppUpdate if fraction < 0.8 => (Phase::Downloading, 0.0, 0.8),
         JobKind::Download | JobKind::AppUpdate => (Phase::Installing, 0.8, 1.0),
@@ -135,10 +138,14 @@ impl State {
                 state: JobState::Queued,
                 started: NOW + self.clock,
                 finished: None,
-                can_pause: matches!(kind, JobKind::Download | JobKind::Upload | JobKind::Scan | JobKind::Check),
+                can_pause: matches!(
+                    kind,
+                    JobKind::Download | JobKind::Upload | JobKind::Scan | JobKind::Check | JobKind::KeepCopy
+                ),
                 can_cancel: kind != JobKind::AppUpdate,
                 can_retry: false,
                 update: None,
+                person: None,
             },
             again: match effect {
                 Effect::Summary(_) | Effect::Nothing | Effect::Install { .. } => None,
@@ -168,6 +175,9 @@ impl State {
                 self.offer_something(events);
             }
         }
+        self.go_on_with_copies(seconds, events);
+        self.use_invitations(seconds, events);
+        self.tell_of_progress(seconds, events);
         let mut finished = Vec::new();
         for (index, job) in self.jobs.iter_mut().enumerate() {
             if !matches!(job.info.state, JobState::Running(_)) {
@@ -205,7 +215,7 @@ impl State {
         }
     }
 
-    /// Installs what `preview` says, and remembers it for the *Activity* panel.
+    /// Installs what `preview` says, and remembers it for *Activity*.
     pub fn start_install(
         &mut self,
         preview: &UpdatePreview,

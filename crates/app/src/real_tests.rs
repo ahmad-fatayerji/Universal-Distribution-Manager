@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use gpui_kit::test::{TestEventExt as _, TestQueryExt as _};
 use gpui_kit::{AppContext as _, MouseButton, TestAppContext, VisualTestContext};
 use udm_api::{
-    Backend as _, BuildId, CollectionId, CreatePatch, JobKind, JobOutcome, JobState, PatchBase, PatchSummary,
+    Backend as _, BuildId, CollectionId, CreatePatch, JobInfo, JobKind, JobOutcome, JobState, PatchBase, PatchSummary,
     PatchTarget, Preset, RetentionPolicy, UpdateSource,
 };
 use udm_core::Phase;
@@ -22,6 +22,7 @@ use crate::shell::{Start, View};
 use crate::testing::App;
 
 mod ends;
+mod launcher;
 mod sharing;
 mod space;
 
@@ -51,16 +52,33 @@ async fn open(cx: &mut TestAppContext, t: &TestEngine) -> Real {
     App::over(cx, t.engine.clone(), Start::default(), 1120.0, 900.0).await
 }
 
+/// Of each job. One that leaves the processor to others takes as long as they are busy:
+/// only standing still says that something is wrong.
+fn bytes_done(app: &Real) -> Vec<Option<u64>> {
+    let done = |job: JobInfo| match job.state {
+        JobState::Running(live) | JobState::Paused(live) => Some(live.progress.done_bytes),
+        _ => None,
+    };
+    app.backend.jobs().unwrap_or_default().into_iter().map(done).collect()
+}
+
 /// Lets the engine's threads work until `done` says so.
 #[track_caller]
 fn wait(app: &Real, cx: &mut TestAppContext, what: &str, mut done: impl FnMut(&Real, &mut TestAppContext) -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(60);
+    let end = Instant::now() + Duration::from_secs(900);
+    let (mut last, mut deadline) = (None, end);
     loop {
         cx.run_until_parked();
         if done(app, cx) {
             return;
         }
-        assert!(Instant::now() < deadline, "waited in vain for {what}: {:#?}", app.backend.jobs());
+        let bytes = bytes_done(app);
+        if Some(&bytes) != last.as_ref() {
+            (last, deadline) = (Some(bytes), end.min(Instant::now() + Duration::from_secs(180)));
+        }
+        if Instant::now() >= deadline {
+            panic!("waited in vain for {what}: {:?}\non screen: {:?}", app.backend.jobs(), app.labels(cx));
+        }
         std::thread::sleep(Duration::from_millis(10));
     }
 }
@@ -196,9 +214,9 @@ fn installed_build(t: &TestEngine, id: CollectionId) -> BuildId {
 
 /// Applies a patch to the folder that is shown on the *Apply a patch* page.
 fn apply(app: &Real, cx: &mut TestAppContext, patch: &Path) {
-    app.go(cx, Place::ApplyPatch { file: Some(patch.to_owned()) });
-    wait_for_button(app, cx, "Apply");
-    app.click(cx, "Apply");
+    app.go(cx, Place::ApplyPatch { file: Some(patch.to_owned()), folder: None });
+    wait_for_button(app, cx, "Apply patch");
+    app.click(cx, "Apply patch");
 }
 
 #[gpui_kit::test]
@@ -214,10 +232,10 @@ async fn a_patch_from_two_folders_is_made_and_applied_to_a_copy(cx: &mut TestApp
     let patch = patch_of(&app, cx);
     assert_eq!(patch.path.parent(), t.path("New").parent(), "next to the new folder");
 
-    app.go(cx, Place::ApplyPatch { file: Some(patch.path.clone()) });
-    app.drop_on(cx, "Drop a folder here", &[&copy.display().to_string()]);
-    wait_for_button(&app, cx, "Apply");
-    app.click(cx, "Apply");
+    app.go(cx, Place::ApplyPatch { file: Some(patch.path.clone()), folder: None });
+    app.drop_on(cx, "Choose folder", &[&copy.display().to_string()]);
+    wait_for_button(&app, cx, "Apply patch");
+    app.click(cx, "Apply patch");
     done(&app, cx, JobKind::InstallPatch);
     assert_folder(&copy, &v2());
 }
@@ -302,7 +320,11 @@ async fn an_add_on_is_made_from_changes_switched_on_and_off_again(cx: &mut TestA
     app.click(cx, "Apply changes…");
     wait_for_button(&app, cx, "Apply");
     app.click(cx, "Apply");
-    wait(&app, cx, "the original files", |_, _| Tree::read_from(&folder).0 == v1().0);
+    // Not looked at before both switches are over: files move until then.
+    wait(&app, cx, "the second switch", |app, _| {
+        let jobs = app.backend.jobs().expect("jobs");
+        jobs.iter().filter(|job| job.kind == JobKind::SwitchProfile && !job.state.is_active()).count() == 2
+    });
     assert_folder(&folder, &v1());
 }
 
@@ -363,8 +385,7 @@ async fn a_patch_saved_under_a_name_that_is_taken_gets_a_number(cx: &mut TestApp
     let Some(View::NewPatch(page)) = cx.read(|cx| app.shell.read(cx).view()) else { panic!("another page") };
     app.act(cx, |window, cx| page.update(cx, |page, cx| page.save_as(&taken, window, cx)));
     let free = taken.with_file_name("mine 2.udmpatch");
-    wait(&app, cx, "the free name", |app, cx| app.shows(cx, &format!("Save to {}", free.display())));
-    assert!(app.shows(cx, "That name is taken, and a patch never replaces a file. This one gets a number."));
+    wait(&app, cx, "the free name", |app, cx| app.shows(cx, "That name is taken, so this one gets a number."));
     app.click(cx, "Create patch");
     assert_eq!(patch_of(&app, cx).path, free);
     assert_eq!(std::fs::read(&taken).expect("still there"), b"keep me");
@@ -373,6 +394,8 @@ async fn a_patch_saved_under_a_name_that_is_taken_gets_a_number(cx: &mut TestApp
 #[gpui_kit::test]
 async fn closing_while_work_runs_asks_first(cx: &mut TestAppContext) {
     let app = App::open(cx, 900.0).await;
+    // Without a tray closing is quitting.
+    app.tray.gone.set(true);
     let (item, build) = app.version("V1.4.2");
     app.dialog(cx, Dialog::Preview(UpdateSource::Version { item, build }));
     app.advance(cx, 1.0);
@@ -385,12 +408,12 @@ async fn closing_while_work_runs_asks_first(cx: &mut TestAppContext) {
         closed
     };
     assert!(!close(cx));
-    assert!(app.shows(cx, "Close UDM"));
+    assert!(app.shows(cx, "Quit UDM"));
     app.press(cx, "enter");
     assert!(!app.has_dialog(cx), "Cancel has the focus");
     assert!(!close(cx));
     // By hand: the usual click draws again, and there is no window to draw then.
-    let button = app.find(cx, "Close UDM").expect("the way on");
+    let button = app.find(cx, "Quit UDM").expect("the way on");
     cx.update_window(app.window, |_, window, cx| {
         window.pointer_down(button.bounds().center(), MouseButton::Left, cx);
         window.pointer_up(button.bounds().center(), MouseButton::Left, cx);

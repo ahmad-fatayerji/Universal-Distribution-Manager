@@ -209,8 +209,8 @@ impl Files {
                 let count = self.shown.groups[group.index()].len();
                 let ticked = self.ticked_shown[group.index()];
                 let text = match self.choosable {
-                    true => format!("{} · {ticked} of {count}", group.label()),
-                    false => format!("{} · {count}", group.label()),
+                    true => format!("{}, {ticked} of {count}", group.label()),
+                    false => format!("{}, {count}", group.label()),
                 };
                 let content = div().text_body().font_weight(FontWeight::SEMIBOLD).child(text.clone());
                 (text, content, ticked == count, ticked > 0 && ticked < count)
@@ -223,9 +223,9 @@ impl Files {
                     _ => format::bytes(file.bytes),
                 };
                 let why = file.private.map(|why| match (file.group(), file.change) {
-                    (Group::Private, ImportChange::Added) => format!("Added · {why}"),
-                    (Group::Private, ImportChange::Replaced) => format!("Replaced · {why}"),
-                    (Group::Private, ImportChange::Removed) => format!("Removed · {why}"),
+                    (Group::Private, ImportChange::Added) => format!("Added. {why}"),
+                    (Group::Private, ImportChange::Replaced) => format!("Replaced. {why}"),
+                    (Group::Private, ImportChange::Removed) => format!("Removed. {why}"),
                     _ => why.to_string(),
                 });
                 let label = match &why {
@@ -282,7 +282,7 @@ impl Render for Files {
         let has_focus = self.focus.is_focused(window) && window.last_input_was_keyboard();
         // As high as it needs, and no lower while a search leaves less.
         let height = self.all_lines.min(if window_size(window).1 < 700.0 { 180.0 } else { 260.0 });
-        let search = (self.len() >= SEARCH_FROM).then(|| text_input(&self.search, "Search these files", cx));
+        let search = (self.len() >= SEARCH_FROM).then(|| text_input(&self.search, "Search these files"));
         let name = match self.choosable {
             true => "Files of the add-on. Arrows move, Space ticks.",
             false => "Files of the add-on",

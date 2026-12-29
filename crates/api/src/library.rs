@@ -49,12 +49,31 @@ pub enum ItemStatus {
 pub struct ItemDetail {
     pub item: LibraryItem,
     pub retention: RetentionPolicy,
+    pub copy: CopyState,
     /// The same list as [`Backend::versions`].
     pub versions: Vec<VersionInfo>,
     pub profiles: Vec<ProfileInfo>,
     pub shared_with: Vec<Audience>,
     pub following: Option<Following>,
     pub last_checked: Option<UnixTime>,
+    /// How the folder differs from the installed version. `None` while it does
+    /// not, or before a comparison has said how.
+    pub changes: Option<LocalChanges>,
+}
+
+/// What differs from the installed version, such as after a launcher update or
+/// because the program writes its settings and saves into its own folder.
+#[derive(Debug, Clone, Default)]
+pub struct LocalChanges {
+    /// Changed, added and removed files. The examples begin with those that
+    /// `leave_out` would not leave out, so if the first one is, all are.
+    pub files: ChangeList,
+    /// Up to three patterns to leave out, such as `users/**`. Only suggestions:
+    /// never programs or libraries, and never applied by themselves.
+    pub leave_out: Vec<String>,
+    /// The launcher, if it says that it has updated the program since the
+    /// version was recorded.
+    pub updated_by: Option<String>,
 }
 
 #[derive(Debug, Clone)]

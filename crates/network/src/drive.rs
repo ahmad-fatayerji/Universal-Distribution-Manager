@@ -37,6 +37,9 @@ const MAX_PAUSE: Duration = Duration::from_secs(10);
 /// The pause is also this many times as long as the answers of the last round
 /// took, which keeps them a small part of the traffic.
 const PAUSE_FACTOR: u32 = 10;
+/// But at least this many rounds fit into the time after which a download is
+/// given up, or slow answers would keep it from noticing what a peer gained.
+const ROUNDS_BEFORE_GIVING_UP: u32 = 4;
 /// How often a peer with too little to do looks for batches of others that are
 /// late.
 const IDLE_CHECK: Duration = Duration::from_millis(250);
@@ -165,7 +168,7 @@ async fn work(
             // The peer may gain blobs while we wait, for example because it is
             // downloading the same version.
             let now = Instant::now();
-            let at = *next_round.get_or_insert(now + pause.max(asking * PAUSE_FACTOR));
+            let at = *next_round.get_or_insert_with(|| now + round_pause(pause, asking, settings.stall_timeout));
             if now >= at {
                 job.schedule.lock().ask_again(peer);
                 (asking, next_round) = (Duration::ZERO, None);
@@ -218,6 +221,12 @@ async fn work(
     }
 }
 
+/// How long to wait before asking a peer again, if answering took `asking` in
+/// the last round.
+fn round_pause(pause: Duration, asking: Duration, stall_timeout: Duration) -> Duration {
+    pause.max((asking * PAUSE_FACTOR).min(stall_timeout / ROUNDS_BEFORE_GIVING_UP))
+}
+
 /// Asks the peer which of some blobs it has.
 async fn survey(
     job: Arc<Job>,
@@ -239,8 +248,7 @@ async fn survey(
         Response::NotAvailable => Vec::new(),
         other => return Err(client::unexpected(&other).into()),
     };
-    job.schedule.lock().offer(peer, &asked, covered, &bitmap);
-    job.news.notify_one();
+    job.offered(peer, &asked, covered, &bitmap);
     Ok(Done::Survey { elapsed: started.elapsed() })
 }
 
@@ -254,7 +262,7 @@ pub(crate) struct Batch {
 }
 
 impl Batch {
-    fn new(job: Arc<Job>, peer: usize, taken: crate::schedule::Taken) -> Self {
+    pub(crate) fn new(job: Arc<Job>, peer: usize, taken: crate::schedule::Taken) -> Self {
         let blobs = {
             let schedule = job.schedule.lock();
             taken.blobs.into_iter().map(|index| (index, schedule.blob(index))).collect()
@@ -299,4 +307,18 @@ async fn fetch(batch: Batch, link: Arc<Link>) -> std::result::Result<Done, Fault
     }
     .await;
     Ok(Done::Batch { connection: link.connection.stable_id(), elapsed: start.elapsed(), result })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn slow_answers_do_not_put_off_the_next_question_for_too_long() {
+        let seconds = Duration::from_secs;
+        let pause = |asking| round_pause(FIRST_PAUSE, asking, seconds(120));
+        assert_eq!(pause(Duration::from_millis(1)), FIRST_PAUSE);
+        assert_eq!(pause(seconds(2)), seconds(20));
+        assert_eq!(pause(seconds(200)), seconds(30));
+    }
 }

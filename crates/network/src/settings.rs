@@ -47,7 +47,8 @@ pub struct Settings {
     /// A request that makes no progress for this long is abandoned.
     pub request_timeout: Duration,
     /// A download that receives nothing for this long fails with
-    /// `MissingData`. Time spent paused does not count.
+    /// `MissingData`. Time spent paused, storing what arrived or asleep does not
+    /// count, and it begins anew when a peer turns up that has something.
     pub stall_timeout: Duration,
     /// Downloaded but not yet stored content, across the peers of one download.
     pub max_in_flight_bytes: u64,

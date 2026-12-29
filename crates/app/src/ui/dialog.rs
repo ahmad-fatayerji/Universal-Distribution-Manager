@@ -1,31 +1,47 @@
 //! What every dialog is made of, so that the flows and the dialogs about people
 //! and versions look alike.
 
+use gpui_kit::TestSupportExt as _;
 use gpui_kit::component::button::Button;
-use gpui_kit::component::dialog::Dialog;
+use gpui_kit::component::dialog::{Dialog, DialogEntrance};
 use gpui_kit::*;
 
 use crate::theme::{TextRole as _, dp, tokens};
+use crate::ui::room::Room;
 use crate::ui::{ErrorNotice, dialog_footer, explained_footer};
 
-/// The box of every dialog, as Veil's: in the middle of the window, 24 around
-/// what is in it. It closes with its own buttons and Escape, never by a click
-/// beside it, which would throw away what was typed.
-pub fn dialog_frame(dialog: Dialog, cx: &App) -> Dialog {
+/// The box of every dialog: in the middle of the window, over the dimmed page. A
+/// click beside it closes it, unless `holds_work` says that something typed or a
+/// running comparison would be lost with it.
+pub fn dialog_frame(dialog: Dialog, holds_work: bool, window: &Window, cx: &App) -> Dialog {
+    let t = tokens(cx);
+    let pad = dp(Room::of(window).pad);
     dialog
         .centered()
-        .overlay_closable(false)
+        // In place, and out the same way: the library's own way slides it down from the
+        // top edge.
+        .entrance(DialogEntrance::Fade)
+        .overlay_closable(!holds_work)
         .close_button(false)
-        .rounded(px(12.0))
-        .bg(tokens(cx).surface_raised)
-        .px(dp(24.0))
-        .pt(dp(20.0))
-        .pb(dp(24.0))
+        .rounded(px(14.0))
+        .bg(t.surface_raised)
+        .shadow(t.dialog_shadow())
+        .p(pad)
 }
 
 /// "Add folder", "Go back to V1.4.0"
-pub fn dialog_title(title: impl Into<SharedString>) -> Div {
-    div().flex_1().min_w_0().text_page_title().child(title.into())
+pub fn dialog_title(title: impl Into<SharedString>) -> impl IntoElement {
+    let title: SharedString = title.into();
+    div()
+        .id("dialog-title")
+        .role(Role::Heading)
+        .aria_level(1)
+        .aria_label(title.clone())
+        .flex_1()
+        .min_w_0()
+        .text_page_title()
+        .child(title)
+        .test_support()
 }
 
 /// The column of a dialog's body.

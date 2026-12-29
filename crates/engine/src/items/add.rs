@@ -180,6 +180,7 @@ pub(crate) fn register(engine: &Inner, wanted: Registration) -> Result<ItemRecor
             base_build: None,
             active_profile: None,
             applied_build: None,
+            given_build: None,
             last_scan: None,
             last_check: None,
         };
@@ -422,6 +423,7 @@ pub(crate) fn remove(engine: &Arc<Inner>, id: CollectionId) -> Result<()> {
         observe::watch(engine, &item);
         return Err(error);
     }
+    keeping::copy::stop(engine, id);
     notes::forget(engine, item.installation.id);
     engine.items.forget(id);
     engine.versions.forget_item(id);

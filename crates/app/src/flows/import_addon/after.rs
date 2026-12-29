@@ -1,5 +1,6 @@
 //! After the add-on is stored: putting it into a profile, switched off.
 
+use gpui_kit::assets::IconName;
 use gpui_kit::*;
 use udm_api::{Backend, CollectionId, JobOutcome, PackageId, ProfileId};
 
@@ -86,8 +87,9 @@ impl ImportAddonDialog {
                         let mut profiles = profiles;
                         profiles.sort_by_key(|profile| Some(profile.id) != wanted);
                         let new = format!("A new profile called {}", dialog.name.read(cx).value().trim());
-                        let names = profiles.iter().map(|profile| profile.name.clone()).chain([new]);
-                        let choices = names.map(Choice::new).collect();
+                        let new = Choice { glyph: Some(IconName::Plus), ..Choice::new(new) };
+                        let choices = profiles.iter().map(|profile| Choice::new(profile.name.clone()));
+                        let choices = choices.chain([new]).collect();
                         let list = cx.new(|cx| ChoiceList::new("Profiles", choices, window, cx));
                         dialog._chosen =
                             Some(cx.subscribe_in(&list, window, |dialog, _, chosen: &Chosen, window, cx| {

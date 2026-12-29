@@ -1,6 +1,7 @@
 //! What has to be known about a folder at the next start and is not in the
 //! database: whether it differed from the installed version when it was last
-//! compared, and which files beside that version are the user's own.
+//! compared and how, which files beside that version are the user's own, and which
+//! build the launcher had when the version was recorded.
 //!
 //! Files of the user's own that lay in the folder when a version was installed
 //! are not a change of that version. Each folder has one small file. It is
@@ -19,6 +20,9 @@ use crate::{Inner, files};
 /// More own files than this are not remembered; the folder then counts as
 /// changed.
 const MAX_OWN_FILES: usize = 100_000;
+/// Leaving out is rare; after more than this many times, the oldest is listed
+/// as a version again.
+const MAX_REPLACED: usize = 32;
 const MAX_BYTES: u64 = 64 * 1024 * 1024;
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -29,6 +33,43 @@ struct Notes {
     /// For the installed version and, while an update is being recorded, also
     /// for the next one.
     beside: Vec<Beside>,
+    /// What the last comparison found different from this applied build.
+    differs: Option<(BuildId, Changes)>,
+    /// The launcher's build number when this base version was recorded.
+    launcher: Option<(BuildId, u64)>,
+    /// The last time something was left out, so that it can be taken back.
+    left_out: Option<LeftOut>,
+    /// Builds that the recorded one stands for since files were left out, or
+    /// since that was taken back. They are not listed beside it.
+    replaced: Vec<BuildId>,
+}
+
+/// What was there before something was left out.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct LeftOut {
+    /// The patterns of then.
+    pub exclude: Vec<String>,
+    /// The base and the applied build of then, and what the add-ons had given.
+    pub before: (BuildId, BuildId),
+    pub gave: BuildId,
+    /// The base and applied build that leaving out recorded. Anything recorded
+    /// since makes it too late.
+    pub after: (BuildId, BuildId),
+    /// Set if that base was a version of its own already, which it is again if
+    /// this is taken back: whether it was pinned.
+    pub beside: Option<bool>,
+    /// Whether the base of then was pinned.
+    pub pinned: bool,
+}
+
+/// Files that are not as recorded.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Changes {
+    pub files: u64,
+    pub bytes: u64,
+    pub examples: Vec<RelPath>,
+    /// Patterns that would leave out what the program writes for itself.
+    pub leave_out: Vec<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -81,6 +122,40 @@ pub(crate) fn own_files(engine: &Inner, installation: InstallationId, applied: B
         .map_or_else(HashSet::new, |beside| beside.files.into_iter().collect())
 }
 
+/// What the last comparison with `applied` found different.
+pub(super) fn differs(engine: &Inner, installation: InstallationId, applied: BuildId) -> Option<Changes> {
+    read(engine, installation).differs.filter(|(build, _)| *build == applied).map(|(_, changes)| changes)
+}
+
+pub(super) fn set_differs(engine: &Inner, installation: InstallationId, differs: Option<(BuildId, Changes)>) {
+    let mut notes = read(engine, installation);
+    if notes.differs == differs {
+        return;
+    }
+    notes.differs = differs;
+    if let Err(error) = write(engine, installation, &notes) {
+        tracing::warn!(%error, "what differs in a folder is not remembered");
+    }
+}
+
+pub(super) fn launcher(engine: &Inner, installation: InstallationId, base: BuildId) -> Option<u64> {
+    read(engine, installation).launcher.filter(|(build, _)| *build == base).map(|(_, number)| number)
+}
+
+/// Notes the launcher's build for `base`. Unless it is to be `afresh`, what is
+/// known about that version stays: other add-ons do not record it anew.
+pub(super) fn set_launcher(engine: &Inner, installation: InstallationId, base: BuildId, number: u64, afresh: bool) {
+    let mut notes = read(engine, installation);
+    let known = notes.launcher.filter(|(build, _)| *build == base);
+    if known.is_some_and(|(_, was)| !afresh || was == number) {
+        return;
+    }
+    notes.launcher = Some((base, number));
+    if let Err(error) = write(engine, installation, &notes) {
+        tracing::warn!(%error, "the launcher's build of a folder is not remembered");
+    }
+}
+
 /// Whether the folder differed from `applied` when it was last compared.
 pub(super) fn was_changed(engine: &Inner, installation: InstallationId, applied: BuildId) -> bool {
     read(engine, installation).changed == Some(applied)
@@ -97,6 +172,42 @@ pub(super) fn set_changed(engine: &Inner, installation: InstallationId, applied:
     if let Err(error) = write(engine, installation, &notes) {
         tracing::warn!(%error, "whether a folder changed is not remembered");
     }
+}
+
+pub(super) fn left_out(engine: &Inner, installation: InstallationId) -> Option<LeftOut> {
+    read(engine, installation).left_out
+}
+
+pub(super) fn set_left_out(engine: &Inner, installation: InstallationId, left_out: Option<LeftOut>) -> Result<()> {
+    let mut notes = read(engine, installation);
+    if notes.left_out == left_out {
+        return Ok(());
+    }
+    notes.left_out = left_out;
+    write(engine, installation, &notes)
+}
+
+pub(super) fn replaced(engine: &Inner, installation: InstallationId) -> Vec<BuildId> {
+    read(engine, installation).replaced
+}
+
+/// From now on `new` stands for `old`, which is `beside` it as another version
+/// if it was that before. Call before that is recorded.
+pub(super) fn replace(
+    engine: &Inner,
+    installation: InstallationId,
+    old: BuildId,
+    new: BuildId,
+    beside: bool,
+) -> Result<()> {
+    let mut notes = read(engine, installation);
+    notes.replaced.retain(|build| *build != new && *build != old);
+    if old != new && !beside {
+        notes.replaced.push(old);
+        let excess = notes.replaced.len().saturating_sub(MAX_REPLACED);
+        notes.replaced.drain(..excess);
+    }
+    write(engine, installation, &notes)
 }
 
 pub(super) fn forget(engine: &Inner, installation: InstallationId) {

@@ -180,6 +180,9 @@ fn space_is_judged_by_what_is_asked_for_and_history_is_the_real_amount() {
     // Keeping is off by default for this folder, and still the amount is told.
     let single = find(&backend, "studio-reference.mkv").id;
     let build = backend.versions(single).unwrap()[1].build;
+    let with_copies = preview(&backend, UpdateSource::Version { item: single, build });
+    assert!(with_copies.keep_previous_default, "whoever wants copies wants to go back");
+    backend.set_keep_copy(single, false).unwrap();
     let older = preview(&backend, UpdateSource::Version { item: single, build });
     assert!(!older.keep_previous_default && older.disk.kept_history > 0);
     let restore = preview(&backend, UpdateSource::Restore { item: single });
@@ -214,7 +217,7 @@ fn a_check_finds_damage_that_nothing_else_shows() {
 fn a_share_and_an_invitation_can_fail_after_a_while() {
     let backend = demo();
     let kit = find(&backend, "Brand Design Kit").id;
-    let preview = backend.preview_share(kit).unwrap();
+    let preview = backend.preview_share(kit, None).unwrap();
     assert!(preview.shared_with.is_empty() && !preview.uploads_allowed);
     let request = ShareRequest {
         item: kit,
@@ -227,10 +230,10 @@ fn a_share_and_an_invitation_can_fail_after_a_while() {
     let id = backend.share(request.clone()).unwrap();
     backend.advance(2.0);
     assert!(matches!(job(&backend, id).state, JobState::Failed(_)));
-    assert!(backend.preview_share(kit).unwrap().shared_with.is_empty());
+    assert!(backend.preview_share(kit, None).unwrap().shared_with.is_empty());
     let again = backend.retry_job(id).unwrap();
     assert!(matches!(finished(&backend, again), JobState::Completed(_)));
-    let shared = backend.preview_share(kit).unwrap();
+    let shared = backend.preview_share(kit, None).unwrap();
     assert_eq!((shared.shared_with, shared.uploads_allowed), (request.audience, true));
 
     let id = backend.accept_invitation("udm1-lost").unwrap();
@@ -291,4 +294,15 @@ fn a_patch_may_lead_to_a_version_that_is_here_or_be_identical() {
         let refused = backend.create_patch(request).expect_err("its files are not here");
         assert_eq!(refused.kind(), ErrorKind::MissingData);
     }
+}
+
+#[test]
+fn there_is_a_world_without_sharing_and_one_without_friends() {
+    let private = DemoBackend::manual(DemoState::Private);
+    assert!(!private.settings().unwrap().sharing_enabled);
+    assert!(!private.library().unwrap().is_empty());
+    let alone = DemoBackend::manual(DemoState::Alone);
+    assert!(alone.settings().unwrap().sharing_enabled);
+    assert!(alone.friends().unwrap().is_empty() && alone.groups().unwrap().is_empty());
+    assert!(alone.library().unwrap().iter().all(|item| item.shared_with == 0));
 }

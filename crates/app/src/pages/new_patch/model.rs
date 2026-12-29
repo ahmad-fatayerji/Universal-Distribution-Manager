@@ -2,10 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use udm_api::{VersionInfo, format};
-
 use crate::flows::pick::safe_name;
-use crate::pages::item::date_line;
 
 /// The name offered for the patch file.
 pub fn file_name(name: &str, version: Option<&str>) -> String {
@@ -45,14 +42,9 @@ pub fn free_file(file: &Path) -> PathBuf {
     }
 }
 
-/// Under the name of a version: "Project Meridian · 48 GB". Without a name the
-/// date has to say which one of `all` it is.
-pub fn version_line(folder: &str, version: &VersionInfo, all: &[VersionInfo]) -> String {
-    let size = format::bytes(version.full_size);
-    match version.title {
-        Some(_) => format!("{folder} · {size}"),
-        None => format!("{folder} · {} · {size}", date_line(version, all)),
-    }
+/// The last part of a path, or the whole of it for a drive.
+pub fn file_title(path: &Path) -> String {
+    path.file_name().map_or_else(|| path.display().to_string(), |name| name.to_string_lossy().into_owned())
 }
 
 #[cfg(test)]

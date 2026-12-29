@@ -18,7 +18,8 @@ use udm_network::{BuildOffer, CollectionOffer, ConnectionState, Event, Relays, S
 #[test]
 fn two_devices_exchange_offers_a_manifest_and_blobs() {
     let publisher = Device::new(1);
-    let friend = Device::new(2);
+    // It takes this long to notice that somebody is gone.
+    let friend = Device::with(2, Settings { connect_timeout: Duration::from_secs(5), ..settings() });
     let tree = Tree::new()
         .file("game.exe", random_bytes(1, 300_000))
         .file("data/text.txt", "compressible ".repeat(20_000))
@@ -74,12 +75,19 @@ fn two_devices_exchange_offers_a_manifest_and_blobs() {
     assert_eq!((status.done_bytes, status.active_peers), (status.total_bytes, 0));
 
     assert_eq!(friend.node.sync(publisher.id(), vec![1, 2, 3]).unwrap(), [3, 2, 1]);
+    // A question it does not know is no offence, and no lost connection.
+    for _ in 0..5 {
+        assert_eq!(friend.node.try_sync(publisher.id(), UNKNOWN.to_vec()).unwrap(), None);
+    }
+    assert_eq!(friend.node.sync(publisher.id(), UNKNOWN.to_vec()).unwrap_err().kind(), ErrorKind::Network);
+    assert_eq!(friend.node.try_sync(publisher.id(), vec![1, 2]).unwrap(), Some(vec![2, 1]));
     assert!(friend.node.traffic().received > 300_000);
     assert!(publisher.node.traffic().sent > 300_000);
     assert!(publisher.node.traffic().sent < 500_000, "the text was compressed");
 
     publisher.node.stop();
     assert!(friend.node.ping(publisher.id()).is_err());
+    assert_eq!(friend.node.try_sync(publisher.id(), UNKNOWN.to_vec()).unwrap_err().kind(), ErrorKind::Network);
     std::thread::sleep(Duration::from_millis(200));
     let events = friend.host.events.read().unwrap();
     assert_eq!(events.first(), Some(&Event::Connected(publisher.id())));
@@ -90,12 +98,15 @@ fn two_devices_exchange_offers_a_manifest_and_blobs() {
 #[test]
 fn a_stranger_gets_nothing_until_invited() {
     let publisher = Device::new(3);
-    let stranger = Device::new(4);
+    // The same device twice, because some downloads cannot succeed.
+    let (stranger, impatient) = (Device::new(4), Device::with(4, hasty()));
     let (store, refs) = blobs(3, 4);
     let source = Arc::new(Partial::new(store));
     let collection = CollectionId::new();
     publisher.host.sources.write().unwrap().insert(collection, source.clone());
-    stranger.node.add_address(publisher.id(), &publisher.node.address_hints()).unwrap();
+    for device in [&stranger, &impatient] {
+        device.node.add_address(publisher.id(), &publisher.node.address_hints()).unwrap();
+    }
     let ctx = OpContext::detached();
     let nothing = |device: &Device| {
         let id = publisher.id();
@@ -105,7 +116,8 @@ fn a_stranger_gets_nothing_until_invited() {
         assert_eq!(manifest.unwrap_err().kind(), ErrorKind::NotFound);
     };
     nothing(&stranger);
-    let remote = stranger.node.remote_blobs(collection, vec![publisher.id()], Arc::new(MemoryBlobs::new()));
+    nothing(&impatient);
+    let remote = impatient.node.remote_blobs(collection, vec![publisher.id()], Arc::new(MemoryBlobs::new()));
     assert_eq!(remote.prepare(&refs, &ctx).unwrap_err().kind(), ErrorKind::MissingData);
     assert_eq!(source.reads.load(Ordering::Relaxed), 0);
 
@@ -119,9 +131,10 @@ fn a_stranger_gets_nothing_until_invited() {
 
     // Authorisation is checked when served, not when the connection was made.
     publisher.host.allowed.write().unwrap().insert((stranger.id(), collection));
-    remote.prepare(&refs, &ctx).unwrap();
+    let allowed = stranger.node.remote_blobs(collection, vec![publisher.id()], Arc::new(MemoryBlobs::new()));
+    allowed.prepare(&refs, &ctx).unwrap();
     publisher.host.allowed.write().unwrap().clear();
-    let again = stranger.node.remote_blobs(collection, vec![publisher.id()], Arc::new(MemoryBlobs::new()));
+    let again = impatient.node.remote_blobs(collection, vec![publisher.id()], Arc::new(MemoryBlobs::new()));
     assert_eq!(again.prepare(&refs, &ctx).unwrap_err().kind(), ErrorKind::MissingData);
 }
 
@@ -142,7 +155,7 @@ fn repeated_wrong_invitations_are_refused_for_a_while() {
 #[test]
 fn a_hash_is_not_a_permission() {
     let publisher = Device::new(7);
-    let friend = Device::new(8);
+    let friend = Device::with(8, hasty());
     let (open, _) = blobs(7, 2);
     let (private, secret) = blobs(8, 2);
     let (allowed, forbidden) = (CollectionId::new(), CollectionId::new());
@@ -194,6 +207,12 @@ fn a_relay_that_does_not_answer_does_not_count() {
     assert!(!device.node.has_relay());
 }
 
+/// Finds others on the local network. One attempt is short, because those before
+/// the announcement cannot succeed.
+fn nearby() -> Settings {
+    Settings { local_discovery: true, connect_timeout: Duration::from_secs(3), ..settings() }
+}
+
 /// Asks until there is an answer: the announcement may take a while.
 fn sync_within(from: &Device, to: &Device, patience: Duration) -> udm_core::Result<Vec<u8>> {
     let until = std::time::Instant::now() + patience;
@@ -209,8 +228,7 @@ fn sync_within(from: &Device, to: &Device, patience: Duration) -> udm_core::Resu
 
 #[test]
 fn a_device_nearby_is_found_by_its_id_alone() {
-    let local = || Settings { local_discovery: true, ..settings() };
-    let (first, second) = (Device::with(20, local()), Device::with(21, local()));
+    let (first, second) = (Device::with(20, nearby()), Device::with(21, nearby()));
     first.host.known.write().unwrap().insert(second.node.id());
     second.host.known.write().unwrap().insert(first.node.id());
     // Neither was told an address of the other.
@@ -221,8 +239,7 @@ fn a_device_nearby_is_found_by_its_id_alone() {
 /// after a restart. The announcement has to count beside it.
 #[test]
 fn a_device_nearby_is_found_although_its_old_address_is_wrong() {
-    let local = || Settings { local_discovery: true, ..settings() };
-    let (first, second) = (Device::with(24, local()), Device::with(25, local()));
+    let (first, second) = (Device::with(24, nearby()), Device::with(25, nearby()));
     first.host.known.write().unwrap().insert(second.node.id());
     let hints = {
         let gone = Device::with(24, settings());

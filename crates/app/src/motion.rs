@@ -1,4 +1,4 @@
-//! Motion as in Veil's `motion.rs`: 120 and 180 ms on
+//! Motion: 120 and 180 ms on
 //! `cubic-bezier(0.2, 0, 0, 1)`, and critically damped springs for what follows
 //! the pointer. Everything goes through gpui's `AnimationExt`, which shows the
 //! end state at once when `App::reduce_motion` is set. Only entering is
@@ -8,10 +8,11 @@ use std::time::Duration;
 
 use gpui_kit::{
     Animation, AnimationElement, AnimationExt as _, App, ElementId, Entity, IntoElement, SpringAnimation, SpringConfig,
-    Styled, Window, px,
+    Styled, Window,
 };
 
 pub const BASE: Duration = Duration::from_millis(180);
+const CONTENT: Duration = Duration::from_millis(260);
 
 /// Critically damped, settling in about 120 ms: no overshoot. Also the faster
 /// edge of a moving selection.
@@ -40,38 +41,17 @@ pub fn ease_out(t: f32) -> f32 {
     curve(0., 1., (low + high) / 2.)
 }
 
-fn enter(duration: Duration, delay: Duration) -> Animation {
-    let total = duration + delay;
-    let start = delay.as_secs_f32() / total.as_secs_f32();
-    Animation::new(total).with_easing(move |t| if t <= start { 0. } else { ease_out((t - start) / (1. - start)) })
+/// What stands on a page fades in when the page opens, a moment after the frame
+/// around it is there. `part` names it; something else under another name fades in
+/// again.
+pub fn content_in<E: IntoElement + Styled + 'static>(part: impl Into<ElementId>, content: E) -> AnimationElement<E> {
+    let fade = Animation::new(CONTENT).with_easing(|t| ((t - 0.3) / 0.7).max(0.));
+    content.with_animation(part, fade, |content, t| content.opacity(t))
 }
 
-/// Fades `element` in once it is first drawn.
+/// Fades `element` in where it stands, in place of another one.
 pub fn fade_in<E: IntoElement + Styled + 'static>(id: impl Into<ElementId>, element: E) -> AnimationElement<E> {
-    element.with_animation(id, enter(BASE, Duration::ZERO), |e, t| e.opacity(t))
-}
-
-/// Fades `element` in while it rises `distance` pixels into place, after
-/// `delay`, for things that come one after another.
-pub fn rise_in<E: IntoElement + Styled + 'static>(
-    id: impl Into<ElementId>,
-    element: E,
-    distance: f32,
-    delay: Duration,
-) -> AnimationElement<E> {
-    element.with_animation(id, enter(BASE, delay), move |e, t| e.relative().top(px(distance * (1. - t))).opacity(t))
-}
-
-/// Slides `element` `distance` pixels to the left into place while it fades in,
-/// for what comes in from the right edge.
-pub fn slide_in<E: IntoElement + Styled + 'static>(
-    id: impl Into<ElementId>,
-    element: E,
-    distance: f32,
-) -> AnimationElement<E> {
-    element.with_animation(id, enter(BASE, Duration::ZERO), move |e, t| {
-        e.relative().left(px(distance * (1. - t))).opacity(t)
-    })
+    element.with_animation(id, Animation::new(BASE).with_easing(ease_out), |element, t| element.opacity(t))
 }
 
 /// Whether an element is hovered, kept across frames under its key.

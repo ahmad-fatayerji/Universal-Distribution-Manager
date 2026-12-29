@@ -1,8 +1,9 @@
 //! What a change means in words, and whether it can go ahead.
 
+use crate::flows::parts::join_names;
 use udm_api::{
-    ConflictChoice, DiskNeeds, ProfileId, ProfileInfo, Relationship, UpdatePreview, UpdateSource, basis_label, format,
-    peer_names,
+    ConflictChoice, ConflictReason, DiskNeeds, ProfileId, ProfileInfo, Relationship, UpdatePreview, UpdateSource,
+    basis_label, format, peer_names,
 };
 
 /// What the user decided on the preview.
@@ -42,6 +43,72 @@ pub fn issue(preview: &UpdatePreview, choices: Choices) -> Option<Issue> {
         None if !preview.conflicts.is_empty() => Some(Issue::Conflicts),
         None if matches!(preview.source, UpdateSource::Restore { .. }) => Some(Issue::LosesEdits),
         None => (!preview.dropped_packages.is_empty()).then_some(Issue::DroppedAddons),
+    }
+}
+
+/// The issue in one sentence, for a page that has a line for it.
+pub fn issue_line(preview: &UpdatePreview, issue: Issue, choices: Choices) -> String {
+    match issue {
+        Issue::Programs => {
+            let names = join_names(&preview.blocked_by);
+            let have = if preview.blocked_by.len() == 1 { "It has" } else { "They have" };
+            format!("Close {names} first. {have} files of this folder open.")
+        }
+        Issue::Unavailable => unavailable_advice(preview),
+        Issue::Space => space_shortage(preview, choices.keep_previous).unwrap_or_default(),
+        Issue::Conflicts => format!("{}.", conflicts_title(preview)),
+        Issue::LosesEdits => "Your changes will be lost.".into(),
+        Issue::DroppedAddons => format!("{} will be switched off.", join_names(&preview.dropped_packages)),
+    }
+}
+
+/// Whether switching add-ons meets files that were changed on this PC, by the
+/// program or by hand. Those are asked about as changes, not as files in the way.
+pub fn changed_here(preview: &UpdatePreview) -> bool {
+    matches!(preview.source, UpdateSource::Profile { .. })
+        && !preview.conflicts.is_empty()
+        && preview.conflicts.iter().all(|conflict| conflict.reason == ConflictReason::ModifiedLocally)
+}
+
+/// What is asked about, in one line.
+pub fn conflicts_title(preview: &UpdatePreview) -> String {
+    let count = preview.conflicts.len() as u64;
+    let files = format::plural(count, "file", "files");
+    match (changed_here(preview), count) {
+        (true, 1) => "1 file was changed here".into(),
+        (true, _) => format!("{files} were changed here"),
+        (false, 1) => "1 file of yours is in the way".into(),
+        (false, _) => format!("{files} of yours are in the way"),
+    }
+}
+
+/// Which files they are. About changes it is the question that the two answers
+/// below it are for.
+pub fn conflicts_text(preview: &UpdatePreview) -> String {
+    let names: Vec<String> =
+        preview.conflicts.iter().take(3).map(|conflict| conflict.path.as_str().to_owned()).collect();
+    match (changed_here(preview), names.len()) {
+        (true, 1) => format!("Keep a copy of {} as it is now?", names[0]),
+        (true, 2) => format!("Keep copies of {} as they are now?", join_names(&names)),
+        (true, _) => "Keep copies of them as they are now? See Details for their names.".into(),
+        (false, 1 | 2) => join_names(&names),
+        (false, _) => "See Details for their names.".into(),
+    }
+}
+
+/// Files whose originals are nowhere to be had when add-ons are switched off.
+pub fn not_restored_title(count: u64) -> String {
+    match count {
+        1 => "1 file cannot be put back as it was".into(),
+        _ => format!("{} cannot be put back as they were", format::plural(count, "file", "files")),
+    }
+}
+
+/// What helps, which the launcher of a game can do by itself.
+pub fn not_restored_help(origin: Option<&str>) -> String {
+    match origin {
+        Some(launcher) => format!("Let {launcher} check the game's files to get them back."),
+        None => "They stay as they are. To get them back, repair or reinstall the program.".into(),
     }
 }
 
@@ -177,6 +244,14 @@ pub fn action_label(preview: &UpdatePreview, switch: Option<&Switch>) -> &'stati
     }
 }
 
+/// The title for going back, whatever is known about the order of the two.
+pub fn back_title(preview: &UpdatePreview) -> String {
+    match &preview.to.title {
+        Some(name) => format!("Go back to {name}"),
+        None => "Go back to this version".into(),
+    }
+}
+
 /// The title of the dialog, which says it all.
 pub fn title(preview: &UpdatePreview, switch: Option<&Switch>) -> String {
     let named = preview.to.title.as_deref();
@@ -193,7 +268,7 @@ pub fn title(preview: &UpdatePreview, switch: Option<&Switch>) -> String {
         },
         UpdateSource::Restore { .. } => format!("Restore {}", preview.item_name),
         _ => match action_label(preview, switch) {
-            "Go back" => with("Go back to", "Go back to this version"),
+            "Go back" => back_title(preview),
             "Update" => with("Update to", "Update"),
             "Get it" => with("Get", "Get this version"),
             "Apply" => with("Apply", "Apply the patch"),
@@ -226,9 +301,8 @@ pub fn now_line(preview: &UpdatePreview, switch: Option<&Switch>) -> String {
 /// What a patch changes, in one sentence.
 pub fn becomes_line(preview: &UpdatePreview) -> String {
     let to = preview.to.title.as_deref().unwrap_or("an unknown version");
-    let from = preview.from.as_ref().and_then(|from| from.title.as_deref());
     let verb = if matches!(preview.relationship, Relationship::Older(_)) { "goes back to" } else { "becomes" };
-    format!("{} {verb} {to}", from.unwrap_or(&preview.item_name))
+    format!("{} {verb} {to}", preview.item_name)
 }
 
 /// The tick that keeps what is there now.
@@ -247,16 +321,12 @@ pub fn not_kept_line(preview: &UpdatePreview) -> String {
     format!("Without this, {name} is gone from this PC.")
 }
 
-/// The headline once it is done.
-pub fn done_title(preview: &UpdatePreview, switch: Option<&Switch>) -> String {
+/// The headline once a patch is applied.
+pub fn done_title(preview: &UpdatePreview) -> String {
     let item = &preview.item_name;
-    match (&preview.source, switch, &preview.to.title) {
-        (UpdateSource::Profile { .. }, Some(switch), _) if switch.within => "Your changes are applied".into(),
-        (UpdateSource::Profile { profile: Some(_), .. }, Some(switch), _) => format!("{item} now uses {}", switch.to),
-        (UpdateSource::Profile { .. }, ..) => format!("{item} has its original files again"),
-        (UpdateSource::Restore { .. }, ..) => format!("The files of {item} are restored"),
-        (_, _, Some(title)) => format!("{item} is now {title}"),
-        (_, _, None) => format!("{item} has the version you chose"),
+    match &preview.to.title {
+        Some(title) => format!("{item} is now {title}"),
+        None => format!("{item} has the version of the patch"),
     }
 }
 
@@ -363,6 +433,7 @@ mod tests {
             modified: ChangeList::default(),
             removed: ChangeList::default(),
             moved: ChangeList::default(),
+            not_restored: ChangeList::default(),
             dropped_packages: Vec::new(),
             conflicts: Vec::new(),
             blocked_by: Vec::new(),
@@ -373,6 +444,33 @@ mod tests {
 
     fn choices(keep_previous: bool) -> Choices {
         Choices { keep_previous, conflicts: ConflictChoice::Stop }
+    }
+
+    #[test]
+    fn a_change_of_add_ons_asks_about_what_was_changed_here() {
+        let mut preview = preview();
+        let conflict = |reason| udm_api::Conflict { path: udm_api::RelPath::parse("a").expect("valid"), reason };
+        preview.conflicts = vec![conflict(udm_api::ConflictReason::ModifiedLocally)];
+        assert_eq!(conflicts_title(&preview), "1 file of yours is in the way", "another change, another question");
+        preview.source = UpdateSource::Profile { item: CollectionId::new(), profile: None };
+        assert_eq!(conflicts_title(&preview), "1 file was changed here");
+        assert_eq!(conflicts_text(&preview), "Keep a copy of a as it is now?");
+        preview.conflicts.push(conflict(udm_api::ConflictReason::ModifiedLocally));
+        assert_eq!(conflicts_text(&preview), "Keep copies of a and a as they are now?");
+        preview.conflicts.push(conflict(udm_api::ConflictReason::ModifiedLocally));
+        assert!(conflicts_text(&preview).ends_with("See Details for their names."));
+        preview.conflicts.truncate(1);
+        preview.conflicts.push(conflict(udm_api::ConflictReason::UntrackedInTheWay));
+        assert_eq!(conflicts_title(&preview), "2 files of yours are in the way");
+        assert_eq!(conflicts_text(&preview), "a and a");
+    }
+
+    #[test]
+    fn what_cannot_be_put_back_is_said_with_what_helps() {
+        assert_eq!(not_restored_title(1), "1 file cannot be put back as it was");
+        assert_eq!(not_restored_title(3), "3 files cannot be put back as they were");
+        assert!(not_restored_help(Some("Steam")).contains("Let Steam check"));
+        assert!(not_restored_help(None).contains("repair or reinstall the program"));
     }
 
     #[test]
@@ -454,7 +552,8 @@ mod tests {
         preview.relationship = Relationship::Newer(udm_core::version::RelationBasis::ReleaseHistory);
         assert_eq!((action_label(&preview, None), title(&preview, None)), ("Update", "Update to V1.4.2".into()));
         assert_eq!(now_line(&preview, None), "Meridian is V1.4.1 now");
-        assert_eq!(becomes_line(&preview), "V1.4.1 becomes V1.4.2");
+        assert_eq!(becomes_line(&preview), "Meridian becomes V1.4.2");
+        assert_eq!(done_title(&preview), "Meridian is now V1.4.2");
         assert_eq!(keep_label(&preview), "Keep V1.4.1 so I can come back (50 B)");
         assert_eq!(not_kept_line(&preview), "Without this, V1.4.1 is gone from this PC.");
         preview.to.title = None;
@@ -467,7 +566,6 @@ mod tests {
         preview.source = UpdateSource::Profile { item: CollectionId::new(), profile: None };
         assert_eq!(title(&preview, None), "Go back to original files");
         assert_eq!(relationship_line(&preview), None);
-        assert_eq!(done_title(&preview, None), "Meridian has its original files again");
 
         let profile = |id, name: &str, is_active| ProfileInfo {
             id,
@@ -484,7 +582,6 @@ mod tests {
         preview.source = UpdateSource::Profile { item: CollectionId::new(), profile: Some(photo) };
         assert_eq!(title(&preview, Some(&switch)), "Switch to Photo mode");
         assert_eq!(now_line(&preview, Some(&switch)), "Meridian uses HD textures now");
-        assert_eq!(done_title(&preview, Some(&switch)), "Meridian now uses Photo mode");
         let none = Switch { from: ORIGINAL.into(), to: ORIGINAL.into(), within: false };
         assert_eq!(Switch::between(&profiles[..1], None), none);
 
@@ -495,7 +592,6 @@ mod tests {
         assert_eq!(title(&preview, Some(&switch)), "Apply changes to HD textures");
         assert_eq!(action_label(&preview, Some(&switch)), "Apply");
         assert!(now_line(&preview, Some(&switch)).ends_with("files change in Meridian"));
-        assert_eq!(done_title(&preview, Some(&switch)), "Your changes are applied");
     }
 
     #[test]

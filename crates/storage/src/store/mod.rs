@@ -24,6 +24,8 @@
 mod append;
 mod codec;
 #[cfg(test)]
+mod copies;
+#[cfg(test)]
 mod faults;
 mod gc;
 mod index;
@@ -52,8 +54,8 @@ use udm_core::{BlobRef, BlobSink, BlobSource, ContentHash, Error, ErrorKind, Res
 
 pub use gc::GcReport;
 pub use owners::{Owner, OwnerSink};
-pub(crate) use owners::{delete_owner, move_owners};
-pub use usage::{CollectionUsage, PackageUsage, StoreUsage, VersionUsage, chunk_set};
+pub(crate) use owners::{change_owner, delete_owner, move_owners};
+pub use usage::{CollectionUsage, Lasting, PackageUsage, StoreUsage, VersionUsage, chunk_set};
 
 use crate::Database;
 use crate::repo::execute;
@@ -258,6 +260,8 @@ impl ChunkStore {
                 "DELETE FROM blobs",
                 "DELETE FROM store_leftovers",
                 "DELETE FROM meta WHERE key IN ('store_folder', 'store_id', 'newest_pack')",
+                // Safety copies are to be made again.
+                "UPDATE collections SET copied = NULL, copied_before = NULL, gathered = NULL, gathered_by = NULL",
             ] {
                 execute(tx, query, [])?;
             }

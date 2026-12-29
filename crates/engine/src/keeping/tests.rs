@@ -11,7 +11,7 @@ use super::*;
 use crate::items::record::{Cause, NewState, record_state};
 use crate::items::{notes, scan};
 use crate::jobs::{self, JobSpec};
-use crate::testing::{TestEngine, assert_folder};
+use crate::testing::{TestEngine, assert_folder, wait_for};
 use crate::{now_unix, update};
 
 /// An update as [`switch`] makes it.
@@ -84,7 +84,14 @@ pub(crate) fn switch(t: &TestEngine, id: CollectionId, how: Switch) -> JobState 
             state: Vec::new(),
             updated: now_unix(),
         })?;
-        let change = Change { item: &item, transaction, new_base: &base, new_applied: &applied, keep_previous };
+        let change = Change {
+            item: &item,
+            transaction,
+            new_base: &base,
+            new_applied: &applied,
+            new_gave: &applied,
+            keep_previous,
+        };
         let store = engine.store()?;
         if let Some(originals) = originals {
             // Those that neither the folder nor the store has.
@@ -109,14 +116,18 @@ pub(crate) fn switch(t: &TestEngine, id: CollectionId, how: Switch) -> JobState 
         };
         let report = udm_transactions::apply(request, &job.ctx)?;
         let beside = notes::beside(&found, installed.as_deref(), &applied, &report.kept_copies);
-        let state = NewState { base: base.clone(), profile, applied: applied.clone() };
+        let state = NewState { base: base.clone(), profile, applied: applied.clone(), given: applied.clone() };
         record_state(engine, id, &state, Cause::Installed { beside }, || Ok(()))?;
         if interrupted {
             return Err(Error::Cancelled);
         }
         let previous = item.installation.base_build;
-        let kept = settle(engine, id, transaction, previous, keep_previous)?;
-        assert_eq!(kept, settle(engine, id, transaction, previous, keep_previous)?, "repeating it changes nothing");
+        let kept = settle(engine, id, transaction, previous, keep_previous, &applied)?;
+        assert_eq!(
+            kept,
+            settle(engine, id, transaction, previous, keep_previous, &applied)?,
+            "repeating it changes nothing"
+        );
         engine.db.remove_checkpoint(update::intent_id(transaction))?;
         Ok(JobOutcome::Done)
     });
@@ -181,6 +192,7 @@ fn a_kept_version_returns_without_a_download_and_costs_only_what_differs() {
         transaction: TransactionId::new(),
         new_base: &base,
         new_applied: &base,
+        new_gave: &base,
         keep_previous: true,
     };
     let expected = extra_space(t.inner(), &change).unwrap();
@@ -212,7 +224,7 @@ fn what_an_update_saved_is_safe_until_it_is_settled() {
     assert_eq!(waiting, t.inner().store().unwrap().transactions().unwrap());
     assert_eq!(update::item_of(t.inner(), waiting[0]).unwrap(), Some(id));
 
-    assert!(settle(t.inner(), id, waiting[0], before, true).unwrap());
+    assert!(settle(t.inner(), id, waiting[0], before, true, &version(2).manifest(TEST_CHUNKING)).unwrap());
     t.inner().db.remove_checkpoint(update::intent_id(waiting[0])).unwrap();
     free_space(&t);
     switched(&t, id, Switch { offline: true, ..Switch::to(&one) });
@@ -742,9 +754,12 @@ fn the_folder_for_kept_versions_moves_with_its_content_or_not_at_all() {
     // Back to the default, but it is taken: nothing changes.
     let taken = t.path("taken");
     fs::create_dir_all(&taken).unwrap();
-    let pack = fs::read_dir(&target).unwrap().flatten().find(|e| e.path().extension().is_some_and(|x| x == "udmpack"));
-    let pack = pack.unwrap();
-    fs::copy(pack.path(), taken.join(pack.file_name())).unwrap();
+    // Tidying up after the update can replace one between looking and copying.
+    wait_for("a pack to copy", || {
+        let mut found = fs::read_dir(&target).unwrap().flatten().map(|entry| entry.path());
+        let pack = found.find(|path| path.extension().is_some_and(|x| x == "udmpack"))?;
+        fs::copy(&pack, taken.join(pack.file_name()?)).ok()
+    });
     assert!(matches!(move_to(&t, Some(taken)), JobState::Failed(_)));
     assert_eq!(history_setting(&t), Some(target.clone()));
     assert!(matches!(move_to(&t, None), JobState::Completed(_)));

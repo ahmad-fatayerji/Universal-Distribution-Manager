@@ -49,6 +49,7 @@ fn preview_json(preview: &UpdatePreview) -> Value {
         "modified": change_json(&preview.modified),
         "removed": change_json(&preview.removed),
         "moved": change_json(&preview.moved),
+        "notRestored": change_json(&preview.not_restored),
         "switchedOff": preview.dropped_packages,
         "conflicts": conflicts,
         "openPrograms": preview.blocked_by,
@@ -79,14 +80,21 @@ fn details(preview: &UpdatePreview) -> String {
             text += &format!("  {title}: {files}, {}\n", format::bytes(change.bytes));
         }
     }
-    text += &format!(
-        "  To download: {} of {}\n  Space needed while installing: {}\n",
-        format::bytes(preview.download_bytes),
-        format::bytes(preview.full_size),
-        format::bytes(preview.disk.peak_temporary),
-    );
+    text += &match preview.download_bytes {
+        0 => "  To download: nothing\n".to_owned(),
+        some => format!("  To download: {} of {}\n", format::bytes(some), format::bytes(preview.full_size)),
+    };
+    text += &format!("  Space needed while installing: {}\n", format::bytes(preview.disk.peak_temporary));
     if preview.disk.kept_history > 0 {
         text += &format!("  Extra space to keep the previous version: {}\n", format::bytes(preview.disk.kept_history));
+    }
+    if preview.not_restored.count > 0 {
+        let files = format::plural(preview.not_restored.count, "file", "files");
+        text +=
+            &format!("  Cannot be put back, because the original is not on this PC: {files}. They stay as they are.\n");
+        for path in &preview.not_restored.examples {
+            text += &format!("    {path}\n");
+        }
     }
     for name in &preview.dropped_packages {
         text += &format!("  Will be switched off, because it does not fit: {name}\n");
@@ -104,6 +112,14 @@ fn details(preview: &UpdatePreview) -> String {
     text
 }
 
+/// Where originals that are gone can come from.
+fn how_to_get_back(launcher: Option<&str>) -> String {
+    match launcher {
+        Some(launcher) => format!("  To get them back, let {launcher} check the files of the game."),
+        None => "  To get them back, repair or reinstall the program.".into(),
+    }
+}
+
 fn summary_json(summary: &InstallSummary) -> Value {
     json!({
         "downloadedBytes": summary.downloaded_bytes,
@@ -111,6 +127,15 @@ fn summary_json(summary: &InstallSummary) -> Value {
         "fullSize": summary.full_size,
         "keptPrevious": summary.kept_previous,
     })
+}
+
+/// What was installed, and how much of it was here already.
+fn installed_text(title: &str, summary: &InstallSummary) -> String {
+    let reused = format::bytes(summary.reused_bytes);
+    match summary.downloaded_bytes {
+        0 => format!("Installed {title}. Nothing had to be downloaded."),
+        some => format!("Installed {title}. Reused {reused}, obtained {}.", format::bytes(some)),
+    }
 }
 
 fn run(session: &Session, source: UpdateSource, choices: &InstallChoices) -> Result<Report, Failed> {
@@ -129,6 +154,11 @@ fn run(session: &Session, source: UpdateSource, choices: &InstallChoices) -> Res
         return Ok(report(false, "The folder already holds this. Nothing to do.".into(), Value::Null, exit::DONE));
     }
     session.say(details(&preview).trim_end());
+    if preview.not_restored.count > 0
+        && let UpdateSource::Profile { item, .. } = preview.source
+    {
+        session.say(&how_to_get_back(session.backend.item(item)?.item.origin.as_deref()));
+    }
 
     let stopped_by_conflicts = !preview.conflicts.is_empty() && matches!(choices.conflicts, Conflicts::Stop);
     let keep_previous = !choices.discard_previous && (choices.keep_previous || preview.keep_previous_default);
@@ -162,12 +192,7 @@ fn run(session: &Session, source: UpdateSource, choices: &InstallChoices) -> Res
     let JobOutcome::Installed(summary) = session.run(|b| b.install(request))? else {
         return Err(Error::internal("an installation ended without a result").into());
     };
-    let mut text = format!(
-        "Installed {}. Reused {}, obtained {}.",
-        preview.to.title(),
-        format::bytes(summary.reused_bytes),
-        format::bytes(summary.downloaded_bytes)
-    );
+    let mut text = installed_text(preview.to.title(), &summary);
     if summary.kept_previous {
         text += " The previous version was kept.";
     }

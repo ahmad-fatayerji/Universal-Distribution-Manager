@@ -132,7 +132,7 @@ impl ChunkStore {
     pub fn collect_garbage(&self, dry_run: bool, ctx: &OpContext) -> Result<GcReport> {
         self.check_no_batch()?;
         let _alone = self.upkeep.lock();
-        let Survey { newest, mut empty, mut partly, mut report } = self.survey(dry_run.then_some(&[]), ctx)?;
+        let Survey { newest, mut empty, mut partly, mut report } = self.survey(dry_run.then_some((&[], &[])), ctx)?;
         if dry_run {
             return Ok(report);
         }
@@ -178,18 +178,19 @@ impl ChunkStore {
     }
 
     /// What [`Self::collect_garbage`] would free right after these owners are
-    /// released. `None` while a collection or a move is running: those can take
-    /// minutes, and somebody is waiting for this answer.
-    pub fn collectable_bytes(&self, released: &[Owner], ctx: &OpContext) -> Result<Option<u64>> {
+    /// released, except for the chunks in `needed`. `None` while a collection or
+    /// a move is running: those can take minutes, and somebody is waiting for
+    /// this answer.
+    pub fn collectable_bytes(&self, released: &[Owner], needed: &[BlobRef], ctx: &OpContext) -> Result<Option<u64>> {
         self.check_no_batch()?;
         let Some(_alone) = self.upkeep.try_lock() else { return Ok(None) };
-        Ok(Some(self.survey(Some(released), ctx)?.report.freed_bytes))
+        Ok(Some(self.survey(Some((released, needed)), ctx)?.report.freed_bytes))
     }
 
     /// Forgets chunks nobody needs and finds the packs that are worth deleting.
-    /// A rehearsal forgets nothing, counts as if the given owners were gone and
-    /// reports what a collection would do.
-    fn survey(&self, rehearsal: Option<&[Owner]>, ctx: &OpContext) -> Result<Survey> {
+    /// A rehearsal forgets nothing, counts as if the given owners were gone but
+    /// not the given chunks, and reports what a collection would do.
+    fn survey(&self, rehearsal: Option<(&[Owner], &[BlobRef])>, ctx: &OpContext) -> Result<Survey> {
         let position = self.position();
         self.flush()?;
         let mut report = GcReport::default();
@@ -219,14 +220,14 @@ impl ChunkStore {
     /// and adds up what is left of each pack.
     fn forget_dead(
         &self,
-        rehearsal: Option<&[Owner]>,
+        rehearsal: Option<(&[Owner], &[BlobRef])>,
         report: &mut GcReport,
         ctx: &OpContext,
     ) -> Result<HashMap<u32, Live>> {
         // That somebody lets go of a chunk meanwhile is left to the next time.
         let mut referenced = Listed::default();
         self.db.read(|c| match rehearsal {
-            Some(released) if !released.is_empty() => referenced.update_without(c, released),
+            Some((released, needed)) if !released.is_empty() => referenced.update_without(c, released, needed),
             _ => referenced.update(c, None),
         })?;
         let mut live: HashMap<u32, Live> = HashMap::new();

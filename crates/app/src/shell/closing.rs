@@ -11,6 +11,7 @@ use gpui_kit::*;
 use udm_api::{JobInfo, JobKind, JobState, Phase};
 
 use super::Shell;
+use crate::desktop::{self, behaviour};
 use crate::theme::{TextRole as _, tokens};
 use crate::ui::{ConfirmSpec, confirm};
 
@@ -29,11 +30,12 @@ pub(super) struct Closing {
 }
 
 /// What closing does to this job, or `None` if it loses nothing that matters:
-/// reading, comparing and sending start again by themselves or are asked anew.
+/// reading, comparing and sending start again by themselves or are asked anew,
+/// and a safety copy goes on where it stopped.
 fn loss(job: &JobInfo) -> Option<String> {
     let what = &job.subject;
     Some(match job.kind {
-        JobKind::Scan | JobKind::Check | JobKind::Preview | JobKind::Upload => return None,
+        JobKind::Scan | JobKind::Check | JobKind::Preview | JobKind::Upload | JobKind::KeepCopy => return None,
         JobKind::Download | JobKind::InstallPatch | JobKind::SwitchVersion | JobKind::SwitchProfile => format!(
             "The update of {what} stops. The folder is put back as it was, or you are asked to finish it next time."
         ),
@@ -66,15 +68,49 @@ fn question<'a>(jobs: impl Iterator<Item = &'a JobInfo>) -> Option<String> {
     let others = losses.len().saturating_sub(NAMED);
     let mut text = losses.into_iter().take(NAMED).collect::<Vec<_>>().join(" ");
     if others > 0 {
-        text.push_str(&format!(" {others} more stop as well."));
+        text.push_str(&format!(" {others} more {} as well.", if others == 1 { "stops" } else { "stop" }));
     }
     Some(text)
 }
 
 impl Shell {
+    /// The engine is being closed, and the window goes when that is done.
+    pub fn is_closing(&self) -> bool {
+        self.closing.is_some()
+    }
+
     /// Asked by the system before the window closes. `true` lets it.
     pub(super) fn may_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.closing.is_some() {
+        if self.is_closing() {
+            return false;
+        }
+        // It has to be answered first, as everywhere in Windows.
+        if desktop::has_system_dialog(window) {
+            window.activate_window();
+            return false;
+        }
+        let when = crate::app::store(cx).read(cx).settings().ready().map(|settings| settings.when_closed);
+        if behaviour::hides_when_closed(when.unwrap_or_default(), desktop::get(cx).tray.is_there()) {
+            // Another program may ask one that is there already.
+            if !self.hidden {
+                self.hide(window, cx);
+            }
+            return false;
+        }
+        self.may_quit(window, cx)
+    }
+
+    /// *Quit UDM*, from the tray or from a page.
+    pub fn quit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.may_quit(window, cx) {
+            window.remove_window();
+        }
+    }
+
+    /// Asks first where work would be lost, and brings the window up for that.
+    /// `true` if nothing is left to do but to close the window.
+    fn may_quit(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.is_closing() {
             return false;
         }
         let store = crate::app::store(cx);
@@ -83,15 +119,13 @@ impl Shell {
             Some(message) => {
                 let shell = cx.weak_entity();
                 let spec = ConfirmSpec {
-                    title: "Close while UDM is working?".into(),
+                    title: "Quit while UDM is working?".into(),
                     message: message.into(),
-                    action: "Close UDM".into(),
+                    action: "Quit UDM".into(),
                     destructive: true,
                 };
-                // It may have been closed from the taskbar.
-                if !window.is_window_active() {
-                    window.activate_window();
-                }
+                // It may be in the tray, or have been closed from the taskbar.
+                self.show(window, cx);
                 confirm(spec, window, cx, move |window, cx| {
                     let _ = shell.update(cx, |shell, cx| shell.close(window, cx));
                 });
@@ -120,6 +154,7 @@ impl Shell {
             if let Either::Right((_, closed)) = select(closed, patience).await {
                 let _ = shell.update(cx, |shell, cx| {
                     shell.closing.iter_mut().for_each(|closing| closing.is_slow = true);
+                    shell.tell_tray(cx);
                     cx.notify();
                 });
                 closed.await;
@@ -174,12 +209,13 @@ mod tests {
             can_cancel: true,
             can_retry: false,
             update: None,
+            person: None,
         }
     }
 
     #[test]
     fn only_work_that_would_be_lost_is_asked_about() {
-        let cheap = [JobKind::Scan, JobKind::Check, JobKind::Preview, JobKind::Upload]
+        let cheap = [JobKind::Scan, JobKind::Check, JobKind::Preview, JobKind::Upload, JobKind::KeepCopy]
             .map(|kind| job(kind, "Docs", JobState::Queued));
         assert_eq!(question(cheap.iter()), None);
         let finished = job(JobKind::CreatePatch, "Docs", JobState::Cancelled);
@@ -207,6 +243,6 @@ mod tests {
         ];
         let said = question(jobs.iter()).expect("asked");
         assert!(said.contains("The update of Game stops") && said.contains("The patch for Docs is not saved."));
-        assert!(said.contains("Sharing Kit") && said.ends_with("1 more stop as well."), "{said}");
+        assert!(said.contains("Sharing Kit") && said.ends_with("1 more stops as well."), "{said}");
     }
 }

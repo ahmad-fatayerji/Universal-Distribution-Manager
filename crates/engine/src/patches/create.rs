@@ -8,19 +8,21 @@ use std::sync::Arc;
 use udm_api::{CreatePatch, JobId, JobKind, JobOutcome, PatchBase, PatchSummary, PatchTarget, Preset};
 use udm_core::release::SignedBytes;
 use udm_core::scope::{ScopeMatcher, TrackedScope};
-use udm_core::version::{MetadataSource, VersionClaim, VersionFact};
+use udm_core::version::{Field, MetadataSource, VersionClaim, VersionFact};
 use udm_core::{
     BuildId, ChunkingParams, CollectionId, Confidence, Error, ErrorKind, FileTree, Manifest, Phase, Result,
 };
 use udm_delta::{Effort, OldData, SignatureSet};
 use udm_patch::PatchInputs;
 use udm_platform::SafeRoot;
+use udm_sharing::verify_release;
 
 use super::file_list::SIGNATURES;
 use super::version_files::{Here, VersionFiles};
 use super::{claims_for_others, lies_in};
 use crate::items::{self, ItemRecord};
 use crate::jobs::{self, JobContext, JobSpec, Step};
+use crate::versions::field_of;
 use crate::{Inner, now_unix, sharing, update};
 
 /// What a patch can say about versions.
@@ -245,18 +247,43 @@ fn claims(engine: &Inner, id: Option<CollectionId>, build: BuildId) -> Result<Ve
     }
 }
 
-/// The signed release of a version, if somebody who may publish it made one.
-fn release(engine: &Inner, id: Option<CollectionId>, build: BuildId) -> Result<Option<SignedBytes>> {
+/// The name and the notes that the user has given the new version.
+fn typed(request: &CreatePatch) -> (Option<&str>, Option<&str>) {
+    let label = request.label.as_deref().map(str::trim).filter(|label| !label.is_empty());
+    (label, Some(request.notes.trim()).filter(|notes| !notes.is_empty()))
+}
+
+/// The newest signed release of a version by somebody who may publish it.
+///
+/// Whoever gets the patch believes a signature before anything else. So a
+/// release that gives another name or other notes than the user has typed now
+/// stays out, together with what it says about the order of versions: nobody
+/// would ever see the words that were meant for them.
+fn release(
+    engine: &Inner,
+    id: Option<CollectionId>,
+    build: BuildId,
+    request: &CreatePatch,
+) -> Result<Option<SignedBytes>> {
     let Some(id) = id else { return Ok(None) };
-    for release in engine.db.releases(id, 0, 1000)? {
-        if release.build == build && sharing::may_publish(engine, id, release.publisher)? {
-            return Ok(Some(release.signed));
+    let (label, notes) = typed(request);
+    for release in engine.db.releases(id, 0, 1000)?.into_iter().rev().filter(|release| release.build == build) {
+        if !sharing::may_publish(engine, id, release.publisher)? {
+            continue;
         }
+        let Ok(verified) = verify_release(&release.signed, now_unix()) else { continue };
+        let record = verified.record();
+        let other_name = label.zip(record.version_name.as_deref()).is_some_and(|(typed, signed)| typed != signed);
+        let signed_notes = record.notes.trim();
+        let other_notes = notes.is_some_and(|typed| !signed_notes.is_empty() && typed != signed_notes);
+        return Ok((!other_name && !other_notes).then_some(release.signed));
     }
     Ok(None)
 }
 
-/// What the user says about the new version, then what is recorded about both.
+/// What the user says about the new version, then what is recorded about both. The
+/// patch says nothing else about what was typed for it: a release of the same
+/// second would win over it.
 fn all_claims(
     request: &CreatePatch,
     base: BuildId,
@@ -271,8 +298,7 @@ fn all_claims(
         contributor: None,
         recorded_unix: now_unix(),
     };
-    let label = request.label.as_deref().map(str::trim).filter(|label| !label.is_empty());
-    let notes = Some(request.notes.trim()).filter(|notes| !notes.is_empty());
+    let (label, notes) = typed(request);
     let mut claims: Vec<VersionClaim> = label
         .map(|label| said(VersionFact::Name(label.to_owned())))
         .into_iter()
@@ -281,7 +307,9 @@ fn all_claims(
     for claim in &claims {
         claim.fact.validate().map_err(|error| refuse(error.to_string()))?;
     }
-    claims.extend(stored.into_iter().filter(|claim| claim.build == base || claim.build == target));
+    let typed: Vec<Field> = claims.iter().map(|claim| field_of(&claim.fact)).collect();
+    let recorded = stored.into_iter().filter(|claim| claim.build == base || claim.build == target);
+    claims.extend(recorded.filter(|claim| claim.build != target || !typed.contains(&field_of(&claim.fact))));
     claims.truncate(MAX_CLAIMS);
     Ok(claims)
 }
@@ -336,7 +364,7 @@ fn create(
             Preset::MaximumSavings => Effort::Maximum,
         },
         claims: all_claims(request, base, target, stored)?,
-        release: release(engine, item, target)?,
+        release: release(engine, item, target, request)?,
         collection: item,
     };
     job.step(2);

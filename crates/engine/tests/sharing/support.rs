@@ -2,23 +2,37 @@ use std::path::Path;
 use std::time::Duration;
 
 use udm_api::{
-    Audience, Backend, Channel, ConflictChoice, InstallRequest, InstallSummary, JobOutcome, LinkTarget, Role,
+    Audience, Backend, Channel, ConflictChoice, InstallRequest, InstallSummary, JobOutcome, JobState, LinkTarget, Role,
     ShareRequest, SharedItem, UpdatePreview, UpdateSource, VersionEdit, VersionInfo,
 };
 use udm_core::testkit::{Tree, random_bytes};
 use udm_core::{BuildId, CalendarDate, CollectionId, DeviceId, GroupId};
 use udm_engine::testing::{TestEngine, wait_for};
 
-/// An engine that stays online, with a name others see.
+/// An engine that stays online, with a name others see. It waits for others as
+/// long as the app does, so that a slow computer does not pass for a lost one.
 pub fn person(name: &str) -> TestEngine {
-    let test = TestEngine::with(|config| {
-        let network = config.network.as_mut().expect("tests set their own network");
-        network.connect_timeout = Duration::from_secs(2);
-        network.request_timeout = Duration::from_secs(10);
-        network.stall_timeout = Duration::from_secs(3);
-    });
+    let test = TestEngine::with(|_| ());
     test.engine.set_display_name(name).unwrap();
     test
+}
+
+/// Starts the app again, and from here on it soon gives up on others. Only for
+/// what must end without them: on a slow computer they can be there and still
+/// be too late.
+pub fn reopen_impatient(test: &mut TestEngine) {
+    let network = test.config.network.as_mut().expect("tests set their own network");
+    network.connect_timeout = Duration::from_secs(1);
+    network.stall_timeout = Duration::from_secs(1);
+    test.reopen();
+}
+
+/// The same with the time that it has at first.
+pub fn reopen_patient(test: &mut TestEngine) {
+    let network = test.config.network.as_mut().expect("tests set their own network");
+    let usual = udm_network::Settings::default();
+    (network.connect_timeout, network.stall_timeout) = (usual.connect_timeout, usual.stall_timeout);
+    test.reopen();
 }
 
 pub fn id_of(test: &TestEngine) -> DeviceId {
@@ -138,7 +152,11 @@ pub fn receive(test: &TestEngine, name: &str, folder: &Path) -> CollectionId {
 #[track_caller]
 pub fn installed(test: &TestEngine, item: CollectionId, number: &str) {
     wait_for(&format!("version {number} to be installed"), || {
-        let busy = test.engine.jobs().unwrap().iter().any(|job| job.collection == Some(item) && job.state.is_active());
+        let jobs = test.engine.jobs().unwrap();
+        let mut jobs = jobs.iter().filter(|job| job.collection == Some(item));
+        let failed = jobs.clone().find(|job| matches!(job.state, JobState::Failed(_)));
+        assert!(failed.is_none(), "version {number} is not installed: {failed:?}");
+        let busy = jobs.any(|job| job.state.is_active());
         let version = current(test, item).number.map(|number| number.value);
         (!busy && version.as_deref() == Some(number)).then_some(())
     });

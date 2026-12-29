@@ -7,11 +7,11 @@ use std::fs;
 use std::time::Instant;
 
 use udm_api::{
-    Backend, ConflictChoice, CreatePatch, InstallRequest, JobOutcome, PatchBase, PatchTarget, Preset, RetentionPolicy,
-    UpdateSource,
+    Backend, ConflictChoice, CopyState, CreatePatch, InstallRequest, JobOutcome, PatchBase, PatchTarget, Preset,
+    RetentionPolicy, UpdateSource,
 };
 use udm_core::testkit::random_bytes;
-use udm_engine::testing::TestEngine;
+use udm_engine::testing::{TestEngine, wait_for};
 
 const FILES: u64 = 5_000;
 const FILE_BYTES: usize = 200_000;
@@ -85,4 +85,57 @@ fn storage_and_clean_up_with_kept_versions() {
         let moving = t.engine.jobs().unwrap().into_iter().find(|job| job.subject.starts_with("Moving")).unwrap();
         t.done(moving.id);
     });
+}
+
+/// Makes a safety copy of files of one size, changes a few, copies again and
+/// opens the app again.
+fn safety_copy(files: u64, bytes: usize) {
+    println!("safety copy of {files} files of {bytes} bytes");
+    let mut t = TestEngine::new();
+    let folder = t.path("Item");
+    fs::create_dir_all(&folder).unwrap();
+    for number in 0..files {
+        let there = folder.join((number / 1000).to_string());
+        if number % 1000 == 0 {
+            fs::create_dir(&there).unwrap();
+        }
+        fs::write(there.join(format!("{number}.bin")), random_bytes(number, bytes)).unwrap();
+    }
+    let id = time("add", || t.add(&folder));
+    let complete = |t: &TestEngine| {
+        let wanted = t.item(id).version.unwrap().build;
+        wait_for("the copy", || match t.engine.item(id).unwrap().copy {
+            CopyState::Complete(version) if version.build == wanted => Some(()),
+            _ => None,
+        });
+    };
+    time("what it needs", || t.engine.keep_copy_needs(id).unwrap());
+    time("copy", || {
+        t.engine.set_keep_copy(id, true).unwrap();
+        complete(&t);
+    });
+    for number in 0..files.div_ceil(100) {
+        let path = folder.join((number / 1000).to_string()).join(format!("{number}.bin"));
+        fs::write(path, random_bytes(files + number, bytes)).unwrap();
+    }
+    time("scan after a change", || t.done(t.engine.scan(id).unwrap()));
+    time("copy of the change", || complete(&t));
+    time("the versions, for the first time", || t.engine.versions(id).unwrap());
+    time("open again and look whether all is there", || {
+        t.reopen();
+        wait_for("the look", || (t.engine.keep_copy_needs(id).unwrap().bytes == 0).then_some(()));
+        complete(&t);
+    });
+}
+
+#[test]
+#[ignore = "a measurement, not a check"]
+fn a_safety_copy_of_many_small_files() {
+    safety_copy(100_000, 1_500);
+}
+
+#[test]
+#[ignore = "a measurement, not a check"]
+fn a_safety_copy_of_large_files() {
+    safety_copy(8, 256 << 20);
 }

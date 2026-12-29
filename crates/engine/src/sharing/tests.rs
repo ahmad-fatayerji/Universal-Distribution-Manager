@@ -2,6 +2,8 @@
 //! crash leaves behind, and what the network says to people without access. The
 //! rest is in `tests/sharing`.
 
+mod one_state;
+
 use std::collections::BTreeSet;
 use std::sync::Barrier;
 use std::sync::atomic::Ordering;
@@ -10,10 +12,10 @@ use std::time::{Duration, Instant};
 use udm_api::{Backend, Channel, ErrorKind, JobState, LinkTarget, ShareRequest, VersionEdit};
 use udm_core::testkit::{TEST_CHUNKING, Tree, random_bytes};
 use udm_core::version::{MetadataSource, VersionFact};
-use udm_core::{BlobRef, BlobSource, ChunkRef, FileEntry, RelPath, TrackedScope};
+use udm_core::{BlobRef, BlobSource, ChunkRef, ContentHash, FileEntry, RelPath, TrackedScope};
 use udm_network::Host;
 use udm_sharing::InviteScope;
-use udm_storage::Collection;
+use udm_storage::{Collection, VersionEvent};
 
 use super::*;
 use crate::testing::{TestEngine, wait_for};
@@ -21,9 +23,8 @@ use crate::{items, now_unix};
 
 fn person(name: &str) -> TestEngine {
     let test = TestEngine::with(|config| {
-        let network = config.network.as_mut().expect("tests set their own network");
-        network.connect_timeout = Duration::from_secs(2);
-        network.stall_timeout = Duration::from_secs(2);
+        // Nothing here downloads; what is refused is not waited for long.
+        config.network.as_mut().expect("tests set their own network").stall_timeout = Duration::from_secs(2);
     });
     test.engine.set_display_name(name).unwrap();
     test
@@ -304,6 +305,25 @@ fn a_long_group_history_is_fetched_in_parts() {
 }
 
 #[test]
+fn a_group_with_nobody_else_is_left_and_gone() {
+    let mut owner = person("Olga");
+    let group = owner.engine.create_group("Crew").unwrap();
+    let invitation = owner.engine.create_invitation(Some(group), Role::Member).unwrap();
+    owner.engine.leave_group(group).unwrap();
+    assert!(owner.engine.groups().unwrap().is_empty());
+    owner.reopen();
+    assert!(owner.engine.groups().unwrap().is_empty(), "and it stays gone");
+    // Whoever still has the invitation does not bring it back.
+    let late = person("Lars");
+    let job = late.engine.accept_invitation(&invitation.text).unwrap();
+    wait_for("the refusal", || {
+        let job = late.engine.jobs().unwrap().into_iter().find(|known| known.id == job)?;
+        matches!(job.state, JobState::Failed(_)).then_some(())
+    });
+    assert!(owner.engine.groups().unwrap().is_empty());
+}
+
+#[test]
 fn who_was_removed_is_told_only_what_happened_until_then() {
     let mut owner = person("Olga");
     assert_eq!(owner.engine.my_device().unwrap().connection, ConnectionState::Off);
@@ -345,6 +365,185 @@ fn an_expired_invitation_is_refused_by_both_sides() {
     let refused = friends::admit(alex.inner(), guest.device_id(), &wire::encode(&join).unwrap()).unwrap_err();
     assert_eq!(refused.kind(), ErrorKind::Unauthorized);
     assert!(alex.engine.friends().unwrap().is_empty());
+}
+
+/// What `host` answers when `guest` presents this invitation.
+fn presents(host: &TestEngine, guest: &Identity, text: &str) -> Result<Vec<u8>> {
+    let invitation = udm_sharing::Invitation::parse(text).unwrap();
+    let acceptance = invitation.accept(guest, now_unix()).unwrap().to_bytes().unwrap();
+    let join = wire::Join { name: "Guest".into(), hints: Vec::new(), acceptance };
+    friends::admit(host.inner(), guest.device_id(), &wire::encode(&join).unwrap())
+}
+
+fn invited(test: &TestEngine) -> Invitation {
+    test.engine.create_invitation(None, Role::Member).unwrap()
+}
+
+/// An offer of what the item holds now, for whoever uses this invitation.
+fn offer_waiting(test: &TestEngine, item: CollectionId, invitation: InvitationId) -> OfferId {
+    let request = udm_api::OfferRequest {
+        item,
+        build: build_of(test, item),
+        audience: Vec::new(),
+        invitation: Some(invitation),
+        follows: Vec::new(),
+        text: None,
+        allow_uploads: true,
+    };
+    test.engine.offer(request).unwrap()
+}
+
+/// Each open offer: its number, the invitation it waits for, and who it is for.
+fn open_offers(test: &TestEngine) -> Vec<(OfferId, Option<InvitationId>, Vec<DeviceId>)> {
+    let offers = test.engine.offers().unwrap().into_iter();
+    offers.map(|offer| (offer.id, offer.invitation, offer.people.iter().map(|to| to.who.id).collect())).collect()
+}
+
+#[test]
+fn of_many_who_use_an_invitation_at_once_one_becomes_a_friend_and_gets_the_offer() {
+    let alex = person("Alex");
+    let item = alex.add(&alex.folder("Game", &game(800)));
+    for round in 1..=3 {
+        let invitation = invited(&alex);
+        let id = offer_waiting(&alex, item, invitation.id);
+        let guests: Vec<Identity> = (0..8).map(|_| Identity::generate()).collect();
+        let start = Barrier::new(guests.len());
+        let let_in: Vec<DeviceId> = std::thread::scope(|scope| {
+            let present = |guest| {
+                start.wait();
+                presents(&alex, guest, &invitation.text).is_ok().then(|| guest.device_id())
+            };
+            let threads: Vec<_> = guests.iter().map(|guest| scope.spawn(move || present(guest))).collect();
+            threads.into_iter().filter_map(|thread| thread.join().unwrap()).collect()
+        });
+        assert_eq!(let_in.len(), 1);
+        let friends = alex.engine.friends().unwrap();
+        assert!(friends.len() == round && friends.iter().any(|friend| friend.id == let_in[0]));
+        assert!(open_offers(&alex).contains(&(id, None, let_in)));
+    }
+}
+
+#[test]
+fn an_invitation_that_was_used_just_before_a_crash_is_not_lost_and_a_removed_friend_stays_removed() {
+    let mut alex = person("Alex");
+    let item = alex.add(&alex.folder("Game", &game(810)));
+    let invitation = invited(&alex);
+    let id = offer_waiting(&alex, item, invitation.id);
+    let guest = Identity::generate();
+    // Noted as used, and then the app dies before the friend is saved.
+    let parsed = udm_sharing::Invitation::parse(&invitation.text).unwrap();
+    let acceptance = parsed.accept(&guest, now_unix()).unwrap();
+    let me = id_of(&alex);
+    let redeemed = book(alex.inner()).change(|records| records.invites[0].redeem(&acceptance, me, now_unix()));
+    assert!(redeemed.unwrap().is_ok());
+    alex.reopen();
+    assert!(alex.engine.friends().unwrap().is_empty());
+    assert_eq!(open_offers(&alex), [(id, Some(invitation.id), Vec::new())], "it still waits");
+    assert!(presents(&alex, &Identity::generate(), &invitation.text).is_err(), "it was somebody else's");
+
+    // The friend is saved, and then it dies before anything follows from it.
+    let me = identity(alex.inner()).unwrap();
+    assert!(friends::befriend(alex.inner(), &me, &acceptance, "Guest").unwrap());
+    alex.reopen();
+    assert_eq!(alex.engine.friends().unwrap()[0].id, guest.device_id());
+    assert_eq!(open_offers(&alex), [(id, None, vec![guest.device_id()])]);
+    // And once more, because the answer got lost.
+    presents(&alex, &guest, &invitation.text).unwrap();
+
+    alex.engine.remove_friend(guest.device_id()).unwrap();
+    for _ in 0..2 {
+        assert_eq!(presents(&alex, &guest, &invitation.text).unwrap_err().kind(), ErrorKind::Unauthorized);
+        assert!(alex.engine.friends().unwrap().is_empty() && open_offers(&alex).is_empty());
+        alex.reopen();
+    }
+}
+
+#[test]
+fn an_offer_that_changes_before_the_invitation_is_used_arrives_as_it_is_then() {
+    let mut alex = person("Alex");
+    let (first, second) = (alex.add(&alex.folder("One", &game(820))), alex.add(&alex.folder("Two", &game(830))));
+    let invitation = invited(&alex);
+    offer_waiting(&alex, first, invitation.id);
+    let replaced = offer_waiting(&alex, first, invitation.id);
+    let back = offer_waiting(&alex, second, invitation.id);
+    assert_eq!(open_offers(&alex).len(), 2, "one for each folder");
+    alex.engine.withdraw_offer(back).unwrap();
+    alex.reopen();
+    let guest = Identity::generate();
+    presents(&alex, &guest, &invitation.text).unwrap();
+    assert_eq!(open_offers(&alex), [(replaced, None, vec![guest.device_id()])]);
+    let heard = told(&alex, guest.device_id()).offers;
+    assert_eq!((heard.len(), heard[0].id, heard[0].collection), (1, replaced, first));
+}
+
+#[test]
+fn of_an_offer_that_waited_and_one_made_directly_the_newer_stays() {
+    let alex = person("Alex");
+    let item = alex.add(&alex.folder("Game", &game(840)));
+    for directly_last in [true, false] {
+        let guest = Identity::generate();
+        presents(&alex, &guest, &invited(&alex).text).unwrap();
+        let waited = invited(&alex);
+        let direct = || offer_to(&alex, item, to_friend(guest.device_id()));
+        let newer = match directly_last {
+            true => (offer_waiting(&alex, item, waited.id), direct()).1,
+            false => (direct(), offer_waiting(&alex, item, waited.id)).1,
+        };
+        // The app of a friend refuses to use one, but it could be another app.
+        presents(&alex, &guest, &waited.text).unwrap();
+        let theirs = open_offers(&alex).into_iter().filter(|(id, ..)| {
+            ledger(alex.inner())
+                .read(|ledger| {
+                    let sent = ledger.sent.iter().find(|sent| sent.id == *id);
+                    sent.is_some_and(|sent| sent.audience.contains(&To::Friend(guest.device_id())))
+                })
+                .unwrap()
+        });
+        assert_eq!(theirs.collect::<Vec<_>>(), [(newer, None, vec![guest.device_id()])]);
+    }
+}
+
+#[test]
+fn somebody_blocked_neither_gets_in_nor_uses_the_invitation_up() {
+    let alex = person("Alex");
+    let item = alex.add(&alex.folder("Game", &game(850)));
+    let (blocked, other) = (Identity::generate(), Identity::generate());
+    presents(&alex, &blocked, &invited(&alex).text).unwrap();
+    alex.engine.set_blocked(blocked.device_id(), true).unwrap();
+    alex.engine.remove_friend(blocked.device_id()).unwrap();
+    let invitation = invited(&alex);
+    let id = offer_waiting(&alex, item, invitation.id);
+    assert_eq!(presents(&alex, &blocked, &invitation.text).unwrap_err().kind(), ErrorKind::Unauthorized);
+    assert_eq!(open_offers(&alex), [(id, Some(invitation.id), Vec::new())]);
+    assert!(alex.engine.friends().unwrap().iter().all(|friend| friend.blocked));
+    // Its text can be copied again, and works for somebody else.
+    let text = alex.engine.invitation(invitation.id).unwrap().text;
+    presents(&alex, &other, &text).unwrap();
+    assert_eq!(open_offers(&alex), [(id, None, vec![other.device_id()])]);
+}
+
+#[test]
+fn an_expired_invitation_ends_with_its_text_and_its_offer() {
+    let mut alex = person("Alex");
+    let item = alex.add(&alex.folder("Game", &game(860)));
+    let invitation = invited(&alex);
+    offer_waiting(&alex, item, invitation.id);
+    let used = invited(&alex);
+    let guest = Identity::generate();
+    presents(&alex, &guest, &used.text).unwrap();
+    let past = now_unix() - 1;
+    book(alex.inner()).change(|r| r.invites.iter_mut().for_each(|invite| invite.expires_unix = past)).unwrap();
+    // Also if it is noticed only by the next start.
+    alex.reopen();
+    assert!(alex.engine.invitations().unwrap().is_empty() && open_offers(&alex).is_empty());
+    assert_eq!(alex.engine.invitation(invitation.id).unwrap_err().kind(), ErrorKind::NotFound);
+    assert_eq!(alex.engine.withdraw_invitation(invitation.id).unwrap_err().kind(), ErrorKind::NotFound);
+    let written = || std::fs::metadata(alex.config.data_dir.join("sharing.dat")).unwrap().modified().unwrap();
+    let before = written();
+    assert!(presents(&alex, &Identity::generate(), &invitation.text).is_err());
+    assert_eq!(written(), before, "strangers have nothing written");
+    assert_eq!(alex.engine.friends().unwrap().len(), 1, "who used one in time stays");
+    assert_eq!(issued::count(alex.inner()), 0, "the texts are gone");
 }
 
 #[test]
@@ -428,6 +627,416 @@ fn closing_the_app_is_not_taken_for_a_farewell() {
     assert!(port.sync(&friend, &[]).is_err() && !port.authorize(&friend, CollectionId::new()));
 }
 
+/// What `from` would hear if it sent this, the `number`th message since its app
+/// started.
+fn says(to: &TestEngine, from: DeviceId, number: u64, mut social: wire::Social) -> wire::Reply {
+    social.number = number;
+    let request = wire::encode(&wire::Request::Social(social)).unwrap();
+    wire::reply(&exchange::answer(to.inner(), from, &request).unwrap()).unwrap()
+}
+
+/// Everything `device` is told now.
+fn told(test: &TestEngine, device: DeviceId) -> wire::Social {
+    let here = social::Here::new(test.inner()).unwrap();
+    here.keep_up().unwrap();
+    here.snapshot(device).unwrap().expect("there is talking to it")
+}
+
+fn answers(offer: OfferId, answer: wire::WireAnswer) -> wire::Social {
+    wire::Social { answers: vec![(offer, answer)], ..wire::Social::default() }
+}
+
+/// An offer from somebody else.
+fn offers_this(item: CollectionId, build: BuildId, text: &str) -> wire::Social {
+    let offer = wire::WireOffer { id: OfferId::new(), collection: item, build, text: text.into(), gone: false };
+    wire::Social { offers: vec![offer], ..wire::Social::default() }
+}
+
+fn state_for(test: &TestEngine, device: DeviceId) -> udm_api::OfferState {
+    let offers = test.engine.offers().unwrap();
+    offers[0].people.iter().find(|person| person.who.id == device).unwrap().state
+}
+
+fn build_of(test: &TestEngine, item: CollectionId) -> BuildId {
+    test.engine.item(item).unwrap().versions[0].build
+}
+
+fn offer_to(test: &TestEngine, item: CollectionId, audience: Audience) -> OfferId {
+    let build = build_of(test, item);
+    let request = udm_api::OfferRequest {
+        item,
+        build,
+        audience: vec![audience],
+        invitation: None,
+        follows: Vec::new(),
+        text: None,
+        allow_uploads: true,
+    };
+    test.engine.offer(request).unwrap()
+}
+
+fn to_friend(id: DeviceId) -> Audience {
+    Audience::Friend { id, name: String::new() }
+}
+
+fn to_group(id: GroupId) -> Audience {
+    Audience::Group { id, name: String::new() }
+}
+
+/// A friend of `test` who is not there and never was, so that nothing real comes
+/// in between, not even the end of a connection.
+fn absent_friend(test: &TestEngine, name: &str) -> DeviceId {
+    // As inviting somebody does.
+    let settings = test.engine.settings().unwrap();
+    test.engine.save_settings(udm_api::Settings { sharing_enabled: true, ..settings }).unwrap();
+    let id = DeviceId(ContentHash::of(name.as_bytes()).0);
+    friends::remember_device(test.inner(), id, Some(name), true).unwrap();
+    refresh(test.inner()).unwrap();
+    id
+}
+
+/// How often the user was told that an offer arrived.
+fn notes(events: &mut udm_api::EventReceiver) -> usize {
+    let mut notes = 0;
+    while let Ok(event) = events.try_recv() {
+        notes += usize::from(matches!(event, Event::OfferReceived { .. }));
+    }
+    notes
+}
+
+#[test]
+fn only_the_device_it_is_about_sets_a_state_and_old_messages_change_nothing() {
+    use udm_api::OfferState;
+    use wire::WireAnswer;
+
+    let alex = person("Alex");
+    let item = alex.add(&alex.folder("Game", &game(70)));
+    let (sam, eve) = (absent_friend(&alex, "Sam"), absent_friend(&alex, "Eve"));
+    let offer = offer_to(&alex, item, to_friend(sam));
+
+    says(&alex, eve, 1, answers(offer, WireAnswer::HasIt));
+    assert_eq!(state_for(&alex, sam), OfferState::NotReached);
+    says(&alex, sam, 5, answers(offer, WireAnswer::NotNow));
+    assert_eq!(state_for(&alex, sam), OfferState::NotNow);
+    // Repeated, and an earlier one arriving late.
+    says(&alex, sam, 5, answers(offer, WireAnswer::HasIt));
+    says(&alex, sam, 4, answers(offer, WireAnswer::Received));
+    assert_eq!(state_for(&alex, sam), OfferState::NotNow);
+    // More than it says it wants is not shown as more.
+    says(&alex, sam, 6, answers(offer, WireAnswer::Getting { done: 900, total: 10 }));
+    assert_eq!(state_for(&alex, sam), OfferState::Getting { done_bytes: 10, total_bytes: 10 });
+    says(&alex, sam, 7, answers(offer, WireAnswer::Getting { done: 4, total: 10 }));
+    assert_eq!(offers::reported(alex.inner(), item, sam).unwrap(), Some((10, 4)));
+    assert_eq!(offers::reported(alex.inner(), item, eve).unwrap(), None);
+
+    // Its app started again and counts from the beginning.
+    let again = wire::Social { run: 1, ..answers(offer, WireAnswer::HasIt) };
+    says(&alex, sam, 1, again);
+    assert_eq!(state_for(&alex, sam), OfferState::HasIt);
+    // So it does after the connection was lost, with whatever number.
+    alex.inner().sharing.social.gone(sam);
+    says(&alex, sam, 1, wire::Social { run: 1, ..answers(offer, WireAnswer::NotNow) });
+    assert_eq!(state_for(&alex, sam), OfferState::NotNow);
+
+    // What one said is never passed on to another.
+    for device in [sam, eve] {
+        let told = told(&alex, device);
+        assert!(told.answers.is_empty() && told.versions.is_empty(), "{told:?}");
+        assert_eq!(told.offers.len(), usize::from(device == sam));
+    }
+    // Sharing off: nothing at all, which is not the same as having nothing.
+    let settings = alex.engine.settings().unwrap();
+    alex.engine.save_settings(udm_api::Settings { sharing_enabled: false, ..settings }).unwrap();
+    assert!(social::Here::new(alex.inner()).unwrap().snapshot(sam).unwrap().is_none());
+    assert!(matches!(says(&alex, sam, 2, wire::Social::default()), wire::Reply::Later));
+}
+
+#[test]
+fn a_flood_of_offers_costs_next_to_nothing() {
+    let alex = person("Alex");
+    let sam = absent_friend(&alex, "Sam");
+    let offers = |count: usize| {
+        let offer = |_| wire::WireOffer {
+            id: OfferId::new(),
+            collection: CollectionId::new(),
+            build: BuildId([1; 32]),
+            text: "x".repeat(280),
+            gone: false,
+        };
+        wire::Social { offers: (0..count).map(offer).collect(), ..wire::Social::default() }
+    };
+    let too_many = wire::encode(&wire::Request::Social(offers(10_000))).unwrap();
+    let refused = exchange::answer(alex.inner(), sam, &too_many).unwrap_err();
+    assert_eq!(refused.kind(), ErrorKind::LimitExceeded);
+
+    let mut later = 0;
+    let started = Instant::now();
+    for number in 1..=300 {
+        let reply = says(&alex, sam, number, offers(wire::MAX_OFFERS));
+        later += usize::from(matches!(reply, wire::Reply::Later));
+    }
+    // On a slow computer this takes longer than the time that the limit is for.
+    let (most, window) = social::MESSAGES;
+    let windows = 1 + (started.elapsed().as_secs() / window.as_secs()) as usize;
+    let taken = 300 - later;
+    assert!(taken >= 1 && taken <= windows * most as usize, "{taken} in {windows}");
+    let kept = ledger(alex.inner()).read(|ledger| ledger.received.len()).unwrap();
+    assert!(kept <= wire::MAX_OFFERS, "{kept}");
+    assert!(std::fs::metadata(alex.config.data_dir.join("offers.dat")).unwrap().len() < 128 * 1024);
+    // Nothing is known about any of those items, so none is shown.
+    assert!(alex.engine.incoming_offers().unwrap().is_empty());
+}
+
+#[test]
+fn offering_the_same_again_or_all_the_time_does_not_bother_anybody() {
+    use udm_api::IncomingState;
+
+    let sam = person("Sam");
+    let item = sam.add(&sam.folder("Game", &game(71)));
+    let installed = build_of(&sam, item);
+    let eve = absent_friend(&sam, "Eve");
+    let described = |n: u8| {
+        let build = BuildId([n; 32]);
+        sam.inner().db.record_version(item, build, VersionEvent::Seen, now_unix()).unwrap();
+        build
+    };
+    let mut events = sam.engine.subscribe();
+    says(&sam, eve, 1, offers_this(item, described(1), "Look"));
+    assert_eq!(notes(&mut events), 1);
+    let first = sam.engine.incoming_offers().unwrap().remove(0);
+    sam.engine.answer_offer(first.id, udm_api::OfferAnswer::NotNow).unwrap();
+
+    // Taken back and offered once more: the answer still stands.
+    says(&sam, eve, 2, offers_this(item, described(1), "Look again"));
+    let again = sam.engine.incoming_offers().unwrap().remove(0);
+    assert_eq!((again.id, again.state, again.text.as_deref()), (first.id, IncomingState::NotNow, Some("Look again")));
+    assert_eq!(notes(&mut events), 0);
+
+    for n in 3..=20 {
+        says(&sam, eve, n.into(), offers_this(item, described(n), ""));
+    }
+    assert!((1..=8).contains(&notes(&mut events)), "a few, then they are only listed");
+    let listed = sam.engine.incoming_offers().unwrap();
+    assert_eq!((listed.len(), listed[0].version.build), (1, BuildId([20; 32])));
+
+    // What is installed already is no news.
+    let other = absent_friend(&sam, "Kim");
+    says(&sam, other, 1, offers_this(item, installed, ""));
+    assert_eq!(notes(&mut events), 0);
+}
+
+#[test]
+fn claiming_to_offer_or_to_have_something_teaches_nobody_what_is_installed() {
+    use udm_api::IncomingState;
+    use wire::WireAnswer;
+
+    let sam = person("Sam");
+    let diary = sam.add(&sam.folder("Diary", &game(72)));
+    let build = build_of(&sam, diary);
+    let eve = absent_friend(&sam, "Eve");
+    let claims = |number: u64| {
+        let claim = wire::Social { versions: vec![(diary, build)], ..offers_this(diary, build, "") };
+        let wire::Reply::Social(told) = says(&sam, eve, number, claim) else { panic!("no answer") };
+        told
+    };
+    // As if it had said so in the list of what it offers, too.
+    book(sam.inner()).change(|records| _ = records.offered.entry(eve).or_default().insert(diary)).unwrap();
+    let heard = claims(1);
+    assert_eq!(heard.answers.iter().map(|(_, answer)| *answer).collect::<Vec<_>>(), [WireAnswer::Received]);
+    assert!(heard.versions.is_empty());
+    assert!(sam.engine.friend_versions(diary).unwrap().is_empty(), "nor is its claim believed");
+    // The user sees what is true.
+    assert_eq!(sam.engine.incoming_offers().unwrap()[0].state, IncomingState::HasIt);
+
+    // Shared between the two, it is told, unless the user is against it.
+    sam.inner().db.share_with(diary, SharedWith::Friend(eve)).unwrap();
+    refresh(sam.inner()).unwrap();
+    let heard = claims(2);
+    assert_eq!((heard.answers[0].1, heard.versions), (WireAnswer::HasIt, vec![(diary, build)]));
+    assert_eq!(sam.engine.friend_versions(diary).unwrap().len(), 1);
+    let settings = sam.engine.settings().unwrap();
+    sam.engine.save_settings(udm_api::Settings { tell_installed_version: false, ..settings }).unwrap();
+    let heard = claims(3);
+    assert_eq!((heard.answers[0].1, heard.versions), (WireAnswer::Received, Vec::new()));
+    assert_eq!(sam.engine.incoming_offers().unwrap()[0].state, IncomingState::HasIt);
+}
+
+#[test]
+fn of_two_offers_the_newer_counts_and_a_group_that_gives_an_item_up_ends_its_offer() {
+    let (alex, sam) = (person("Alex"), person("Sam"));
+    let item = alex.add(&alex.folder("Game", &game(73)));
+    accept(&alex, &sam, None);
+    let crew = alex.engine.create_group("Crew").unwrap();
+    accept(&alex, &sam, Some(crew));
+    let sam_id = id_of(&sam);
+    sam.engine.close();
+
+    let to_all = offer_to(&alex, item, to_group(crew));
+    let to_him = offer_to(&alex, item, to_friend(sam_id));
+    assert_eq!(told(&alex, sam_id).offers.iter().map(|offer| offer.id).collect::<Vec<_>>(), [to_him]);
+    let people = |id| {
+        let offers = alex.engine.offers().unwrap();
+        offers.iter().find(|offer| offer.id == id).map(|offer| offer.people.len())
+    };
+    assert_eq!((people(to_him), people(to_all)), (Some(1), Some(0)));
+    // An answer to the other one is an answer to nothing.
+    says(&alex, sam_id, 1, answers(to_all, wire::WireAnswer::HasIt));
+    assert_eq!(state_for(&alex, sam_id), udm_api::OfferState::NotReached);
+
+    alex.engine.withdraw_offer(to_him).unwrap();
+    assert_eq!(people(to_all), Some(1), "the offer to the group is still open");
+    // One to everybody covers him, so the one to him alone is over.
+    offer_to(&alex, item, to_friend(sam_id));
+    let last = offer_to(&alex, item, to_group(crew));
+    let left: Vec<OfferId> = alex.engine.offers().unwrap().iter().map(|offer| offer.id).collect();
+    assert_eq!(left, [last]);
+    assert!(facts(alex.inner()).unwrap().may_download(sam_id, item));
+
+    // As an admin would.
+    let action = udm_sharing::Action::WithdrawCollection { collection: item };
+    groups::append(alex.inner(), &identity(alex.inner()).unwrap(), crew, action).unwrap();
+    refresh(alex.inner()).unwrap();
+    assert!(!facts(alex.inner()).unwrap().may_download(sam_id, item));
+    assert!(alex.engine.offers().unwrap().is_empty());
+}
+
+#[test]
+fn an_offer_taken_back_leaves_the_list_of_a_group_unless_somebody_else_gives_the_item() {
+    let (alex, sam) = (person("Alex"), person("Sam"));
+    let item = alex.add(&alex.folder("Game", &game(74)));
+    let crew = alex.engine.create_group("Crew").unwrap();
+    accept(&alex, &sam, Some(crew));
+    let sam_id = id_of(&sam);
+    sam.engine.close();
+    let listed = || offers::is_listed(&facts(alex.inner()).unwrap(), crew, item);
+
+    let offer = offer_to(&alex, item, to_group(crew));
+    assert!(listed());
+    alex.engine.withdraw_offer(offer).unwrap();
+    assert!(!listed());
+
+    let offer = offer_to(&alex, item, to_group(crew));
+    book(alex.inner()).change(|records| _ = records.offered.entry(sam_id).or_default().insert(item)).unwrap();
+    alex.engine.withdraw_offer(offer).unwrap();
+    assert!(listed(), "Sam gives it to the others now");
+    assert!(!facts(alex.inner()).unwrap().may_download(sam_id, item), "but Alex does not");
+}
+
+#[test]
+fn members_who_are_no_friends_cannot_fill_the_records() {
+    let (alex, eve) = (person("Alex"), person("Eve"));
+    let crew = alex.engine.create_group("Crew").unwrap();
+    accept(&alex, &eve, Some(crew));
+    let eve_id = id_of(&eve);
+    eve.engine.close();
+    let me = identity(alex.inner()).unwrap();
+    let items: Vec<CollectionId> = (0..40).map(|_| CollectionId::new()).collect();
+    for &collection in &items {
+        let action = udm_sharing::Action::ShareCollection { collection, name: "x".into() };
+        groups::append(alex.inner(), &me, crew, action).unwrap();
+    }
+    refresh(alex.inner()).unwrap();
+    let friend = facts(alex.inner()).unwrap().friends.contains_key(&eve_id);
+    assert!(!friend);
+
+    let one = |collection| wire::WireOffer {
+        id: OfferId::new(),
+        collection,
+        build: BuildId([1; 32]),
+        text: String::new(),
+        gone: false,
+    };
+    // One item twice, one that is not the group's, and more than there is room for.
+    let mut offers = vec![one(items[0]), one(items[0]), one(CollectionId::new())];
+    offers.extend(items[1..].iter().copied().map(one));
+    says(&alex, eve_id, 1, wire::Social { offers, ..wire::Social::default() });
+    let kept = || ledger(alex.inner()).read(|ledger| ledger.received.clone()).unwrap();
+    assert_eq!(kept().len(), 32);
+    let different: BTreeSet<CollectionId> = kept().iter().map(|offer| offer.collection).collect();
+    assert!(different.len() == 32 && different.iter().all(|item| items.contains(item)));
+
+    // What is not the group's any more is none of her business.
+    for &collection in &items[..20] {
+        let action = udm_sharing::Action::WithdrawCollection { collection };
+        groups::append(alex.inner(), &me, crew, action).unwrap();
+    }
+    refresh(alex.inner()).unwrap();
+    assert!(kept().iter().all(|offer| items[20..].contains(&offer.collection)));
+    alex.engine.remove_member(crew, eve_id).unwrap();
+    assert!(kept().is_empty());
+}
+
+#[test]
+fn a_wrong_clock_neither_keeps_an_offer_for_ever_nor_ends_it_early() {
+    let alex = person("Alex");
+    let item = alex.add(&alex.folder("Game", &game(75)));
+    let sam = absent_friend(&alex, "Sam");
+    let offer = offer_to(&alex, item, to_friend(sam));
+    says(&alex, sam, 1, answers(offer, wire::WireAnswer::NotNow));
+    let answered = |at: i64| {
+        ledger(alex.inner()).change(|ledger| {
+            ledger.sent[0].answered = Some(at);
+            ledger.sent[0].answers.get_mut(&sam).unwrap().1 = at;
+        })
+    };
+    // The clock was years ahead when that was written down.
+    answered(now_unix() + 500_000_000).unwrap();
+    assert_eq!(alex.engine.offers().unwrap().len(), 1);
+    let since = ledger(alex.inner()).read(|ledger| ledger.sent[0].answered.unwrap()).unwrap();
+    assert!(since <= now_unix());
+    says(&alex, sam, 2, answers(offer, wire::WireAnswer::NotNow));
+    assert!(alex.engine.offers().unwrap()[0].people[0].heard.unwrap() <= now_unix());
+
+    answered(now_unix() - 15 * 86_400).unwrap();
+    assert!(alex.engine.offers().unwrap().is_empty());
+    assert!(!facts(alex.inner()).unwrap().may_download(sam, item));
+}
+
+#[test]
+fn sharing_goes_on_without_the_records_of_offers() {
+    let mut alex = person("Alex");
+    let item = alex.add(&alex.folder("Game", &game(76)));
+    let sam = absent_friend(&alex, "Sam");
+    offer_to(&alex, item, to_friend(sam));
+    alex.engine.close();
+    std::fs::write(alex.config.data_dir.join("offers.dat"), b"damaged").unwrap();
+    alex.reopen();
+    assert_eq!(alex.engine.friends().unwrap().len(), 1);
+    assert!(alex.engine.offers().unwrap().is_empty());
+    assert!(!facts(alex.inner()).unwrap().may_download(sam, item), "access ends with the offer");
+    offer_to(&alex, item, to_friend(sam));
+}
+
+#[test]
+fn there_is_room_for_a_new_offer_once_an_old_one_is_answered() {
+    let alex = person("Alex");
+    let item = alex.add(&alex.folder("Game", &game(77)));
+    let sam = absent_friend(&alex, "Sam");
+    offer_to(&alex, item, to_friend(sam));
+    let build = build_of(&alex, item);
+    ledger(alex.inner())
+        .change(|ledger| {
+            let first = ledger.sent.remove(0);
+            for _ in 0..wire::MAX_OFFERS {
+                ledger.sent.push(ledger::Sent { id: OfferId::new(), collection: CollectionId::new(), ..first.clone() });
+            }
+        })
+        .unwrap();
+    let request = || udm_api::OfferRequest {
+        item,
+        build,
+        audience: vec![to_friend(sam)],
+        invitation: None,
+        follows: Vec::new(),
+        text: None,
+        allow_uploads: true,
+    };
+    assert_eq!(alex.engine.offer(request()).unwrap_err().kind(), ErrorKind::NotPossible);
+    ledger(alex.inner()).change(|ledger| ledger.sent[5].answered = Some(now_unix())).unwrap();
+    alex.engine.offer(request()).unwrap();
+    assert_eq!(ledger(alex.inner()).read(|ledger| ledger.sent.len()).unwrap(), wire::MAX_OFFERS);
+}
+
 /// A version with many files and blocks, none of which exist.
 fn large(files: usize, blocks: usize) -> Manifest {
     let chunking = udm_core::ChunkingParams::DEFAULT;
@@ -455,6 +1064,10 @@ fn how_fast_blocks_are_read_for_others() {
     let block_kib = udm_api::Settings::default().block_kib;
     alex.engine.save_settings(udm_api::Settings { block_kib, ..alex.engine.settings().unwrap() }).unwrap();
     let item = alex.add(&alex.folder("Big", &Tree::new().file("big.pak", random_bytes(200, SIZE))));
+    let sam = person("Sam");
+    accept(&alex, &sam, None);
+    share_with(&alex, item, &sam, "1");
+    let device = id_of(&sam);
     let record = items::find(alex.inner(), item).unwrap();
     let content = items::applied(alex.inner(), &record).unwrap().unwrap();
     let blocks: Vec<BlobRef> = content.files[0].chunks.iter().map(|c| BlobRef { hash: c.hash, len: c.len }).collect();
@@ -468,7 +1081,7 @@ fn how_fast_blocks_are_read_for_others() {
                     loop {
                         let at = next.fetch_add(16, std::sync::atomic::Ordering::Relaxed);
                         let Some(rest) = blocks.get(at..).filter(|rest| !rest.is_empty()) else { return };
-                        let source = serve::blobs(alex.inner(), item).unwrap().unwrap();
+                        let source = serve::blobs(alex.inner(), device, item).unwrap().unwrap();
                         rest.iter().take(16).for_each(|blob| _ = source.read(blob).unwrap());
                     }
                 });
@@ -491,7 +1104,7 @@ fn how_long_it_takes_to_say_what_a_large_item_offers() {
     installation.chunking = content.chunking;
     alex.inner().db.save_installation(&installation).unwrap();
     alex.inner().db.record_version(item, build, udm_storage::VersionEvent::Installed, now_unix()).unwrap();
-    alex.inner().db.set_installed_state(installation.id, Some(build), None, Some(build)).unwrap();
+    alex.inner().db.set_installed_state(installation.id, Some(build), None, Some(build), None).unwrap();
     let time = |what: &str, work: &dyn Fn()| {
         let started = Instant::now();
         work();
@@ -504,8 +1117,34 @@ fn how_long_it_takes_to_say_what_a_large_item_offers() {
     alex.inner().sharing.serving.outdated(item);
     time("after a change of its description", &offer);
     time("its file list as it is sent", &|| {
-        assert!(serve::manifest(alex.inner(), item, build).unwrap().is_some());
+        assert!(serve::manifest(alex.inner(), DeviceId([9; 32]), item, build).unwrap().is_some());
     });
     let other = large(50_100, 20);
     time("comparing it with another one", &|| assert!(udm_manifest::similarity(&content, &other) > 0.9));
+}
+
+/// Its publisher corrects what a version is called before anybody could get it,
+/// and is then the first who has it.
+#[test]
+fn a_followed_version_that_is_released_anew_while_nobody_has_it_is_told_of_once() {
+    let sam = person("Sam");
+    let item = sam.add(&sam.folder("Game", &game(904)));
+    let (pat, build) = (absent_friend(&sam, "Pat"), BuildId([1; 32]));
+    book(sam.inner()).change(|records| _ = records.trusted_friends.insert((pat, item))).unwrap();
+    refresh(sam.inner()).unwrap();
+    let following = udm_api::Following { publisher: pat, mode: udm_api::FollowMode::Notify };
+    sam.engine.follow(item, following).unwrap();
+    let mut events = sam.engine.subscribe();
+    let mut told = || {
+        let events = std::iter::from_fn(|| events.try_recv().ok());
+        events.filter(|event| matches!(event, Event::VersionOffered { .. })).count()
+    };
+    let arrival = awaited::Arrival { collection: item, build, publisher: pat };
+    awaited::arrived(sam.inner(), arrival).unwrap();
+    awaited::look_again(sam.inner()).unwrap();
+    assert_eq!(told(), 0);
+    sam.inner().db.set_offers(item, pat, &[build], now_unix()).unwrap();
+    awaited::arrived(sam.inner(), arrival).unwrap();
+    awaited::look_again(sam.inner()).unwrap();
+    assert_eq!(told(), 1);
 }

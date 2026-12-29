@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use crate::path::WORK_DIR;
 use crate::{
@@ -18,6 +19,21 @@ pub fn random_bytes(seed: u64, len: usize) -> Vec<u8> {
     let mut out = vec![0u8; len];
     blake3::Hasher::new_derive_key("udm testkit").update(&seed.to_le_bytes()).finalize_xof().fill(&mut out);
     out
+}
+
+/// Also what another program, such as a virus scanner, is still looking at because it
+/// has just been written.
+fn read_patiently(path: &Path) -> Vec<u8> {
+    const IN_USE: i32 = 32;
+    let end = Instant::now() + Duration::from_secs(10);
+    loop {
+        match fs::read(path) {
+            Err(error) if error.raw_os_error() == Some(IN_USE) && Instant::now() < end => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            read => return read.unwrap_or_else(|error| panic!("{}: {error}", path.display())),
+        }
+    }
 }
 
 /// An in-memory folder: path to content. A path ending in `/` is an empty folder.
@@ -85,7 +101,7 @@ impl Tree {
                     self.read_dir(&entry.path(), &format!("{path}/"));
                 }
             } else {
-                self.0.insert(path, fs::read(entry.path()).unwrap());
+                self.0.insert(path, read_patiently(&entry.path()));
             }
         }
     }

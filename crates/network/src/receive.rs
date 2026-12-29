@@ -57,27 +57,45 @@ struct Receiver<'a> {
 /// arrive. They are kept even if the rest does not.
 pub(crate) async fn receive(batch: &Batch, recv: RecvStream) -> std::result::Result<u64, Fault> {
     let expected = batch.bytes() as usize + batch.blobs.len() * ITEM_HEADER;
-    let mut receiver = Receiver {
-        batch,
-        buffer: spare(&batch.job, expected.min(BUFFER_BYTES)),
-        parsed: 0,
-        filled: 0,
-        total: 0,
-        next: 0,
-        items: Vec::new(),
-        missing: Vec::new(),
-        storing: JoinSet::new(),
-    };
+    let mut receiver = Receiver::new(batch, spare(&batch.job, expected.min(BUFFER_BYTES)));
     let received = receiver.run(recv).await;
-    // Something is left if the answer was cut short.
-    let mut stored = receiver.hand_over().await;
-    while let Some(done) = receiver.storing.join_next().await {
-        stored = stored.and(finished(done));
-    }
-    stored.and(received).map(|()| receiver.total)
+    receiver.finish(received).await
 }
 
-impl Receiver<'_> {
+/// The same for an answer that is already here.
+#[cfg(test)]
+pub(crate) async fn arrived(batch: &Batch, answer: Vec<u8>) -> std::result::Result<u64, Fault> {
+    let mut receiver = Receiver::new(batch, answer);
+    receiver.filled = receiver.buffer.len();
+    let received = receiver.parse().map(drop);
+    receiver.finish(received).await
+}
+
+impl<'a> Receiver<'a> {
+    fn new(batch: &'a Batch, buffer: Vec<u8>) -> Self {
+        Self {
+            batch,
+            buffer,
+            parsed: 0,
+            filled: 0,
+            total: 0,
+            next: 0,
+            items: Vec::new(),
+            missing: Vec::new(),
+            storing: JoinSet::new(),
+        }
+    }
+
+    /// Waits until everything that arrived is stored.
+    async fn finish(mut self, received: Outcome) -> std::result::Result<u64, Fault> {
+        // Something is left if the answer was cut short.
+        let mut stored = self.hand_over().await;
+        while let Some(done) = self.storing.join_next().await {
+            stored = stored.and(finished(done));
+        }
+        stored.and(received).map(|()| self.total)
+    }
+
     async fn run(&mut self, mut recv: RecvStream) -> Outcome {
         let core = &self.batch.job.core;
         let mut handed_over = Instant::now();

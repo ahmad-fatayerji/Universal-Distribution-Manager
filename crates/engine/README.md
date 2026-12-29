@@ -37,7 +37,7 @@ Implements `udm_api::Backend`. `lib.rs` only delegates, one module per use case
   look it up again.
 * Small files that are not in the database go through `files`: the folder notes
   (`data_dir/folders`), the updates of folders outside the library
-  (`data_dir/outside`), `sharing.dat`, `app-update.json` and `speeds.json`.
+  (`data_dir/outside`), `sharing.dat`, `offers.dat`, `invitations.dat`, `awaited.dat`, `app-update.json` and `speeds.json`.
 
 * `Engine::open` starts, in this order: jobs, `update`, `keeping`, watching,
   `sharing`, `app_update` (their `on_open`). A failure there is logged; only a
@@ -159,9 +159,14 @@ it there without replacing anything.
   `preview_cleanup` of the same scope and removes at most what that listed. A
   stricter policy and unpinning only change what the next update and the next
   preview remove.
-* A version is shown as available offline when every block is in the store or in
-  files that belong to the installed version. The user's own files do not count:
-  they can go at any time without anyone being asked.
+* A version is shown as available offline when every block is in files that
+  belong to the installed version or is held in the store for this item, by a
+  kept version, an add-on or the originals behind one (`ChunkStore::lasting`).
+  The user's own files do not count, and neither do blocks that nobody, only an
+  unfinished download or only another item holds: they can go at any time without
+  anyone being asked. Until that has been looked at nothing is promised; kept
+  versions are looked at before the list is answered, in huge folders as far as
+  two seconds allow.
 * A kept version owns the blocks that the folder does not have. Whatever makes
   blocks disappear from a folder asks `keeping` first (`history_sink`,
   `before_recording`).
@@ -173,6 +178,52 @@ it there without replacing anything.
 * Preparing an update costs one read of the file list per kept version. They come
   from the shared memory of `items::manifest`; blocks are looked up with
   `ChunkStore::missing`, never one at a time.
+
+## Safety copies
+
+`keeping/copy`. The copy of the installed version is a kept version like any
+other (`Owner::Version` and a row in `kept`), only that it owns all of its
+blocks. `Database::safety_copy` says which version was copied last, which one
+that replaced, and what has been gathered for the next. Two rules hold at every
+moment, also after a crash:
+
+1. A kept version that is not installed owns at least what the recorded folder
+   does not have.
+2. The version that is noted as `copied` is kept and owns all of its blocks.
+   Whatever takes some of them away first ends that (`retire_safety_copy`,
+   `forget_kept_version`).
+
+From them follows who has to do what:
+
+* Until every block is stored they belong to `Owner::Transaction` of a random id
+  in `collections.gathered_by`, which `transactions_in_use` counts.
+  `finish_safety_copy` turns that owner into the version's, lists the version and
+  notes it as copied, all at once. A new version claims what it needs before the
+  gathered blocks of the one before are released.
+* Whatever records a state calls `copy::before_recording` first, by which the
+  older versions take over what they had only in the folder, and then
+  `copy::recorded`; `items::record::record_state` does, and `settle` again. It may
+  be called without an `Arc`: the background thread starts the job.
+* Whoever takes blocks from a version that is held in full lets the others take
+  over what they need: `share` and `slim`.
+* The job names no folder, so the item does not show as busy. `making` takes the
+  disk, then the folder with `jobs::hold`, reads for at most a second and saves
+  once. It opens only files of which the store lacks blocks, and reads only
+  those. It steps back when the hold is cancelled, when paused, while the
+  launcher is updating and while the only files left are locked.
+* A run has a serial number. One that was replaced or turned off meanwhile finds
+  that out with its next step and changes nothing. Whether something was recorded
+  since is asked in the same breath in which a run ends.
+* While the option is on, `candidates` protects the version that the installed one
+  replaced. Retention is applied when a copy of another version is finished, and
+  never by turning the option on.
+* Turned off, what is left is listed by the clean-up preview (`removed_copies`),
+  finished or not. A pin on the installed version stays, for when this app
+  replaces it.
+* Off, it costs a look at one row of the database when something is recorded or
+  shown.
+* The command line ends the engine with the command, so it waits for the copy of
+  what the command recorded (`commands::finish_copies`) and for no other.
 
 ## Sharing
 
@@ -192,6 +243,22 @@ it there without replacing anything.
   `friends::change_device`.
 * An item without a folder here exists while somebody offers it. Code that lists
   items and then reads each must expect `NotFound`.
+
+* Offers: `offers` makes, ends and shows them, `social` says and hears, `ledger`
+  is what `offers.dat` holds. `facts.by_offer` is derived from the open offers,
+  so whatever ends one calls `offers::retain` or `refresh`. What became of an
+  offer is read from the jobs and the folder (`social::Here`), never set by
+  the code that installs. After a change that others should hear of, call
+  `social::changed`; the tick of the worker compares what each connected device
+  would be told with what it was told. What decides about an offer while it holds
+  the ledger goes by `newest`, not by facts that it looked up before.
+* Invitations made here: `issued`. What became of one is read from `sharing.dat`
+  or the group history, never noted a second time; `issued::settle` drops texts
+  and moves waiting offers to the friend, and runs with every `refresh`. An
+  invitation is noted as used before the friend is saved; if the app dies in
+  between, the same device can present it again. `remove_friend` therefore
+  forgets what the friend had used, and both run one after the other
+  (`State::befriending`).
 
 ## App updates and diagnostics
 
