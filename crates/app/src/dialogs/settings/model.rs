@@ -110,6 +110,8 @@ pub struct FolderSpace {
     pub kept: u64,
     pub full_copies: u64,
     pub addons: u64,
+    /// What the safety copy takes, most of which the kept versions share.
+    pub copy: u64,
 }
 
 impl FolderSpace {
@@ -146,10 +148,13 @@ pub fn space(overview: &StorageOverview) -> Space {
     let sum = |field: fn(&ItemStorage) -> u64| overview.items.iter().map(field).fold(0, u64::saturating_add);
     let installed = sum(|item| item.installed_bytes);
     let kept = sum(|item| item.history_bytes);
+    // A copy shares what it can with the kept versions: what it takes beyond them
+    // is the app's as well.
+    let copies = sum(|item| item.copy_bytes.saturating_sub(item.history_bytes));
     // Version information and leftovers are the app's as well.
     let extra = [sum(|item| item.profile_bytes), overview.database_bytes, overview.temporary_bytes]
         .into_iter()
-        .fold(kept, u64::saturating_add);
+        .fold(kept.saturating_add(copies), u64::saturating_add);
     let mut folders: Vec<_> = overview
         .items
         .iter()
@@ -161,10 +166,11 @@ pub fn space(overview: &StorageOverview) -> Space {
             kept: item.history_bytes,
             full_copies: item.logical_history_bytes,
             addons: item.profile_bytes,
+            copy: item.copy_bytes,
         })
         .collect();
     folders.sort_by_cached_key(|folder| {
-        let extra = folder.kept.saturating_add(folder.addons);
+        let extra = folder.kept.max(folder.copy).saturating_add(folder.addons);
         (Reverse(extra), Reverse(folder.installed), folder.name.to_lowercase())
     });
     let used = overview.disk_total.saturating_sub(overview.disk_free);
@@ -226,6 +232,25 @@ mod tests {
         assert!(check_history_folder(Path::new("history"), games).is_err());
         assert!(check_history_folder(Path::new("d:/games/meridian/old"), games).is_err());
         assert!(check_history_folder(Path::new("D:\\Games\\History"), games).is_ok());
+    }
+
+    #[test]
+    fn a_copy_counts_once_with_what_it_shares() {
+        let item = |history_bytes, copy_bytes| ItemStorage {
+            id: CollectionId::new(),
+            name: "a".into(),
+            installed_bytes: 100,
+            history_bytes,
+            profile_bytes: 0,
+            copy_bytes,
+            logical_history_bytes: 0,
+            kept_versions: 0,
+        };
+        let overview =
+            StorageOverview { items: vec![item(30, 100), item(0, 7), item(50, 40)], ..StorageOverview::default() };
+        let space = space(&overview);
+        assert_eq!(space.extra, 30 + 70 + 7 + 50);
+        assert_eq!(space.folders.iter().map(|folder| folder.copy).collect::<Vec<_>>(), [100, 40, 7]);
     }
 
     #[test]

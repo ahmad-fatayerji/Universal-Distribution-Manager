@@ -29,16 +29,28 @@ enum Line {
     Version(SharedString),
 }
 
-/// Grouped by folder, in the order given.
-fn lines(removed: &[(String, String)]) -> Vec<Line> {
-    let mut lines = Vec::with_capacity(removed.len() + 1);
-    let mut folder = None;
+/// Grouped by folder, in the order given. The safety copy of a folder, switched
+/// off, is the last line below its name.
+fn lines(removed: &[(String, String)], copies: &[String]) -> Vec<Line> {
+    let mut lines = Vec::with_capacity(removed.len() + copies.len() + 1);
+    let copy = || Line::Version("The copy for going back after updates".into());
+    let mut folder: Option<&String> = None;
+    let end = |folder: Option<&String>, lines: &mut Vec<Line>| {
+        if folder.is_some_and(|name| copies.contains(name)) {
+            lines.push(copy());
+        }
+    };
     for (name, version) in removed {
         if folder != Some(name) {
+            end(folder, &mut lines);
             folder = Some(name);
             lines.push(Line::Folder(name.clone().into()));
         }
         lines.push(Line::Version(version.clone().into()));
+    }
+    end(folder, &mut lines);
+    for name in copies.iter().filter(|name| !removed.iter().any(|(folder, _)| folder == *name)) {
+        lines.extend([Line::Folder(name.clone().into()), copy()]);
     }
     lines
 }
@@ -101,7 +113,9 @@ impl CleanupDialog {
         let preview = Loaded::new(cx, load, |event| matches!(event, StoreEvent::Storage));
         let _subscription = cx.observe(&preview, |dialog, preview, cx| {
             dialog.lines =
-                Rc::new(preview.read(cx).ready().map_or_else(Vec::new, |found| lines(&found.preview.removed_versions)));
+                Rc::new(preview.read(cx).ready().map_or_else(Vec::new, |found| {
+                    lines(&found.preview.removed_versions, &found.preview.removed_copies)
+                }));
             cx.notify();
         });
         Self {
@@ -121,7 +135,8 @@ impl CleanupDialog {
 
     fn freed(&self, cx: &App) -> Option<u64> {
         let preview = &self.preview.read(cx).ready()?.preview;
-        (preview.freed_bytes > 0 || !preview.removed_versions.is_empty()).then_some(preview.freed_bytes)
+        let lists = !preview.removed_versions.is_empty() || !preview.removed_copies.is_empty();
+        (preview.freed_bytes > 0 || lists).then_some(preview.freed_bytes)
     }
 
     fn run(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -192,8 +207,14 @@ impl CleanupDialog {
         let line = dp(LINE).to_pixels(window.rem_size());
         let height = (LINE * self.lines.len() as f32).min(LIST_HEIGHT);
         let sizes = Rc::new(vec![size(px(0.0), line); self.lines.len()]);
-        let versions = self.lines.iter().filter(|l| matches!(l, Line::Version(_))).count() as u64;
-        let name = format!("Versions that will be removed: {}", format::count(versions));
+        let found = self.preview.read(cx).ready();
+        let copies = found.map_or(0, |found| found.preview.removed_copies.len());
+        let versions = found.map_or(0, |found| found.preview.removed_versions.len());
+        let name = match (versions, copies) {
+            (_, 0) => format!("Versions that will be removed: {}", format::count(versions as u64)),
+            (0, _) => format!("Copies that will be removed: {}", format::count(copies as u64)),
+            _ => format!("Versions and copies that will be removed: {}", format::count((versions + copies) as u64)),
+        };
         div()
             .id("removed-versions")
             .role(Role::List)
@@ -293,6 +314,7 @@ impl Render for CleanupDialog {
         }
         let temporary = (temporary_bytes > 0)
             .then(|| muted(format!("{} is left over from downloads.", format::bytes(temporary_bytes)), cx));
+        let only_copies = self.preview.read(cx).ready().is_some_and(|found| found.preview.removed_versions.is_empty());
         let versions = (!self.lines.is_empty()).then(|| {
             let warning = match wanted {
                 Some(wanted) => {
@@ -300,6 +322,7 @@ impl Render for CleanupDialog {
                         .text("Going back to it would then need somebody who has it.")
                         .into_any_element()
                 }
+                None if only_copies => muted("You switched these copies off:", cx).into_any_element(),
                 None => muted("You cannot go back to these afterwards:", cx).into_any_element(),
             };
             (warning, self.list(window, cx))
@@ -318,10 +341,23 @@ mod tests {
     use super::{Line, lines};
 
     #[test]
+    fn a_copy_that_goes_is_named_below_its_folder() {
+        let removed = [("A", "1"), ("B", "1")].map(|(a, b)| (a.to_string(), b.to_string()));
+        let copies = ["A".to_string(), "C".to_string()];
+        let copy = Line::Version("The copy for going back after updates".into());
+        let folder = |name: &'static str| Line::Folder(name.into());
+        let version = |name: &'static str| Line::Version(name.into());
+        assert_eq!(
+            lines(&removed, &copies),
+            [folder("A"), version("1"), copy.clone(), folder("B"), version("1"), folder("C"), copy]
+        );
+    }
+
+    #[test]
     fn versions_are_listed_under_their_folder() {
         let removed = [("A", "1"), ("A", "2"), ("B", "1")].map(|(a, b)| (a.to_string(), b.to_string()));
         assert_eq!(
-            lines(&removed),
+            lines(&removed, &[]),
             [
                 Line::Folder("A".into()),
                 Line::Version("1".into()),
