@@ -261,6 +261,17 @@ async fn a_copy_that_is_behind_says_why_once(cx: &mut TestAppContext) {
     assert_eq!(said, 1, "{:?}", app.labels(cx));
 }
 
+#[gpui_kit::test]
+async fn a_long_name_leaves_the_menu_in_a_narrow_window(cx: &mut TestAppContext) {
+    // A folder of the sample with a long path.
+    let app = App::start(cx, DemoState::Full, Start::default(), 760.0, 560.0).await;
+    let library = app.backend.library().expect("sample library");
+    let id = library.iter().find(|item| item.name == "Hollow Reach").expect("a long path").id;
+    app.go(cx, Place::Folder { id, tab: ItemTab::Versions });
+    let more = app.find(cx, "More actions").expect("the menu").bounds();
+    assert!(more.right() <= px(760.0), "{more:?}");
+}
+
 /// The two versions of the sample folder that stand in it, and one below.
 const NEWEST: &str = "Details of V1.4.2";
 const INSTALLED: &str = "Details of V1.4.1";

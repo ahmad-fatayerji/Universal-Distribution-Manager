@@ -301,9 +301,10 @@ impl RenderOnce for FolderSurface {
             (state.tab.clone(), state.shapes.clone())
         };
         let measured = tab_cell.clone();
+        // It gives way to what stands beside it: a long name or path is cut short
+        // rather than pushing the menu out of a narrow window.
         let tab = div()
             .relative()
-            .flex_none()
             .max_w(relative(0.62))
             .min_w(dp(room.tab))
             .h_full()
