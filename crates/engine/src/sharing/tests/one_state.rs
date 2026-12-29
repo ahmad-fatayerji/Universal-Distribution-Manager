@@ -86,8 +86,43 @@ fn an_offer_is_never_out_of_sight_while_it_is_made_again_for_others() {
             scope.spawn(|| watch(&|| rebuild(alex.inner()).unwrap().offered_to(sam).len() == 1));
             scope.spawn(|| watch(&|| offered_to(&alex, sam).len() == 1));
             scope.spawn(|| watch(&|| alex.engine.offers().unwrap().iter().any(sees_sam)));
+            // Something else changes all the time.
+            scope.spawn(|| watch(&|| refresh(alex.inner()).is_ok()));
         });
     });
+}
+
+/// Something else changed at the same time and took longer to see it through.
+#[test]
+fn who_was_looked_up_before_an_offer_was_made_does_not_end_it() {
+    let (alex, sam, crew, item) = sam_is_away();
+    let before = facts(alex.inner()).unwrap();
+    let offer = offer_to(&alex, item, to_group(crew));
+    leave_behind(alex.inner(), &before).unwrap();
+    refresh(alex.inner()).unwrap();
+    assert_eq!(offered_to(&alex, sam), [offer]);
+}
+
+/// The same on the other side.
+#[test]
+fn who_was_looked_up_before_an_offer_came_does_not_forget_it() {
+    let (sam, item, build) = listener();
+    let before = facts(sam.inner()).unwrap();
+    let eve = absent_friend(&sam, "Eve");
+    says(&sam, eve, 1, offers_this(item, build(1), ""));
+    let now = facts(sam.inner()).unwrap();
+    let use_these = |facts: &Arc<Facts>| *sam.inner().sharing.facts.write() = Some(facts.clone());
+    use_these(&before);
+    std::thread::scope(|scope| {
+        let looks = |_: &ledger::Ledger| {
+            scope.spawn(|| social::forget_strangers(sam.inner()).unwrap());
+            // Long enough for it to have looked.
+            std::thread::sleep(Duration::from_millis(300));
+            use_these(&now);
+        };
+        ledger(sam.inner()).read(looks).unwrap();
+    });
+    assert_eq!(sam.engine.incoming_offers().unwrap().len(), 1);
 }
 
 /// Of two messages the one with the greater number counts. So it has its number

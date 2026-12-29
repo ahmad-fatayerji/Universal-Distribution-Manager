@@ -25,7 +25,7 @@ use super::ledger::{Installed, Received};
 use super::node::{self, Running};
 use super::wire::{self, Reply, Request, Social, WireAnswer, WireOffer};
 use super::worker::Task;
-use super::{book, exchange, facts, ledger, offers, serve};
+use super::{book, exchange, facts, ledger, newest, offers, serve};
 use crate::items::ItemRecord;
 use crate::{Inner, items, jobs, now_unix, versions};
 
@@ -461,6 +461,8 @@ pub(super) fn forget_strangers(engine: &Inner) -> Result<()> {
     let current = facts(engine)?;
     let state = &engine.sharing.social;
     let (over, forgotten) = ledger(engine).change_if_different(|ledger| {
+        // Whoever learnt of somebody new may have been here first.
+        let current = newest(engine, &current);
         let before = ledger.versions.len();
         let received = std::mem::take(&mut ledger.received).into_iter();
         let (kept, over): (Vec<_>, Vec<_>) = received.partition(|offer| current.concerns(offer.from, offer.collection));
