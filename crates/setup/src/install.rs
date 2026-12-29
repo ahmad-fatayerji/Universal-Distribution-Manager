@@ -61,7 +61,10 @@ pub fn install(order: &Order, ctx: &OpContext) -> Result<()> {
 }
 
 pub fn install_with(order: &Order, ctx: &OpContext, hook: &mut Hook) -> Result<()> {
-    let Order { places, package, version, choices, .. } = *order;
+    // What Windows is told about the folder is read again by later versions.
+    let choices = &Choices { folder: entries::long(&order.choices.folder), ..order.choices.clone() };
+    let order = &Order { choices, ..*order };
+    let Order { places, package, version, .. } = *order;
     let folder = &choices.folder;
     entries::check_folder(places, folder)?;
     let _lock = Lock::hold(folder)?;

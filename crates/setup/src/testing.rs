@@ -10,10 +10,11 @@ use windows_registry::CURRENT_USER;
 use crate::package::{self, Package};
 use crate::places::TEST_REGISTRY;
 use crate::registry;
-use crate::{APP, HELPERS, Places};
+use crate::{APP, HELPERS, Places, entries};
 
 pub struct World {
-    folder: tempfile::TempDir,
+    _folder: tempfile::TempDir,
+    root: PathBuf,
     pub places: Places,
 }
 
@@ -21,15 +22,17 @@ impl World {
     #[allow(clippy::new_without_default)] // Making one touches the disk.
     pub fn new() -> Self {
         let folder = tempfile::tempdir().expect("a temporary folder");
-        let places = Places::below(folder.path());
+        // GitHub's computers name the temporary folder by its short name.
+        let root = entries::long(folder.path());
+        let places = Places::below(&root);
         for dir in [&places.start_menu, &places.desktop, &places.temp] {
             fs::create_dir_all(dir).expect("folders of the test");
         }
-        Self { folder, places }
+        Self { _folder: folder, root, places }
     }
 
     pub fn root(&self) -> &Path {
-        self.folder.path()
+        &self.root
     }
 
     /// The setup file whose programs `tag` tells apart from those of others.

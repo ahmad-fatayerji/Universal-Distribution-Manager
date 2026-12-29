@@ -97,6 +97,19 @@ impl Drop for Runs {
     }
 }
 
+/// The other name Windows has for `path`, where the drive keeps such names.
+fn short(path: &Path) -> Option<PathBuf> {
+    use std::os::windows::ffi::{OsStrExt as _, OsStringExt as _};
+    let name: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    let mut found = [0; 1024];
+    // SAFETY: the name is zero-terminated, and the buffer is passed with its size.
+    let length = unsafe {
+        windows::Win32::Storage::FileSystem::GetShortPathNameW(windows::core::PCWSTR(name.as_ptr()), Some(&mut found))
+    } as usize;
+    let found: PathBuf = std::ffi::OsString::from_wide(&found[..length]).into();
+    (length > 0 && found != path).then_some(found)
+}
+
 /// `link` leads to `folder`.
 fn junction(link: &Path, folder: &Path) {
     let made = command("cmd").args(["/C", "mklink", "/J"]).arg(link).arg(folder).output().expect("made");
@@ -145,6 +158,45 @@ fn a_fresh_installation_writes_what_windows_needs() {
         let icon = value(&world, &format!(r"Classes\{progid}\DefaultIcon"), "");
         assert_eq!(icon, Some(format!("{app_text},0")));
     }
+}
+
+#[test]
+fn the_short_name_of_a_folder_means_the_same_one() {
+    let world = World::new();
+    let parent = world.root().join("A folder with a long name");
+    fs::create_dir(&parent).expect("made");
+    let Some(other) = short(&parent) else {
+        eprintln!("this drive keeps no short names");
+        return;
+    };
+    let (long, short) = (parent.join("UDM"), other.join("UDM"));
+    // Empty keys may stay: other programs keep theirs there as well.
+    let snapshot = || {
+        let mut all = world.snapshot();
+        all.retain(|name, _| !name.starts_with("registry ") || name.contains('['));
+        all
+    };
+    let before = snapshot();
+    for (installed, removed) in [(&short, &long), (&long, &short), (&short, &short)] {
+        put(&world, "1.0.0", &Choices { folder: installed.clone(), ..everything(&world) });
+        assert_eq!(value(&world, UNINSTALL, "InstallLocation").as_deref(), long.to_str());
+        assert_eq!(shortcut::target(&link(&world.places.desktop)), Some(long.join(APP)));
+        for folder in [&long, &short] {
+            assert_eq!(
+                current_choices(&world.places, folder),
+                Choices { folder: folder.clone(), ..everything(&world) }
+            );
+        }
+        uninstall(&world.places, removed, false, &OpContext::detached()).expect("removed");
+        assert_eq!(snapshot(), before);
+    }
+
+    // UDM's own data is recognised as well.
+    let data = &world.places.data[0].with_file_name("UDM and its data");
+    fs::create_dir_all(data).expect("made");
+    let places = Places { data: [data.clone(), data.clone()], ..world.places.clone() };
+    let inside = self::short(data).expect("as before").join("Programs");
+    assert_eq!(choose_folder(&places, &inside).expect_err("refused").kind(), ErrorKind::NotPossible);
 }
 
 #[test]
@@ -379,7 +431,12 @@ fn a_program_that_runs_is_never_touched() {
         assert_eq!(remove(&world, true).expect_err("open").kind(), ErrorKind::Busy, "{name}");
         assert_eq!(world.snapshot(), before, "{name}");
         drop(runs);
-        assert_eq!(busy(&world.places, folder, false), None, "{name}");
+        // Windows and virus scanners may hold the file a moment longer.
+        let until = Instant::now() + Duration::from_secs(10);
+        while busy(&world.places, folder, false).is_some() {
+            assert!(Instant::now() < until, "{name}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 }
 

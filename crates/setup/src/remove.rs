@@ -120,6 +120,8 @@ pub fn uninstall_with(
     hook: &mut dyn FnMut(Step) -> Result<()>,
 ) -> Result<()> {
     ctx.check()?;
+    // Now, because a folder that is gone has no other name to be found by.
+    let folder = &*entries::long(folder);
     if !folder.is_absolute() || !(entries::has_app(folder) || is_installed_at(places, folder)) {
         return Err(Error::new(ErrorKind::NotFound, "there is no installation of UDM in that folder"));
     }
