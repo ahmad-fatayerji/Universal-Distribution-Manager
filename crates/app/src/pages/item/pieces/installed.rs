@@ -85,21 +85,23 @@ impl ItemPage {
                 .on_click(move |_, window, cx| nav::go(Place::Folder { id, tab: ItemTab::Profiles }, window, cx));
             return Installed { lines: settled(lines, Some(off), vec![review.into_any_element()]), leads: false };
         }
-        // Where friends stand in the size's place, a copy that is behind still says so.
-        let problem = keep::copy_problem(&scene.data.copy, item.origin.as_deref()).filter(|_| scene.social);
+        let (controls, friends) = self.who_gets_it(scene, cx);
+        // Where a line about friends stands in the size's place, a copy that is
+        // behind still says so.
+        let problem = keep::copy_problem(&scene.data.copy, item.origin.as_deref()).filter(|_| friends);
         let lines = match problem {
             Some(problem) => lines.note_plain(&problem),
             None => lines,
         };
-        Installed { lines: lines.action(self.who_gets_it(scene, cx)), leads: false }
+        Installed { lines: lines.action(controls), leads: false }
     }
 
     /// *Offer…* and one line about friends while there is somebody, else how much
-    /// the folder takes.
-    fn who_gets_it(&self, scene: &Scene, cx: &App) -> Vec<AnyElement> {
-        let Some(installed) = scene.installed else { return Vec::new() };
+    /// the folder takes. Says whether the line about friends is what stands there.
+    fn who_gets_it(&self, scene: &Scene, cx: &App) -> (Vec<AnyElement>, bool) {
+        let Some(installed) = scene.installed else { return (Vec::new(), false) };
         if !scene.social {
-            return vec![size_words(scene, cx)];
+            return (vec![size_words(scene, cx)], false);
         }
         let item = scene.item.id;
         let offer = big(neutral_button("offer", "Offer…"))
@@ -108,6 +110,7 @@ impl ItemPage {
             .on_click(move |_, window, cx| nav::go(Place::Offer { item, build: None, to: None }, window, cx));
         let have = self.friends.read(cx).ready().map_or(&[][..], Vec::as_slice);
         let line = beside_offer(item, installed, &scene.data.versions, &scene.people.offers, have);
+        let friends = line.is_some();
         let line = match line {
             Some(line) => {
                 let disc = match line.whom {
@@ -126,7 +129,7 @@ impl ItemPage {
             }
             None => size_words(scene, cx),
         };
-        vec![offer.into_any_element(), line]
+        (vec![offer.into_any_element(), line], friends)
     }
 }
 

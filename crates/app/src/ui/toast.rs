@@ -159,8 +159,8 @@ pub fn toast_warning(window: &mut Window, cx: &mut App, text: impl Into<SharedSt
     Toast { tone: Tone::Warning, title: None, text: text.into(), action: None, passes: false }.show(window, cx);
 }
 
-/// News with one thing that can be done about it. It stays until it is answered:
-/// nothing else offers that.
+/// News with one thing that can be done about it. It goes away by itself, as
+/// the same is in the folder's menu and a toast would lie on the page's buttons.
 pub fn toast_offer(
     window: &mut Window,
     cx: &mut App,
@@ -169,7 +169,7 @@ pub fn toast_offer(
     act: impl Fn(&mut Window, &mut App) + 'static,
 ) {
     let action: Act = Rc::new(act);
-    Toast { tone: Tone::Info, title: None, text, action: Some((label, action)), passes: false }.show(window, cx);
+    Toast { tone: Tone::Info, title: None, text, action: Some((label, action)), passes: true }.show(window, cx);
 }
 
 /// A failure that stays until the user dismisses it.

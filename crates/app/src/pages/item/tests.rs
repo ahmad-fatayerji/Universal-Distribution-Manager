@@ -226,6 +226,14 @@ async fn a_cancelled_first_copy_and_a_copy_switched_off(cx: &mut TestAppContext)
     app.click(cx, "Cancel this task");
     app.advance(cx, 1.0);
     assert_eq!(copy(&app), CopyState::Off, "nothing is behind it, so it is off");
+    // Cancelled from Activity it is the same.
+    switch_on(&app, cx);
+    app.advance(cx, 1.0);
+    app.go(cx, Place::Activity);
+    app.click(cx, "Cancel: Skyline Racers");
+    app.advance(cx, 1.0);
+    assert_eq!(copy(&app), CopyState::Off);
+    app.go(cx, Place::Folder { id, tab: ItemTab::Versions });
 
     switch_on(&app, cx);
     app.advance(cx, 20.0);
@@ -243,6 +251,14 @@ async fn a_folder_without_another_program_has_no_copy_entry(cx: &mut TestAppCont
     let (app, _) = open(cx, 0, ItemTab::Versions).await;
     app.click(cx, "More actions");
     assert!(!app.labels(cx).iter().any(|label| label.starts_with("Keep a copy before")));
+}
+
+#[gpui_kit::test]
+async fn a_copy_that_is_behind_says_why_once(cx: &mut TestAppContext) {
+    // The single file of the sample: its copy waits for a program.
+    let (app, _) = open(cx, 3, ItemTab::Versions).await;
+    let said = app.labels(cx).into_iter().filter(|label| label.contains("The copy waits")).count();
+    assert_eq!(said, 1, "{:?}", app.labels(cx));
 }
 
 /// The two versions of the sample folder that stand in it, and one below.
