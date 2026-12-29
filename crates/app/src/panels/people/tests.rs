@@ -300,7 +300,8 @@ async fn a_group_needs_a_name_and_leaving_it_asks_first(cx: &mut TestAppContext)
     let made = groups(&app);
     assert_eq!(made.len(), before + 1);
     assert_eq!(made.iter().find(|g| g.name == "Book club").expect("made").my_role, Role::Owner);
-    assert!(app.shows(cx, "Invite someone…"), "goes on with the group");
+    assert!(app.shows(cx, "Invite people…"), "goes on with the group");
+    assert!(app.shows(cx, "Nobody is in Book club yet"));
 
     assert!(!app.shows(cx, "Leave group…"), "a group needs an owner, and there is nobody else");
 
@@ -322,7 +323,10 @@ async fn an_owner_hands_a_group_on_before_leaving_it(cx: &mut TestAppContext) {
     app.dialog(cx, Dialog::Group { id: Some(id) });
     app.click(cx, "Leave group…");
     assert!(!app.shows(cx, "Leave group"), "not before there is another owner");
+    app.click(cx, "Robin");
+    assert!(app.shows(cx, "Leave group"), "with a successor it can be left");
     app.click(cx, "Back");
+    assert_eq!(group(&app).my_role, Role::Owner, "nothing was handed over");
     app.click(cx, "Role of Alex: Member");
     app.click(cx, "Make owner…");
     app.press(cx, "enter");
@@ -576,4 +580,19 @@ async fn a_folder_that_looks_right_is_only_used_when_somebody_says_so(cx: &mut T
     let item = app.item(offer.collection);
     assert_eq!(item.item.path, suggested);
     assert_eq!(item.following.map(|f| f.mode), Some(FollowMode::Notify));
+}
+
+#[gpui_kit::test]
+async fn an_owner_may_choose_the_successor_while_leaving(cx: &mut TestAppContext) {
+    let app = open(cx, DemoState::Full).await;
+    let id = app.backend.groups().expect("groups").remove(0).id;
+    app.dialog(cx, Dialog::Group { id: Some(id) });
+    app.click(cx, "Leave group…");
+    app.click(cx, "Alex");
+    app.press(cx, "enter");
+    assert!(app.backend.groups().expect("groups").iter().any(|group| group.id == id), "Enter does not leave");
+    app.click(cx, "Leave group…");
+    app.click(cx, "Alex");
+    app.click(cx, "Leave group");
+    assert!(app.backend.groups().expect("groups").iter().all(|group| group.id != id));
 }

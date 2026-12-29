@@ -4,10 +4,12 @@
 use std::rc::Rc;
 use std::sync::Arc;
 
+use gpui_kit::TestSupportExt as _;
 use gpui_kit::assets::IconName as Icons;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::menu::DropdownMenu as _;
+use gpui_kit::component::radio::{Radio, RadioGroup};
 use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::component::{VirtualListScrollHandle, v_virtual_list};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -20,8 +22,8 @@ use crate::panels::people::{avatar, presence_line, words};
 use crate::store::{Loadable, Loaded, StoreEvent, perform, run_in};
 use crate::theme::{TextRole as _, dp, tokens};
 use crate::ui::{
-    ButtonExt as _, Disclosure, ErrorNotice, FormField, SkeletonRows, answer_footer, dialog_footer, hint, menu_item,
-    text_input,
+    ButtonExt as _, Disclosure, ErrorNotice, FormField, SkeletonRows, answer_footer, dialog_footer, dialog_part, hint,
+    menu_item, text_input,
 };
 
 const MEMBER_HEIGHT: f32 = 60.0;
@@ -49,6 +51,8 @@ pub struct GroupDialog {
     failure: Option<Failure>,
     groups: Entity<Loaded<Arc<Vec<GroupInfo>>>>,
     asking: Option<Asking>,
+    /// Who looks after the group once its owner has left.
+    successor: Option<DeviceId>,
     /// What the roles may do, shown on request.
     details: bool,
     members: VirtualListScrollHandle,
@@ -82,6 +86,7 @@ impl GroupDialog {
             failure: None,
             groups,
             asking: None,
+            successor: None,
             details: false,
             members: VirtualListScrollHandle::new(),
             primary: cx.focus_handle(),
@@ -124,6 +129,7 @@ impl GroupDialog {
 
     fn ask(&mut self, asking: Option<Asking>, window: &mut Window, cx: &mut Context<Self>) {
         self.asking = asking;
+        self.successor = None;
         // The harmless button, so that Enter does no harm.
         if self.asking.is_some() { &self.keep } else { &self.primary }.focus(window, cx);
         cx.notify();
@@ -133,7 +139,13 @@ impl GroupDialog {
         let (Some(group), Some(asking)) = (self.id, self.asking.clone()) else { return };
         match asking {
             Asking::Leave => {
-                perform(window, cx, Some("You left the group"), move |b| b.leave_group(group));
+                let successor = self.successor;
+                perform(window, cx, Some("You left the group"), move |b| {
+                    if let Some(successor) = successor {
+                        b.set_role(group, successor, Role::Owner)?;
+                    }
+                    b.leave_group(group)
+                });
                 gpui_kit::component::WindowExt::close_dialog(window, cx);
             }
             Asking::Remove(device, _) => {
@@ -222,6 +234,15 @@ impl GroupDialog {
             let names = words::name_list(group.shared_items.iter().map(String::as_str));
             hint(format!("Shared here: {names}"), cx)
         });
+        // Whoever is alone in it waits for the first invitation to be used.
+        if group.members.len() <= 1 {
+            return div()
+                .flex()
+                .flex_col()
+                .gap(dp(8.0))
+                .child(said("nobody", format!("Nobody is in {} yet", group.name), cx))
+                .child(hint("Everybody joins with an invitation of their own.", cx));
+        }
         let open = self.details;
         let details = Disclosure::new("group-details", "Details", open)
             .accessible_name("Details: what the roles may do")
@@ -241,7 +262,12 @@ impl GroupDialog {
             .when(open, |body| body.children(roles))
     }
 
-    fn question(&self, group: &GroupInfo) -> Div {
+    /// An owner says who is next before leaving.
+    fn hands_on(&self, group: &GroupInfo) -> bool {
+        self.asking == Some(Asking::Leave) && group.my_role == Role::Owner
+    }
+
+    fn question(&self, group: &GroupInfo, cx: &mut Context<Self>) -> Div {
         let text = match &self.asking {
             Some(Asking::Remove(_, name)) => format!(
                 "{name} no longer gets what is shared with {}. What they already have stays with them.",
@@ -251,20 +277,38 @@ impl GroupDialog {
                 "{name} can then do everything in {}. You become an administrator, and only {name} can change that.",
                 group.name
             ),
-            _ if group.my_role == Role::Owner => {
-                format!(
-                    "{} needs an owner. Make somebody else the owner first, with the button for their role.",
-                    group.name
-                )
-            }
             _ => format!(
-                "You no longer get what is shared with {}. Folders on this PC stay as they are. To come \
+                "You get nothing from {} any more, and it nothing from you. Your folders stay as they are. To come \
                  back you need a new invitation.",
                 group.name
             ),
         };
-        div().child(text)
+        let body = div().flex().flex_col().gap(dp(12.0)).child(div().child(text));
+        if !self.hands_on(group) {
+            return body;
+        }
+        let others: Vec<(DeviceId, String)> =
+            group.members.iter().filter(|m| !m.is_me).map(|m| (m.device, m.name.clone())).collect();
+        let chosen = others.iter().position(|(device, _)| Some(*device) == self.successor);
+        let ids: Vec<DeviceId> = others.iter().map(|(device, _)| *device).collect();
+        let choice = RadioGroup::vertical("successor")
+            .gap(dp(0.0))
+            .selected_index(chosen)
+            .on_change(cx.listener(move |dialog, at: &usize, _, cx| {
+                dialog.successor = ids.get(*at).copied();
+                cx.notify();
+            }))
+            .children(others.into_iter().map(|(device, name)| {
+                Radio::new(SharedString::from(format!("successor-{device}"))).label(name).py(dp(6.0))
+            }));
+        body.child(dialog_part("successor-part", "Who looks after it then?").child(choice))
     }
+}
+
+/// A sentence that screen readers are told of.
+fn said(id: &'static str, text: String, _: &App) -> impl IntoElement {
+    let label: SharedString = text.into();
+    div().id(id).role(gpui_kit::Role::Status).aria_label(label.clone()).child(label).test_support()
 }
 
 /// Initial, name and presence of a member.
@@ -285,7 +329,7 @@ fn who(member: &GroupMember, cx: &App) -> Div {
 
 fn invite_button(group: GroupId, primary: bool) -> Button {
     Button::new("invite-member")
-        .caption("Invite someone…")
+        .caption("Invite people…")
         .when(primary, |button| button.primary())
         .on_click(move |_, window, cx| nav::open_dialog(Dialog::Invite { group: Some(group) }, window, cx))
 }
@@ -346,7 +390,7 @@ impl DialogView for GroupDialog {
                 cx,
             ),
             (_, None, _) => dialog_footer(None, [close_button("Close").track_focus(&self.primary)]),
-            (_, Some(group), Some(Asking::Leave)) if group.my_role == Role::Owner => {
+            (_, Some(group), Some(Asking::Leave)) if self.hands_on(group) && self.successor.is_none() => {
                 dialog_footer(None, [self.back_button(cx)])
             }
             (_, _, Some(asking)) => {
@@ -392,14 +436,15 @@ impl Render for GroupDialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let body = if self.id.is_none() {
             let error = self.name_missing.then_some("Enter a name for the group.");
-            FormField::new("Group name")
+            let field = FormField::new("Group name")
                 .help("Members see this name.")
                 .error(error)
-                .child(text_input(&self.name, "Group name"))
-                .into_any_element()
+                .child(text_input(&self.name, "Group name"));
+            let what = hint("What you offer to a group, everybody in it can get.", cx);
+            div().flex().flex_col().gap(dp(12.0)).child(what).child(field).into_any_element()
         } else {
             match (self.groups.read(cx).value().clone(), self.group(cx).cloned()) {
-                (_, Some(group)) if self.asking.is_some() => self.question(&group).into_any_element(),
+                (_, Some(group)) if self.asking.is_some() => self.question(&group, cx).into_any_element(),
                 (_, Some(group)) => self.overview(&group, window, cx).into_any_element(),
                 (Loadable::Failed(failure), None) => {
                     let groups = self.groups.clone();

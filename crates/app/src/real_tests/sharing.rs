@@ -172,9 +172,9 @@ async fn a_group_changes_its_owner_before_the_first_one_leaves(
     hers.dialog(ada_cx, Dialog::Group { id: None });
     hers.input(ada_cx, "Crew");
     hers.click(ada_cx, "Create group");
-    wait_for_button(&hers, ada_cx, "Invite someone…");
+    wait_for_button(&hers, ada_cx, "Invite people…");
     assert!(!hers.shows(ada_cx, "Leave group…"), "she is its owner and alone");
-    hers.click(ada_cx, "Invite someone…");
+    hers.click(ada_cx, "Invite people…");
     wait_for_button(&hers, ada_cx, "Details: what they may do");
     hers.click(ada_cx, "Details: what they may do");
     hers.click(ada_cx, "Publisher");
