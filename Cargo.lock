@@ -9257,7 +9257,7 @@ checksum = "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20"
 
 [[package]]
 name = "udm-api"
-version = "0.1.0"
+version = "0.1.0-beta.1"
 dependencies = [
  "futures",
  "serde",
@@ -9266,7 +9266,7 @@ dependencies = [
 
 [[package]]
 name = "udm-app"
-version = "0.1.0"
+version = "0.1.0-beta.1"
 dependencies = [
  "clap",
  "directories",
@@ -9287,7 +9287,7 @@ dependencies = [
 
 [[package]]
 name = "udm-bench"
-version = "0.1.0"
+version = "0.1.0-beta.1"
 dependencies = [
  "rayon",
  "tempfile",
@@ -9299,7 +9299,7 @@ dependencies = [
 
 [[package]]
 name = "udm-cli"
-version = "0.1.0"
+version = "0.1.0-beta.1"
 dependencies = [
  "clap",
  "serde",
@@ -9314,7 +9314,7 @@ dependencies = [
 
 [[package]]
 name = "udm-core"
-version = "0.1.0"
+version = "0.1.0-beta.1"
 dependencies = [
  "blake3",
  "fastcdc",
@@ -9333,7 +9333,7 @@ dependencies = [
 
 [[package]]
 name = "udm-delta"
-version = "0.1.0"
+version = "0.1.0-beta.1"
 dependencies = [
  "proptest",
  "rayon",
@@ -9347,7 +9347,7 @@ dependencies = [
 
 [[package]]
 name = "udm-engine"
-version = "0.1.0"
+version = "0.1.0-beta.1"
 dependencies = [
  "directories",
  "ed25519-dalek",
@@ -9379,7 +9379,7 @@ dependencies = [
 
 [[package]]
 name = "udm-integrations"
-version = "0.1.0"
+version = "0.1.0-beta.1"
 dependencies = [
  "crossbeam-channel",
  "notify",
@@ -9395,7 +9395,7 @@ dependencies = [
 
 [[package]]
 name = "udm-manifest"
-version = "0.1.0"
+version = "0.1.0-beta.1"
 dependencies = [
  "blake3",
  "fastcdc",
@@ -9415,7 +9415,7 @@ dependencies = [
 
 [[package]]
 name = "udm-network"
-version = "0.1.0"
+version = "0.1.0-beta.1"
 dependencies = [
  "iroh",
  "iroh-mdns-address-lookup",
@@ -9433,7 +9433,7 @@ dependencies = [
 
 [[package]]
 name = "udm-patch"
-version = "0.1.0"
+version = "0.1.0-beta.1"
 dependencies = [
  "proptest",
  "rayon",
@@ -9446,7 +9446,7 @@ dependencies = [
 
 [[package]]
 name = "udm-platform"
-version = "0.1.0"
+version = "0.1.0-beta.1"
 dependencies = [
  "tempfile",
  "tracing",
@@ -9456,7 +9456,7 @@ dependencies = [
 
 [[package]]
 name = "udm-setup"
-version = "0.1.0"
+version = "0.1.0-beta.1"
 dependencies = [
  "blake3",
  "directories",
@@ -9472,7 +9472,7 @@ dependencies = [
 
 [[package]]
 name = "udm-sharing"
-version = "0.1.0"
+version = "0.1.0-beta.1"
 dependencies = [
  "aes-gcm",
  "ed25519-dalek",
@@ -9490,7 +9490,7 @@ dependencies = [
 
 [[package]]
 name = "udm-storage"
-version = "0.1.0"
+version = "0.1.0-beta.1"
 dependencies = [
  "parking_lot 0.13.0",
  "proptest",
@@ -9507,7 +9507,7 @@ dependencies = [
 
 [[package]]
 name = "udm-transactions"
-version = "0.1.0"
+version = "0.1.0-beta.1"
 dependencies = [
  "proptest",
  "serde",
@@ -9520,7 +9520,7 @@ dependencies = [
 
 [[package]]
 name = "udm-updater"
-version = "0.1.0"
+version = "0.1.0-beta.1"
 dependencies = [
  "ed25519-dalek",
  "rand 0.10.5",
