@@ -84,7 +84,14 @@ pub(crate) fn switch(t: &TestEngine, id: CollectionId, how: Switch) -> JobState 
             state: Vec::new(),
             updated: now_unix(),
         })?;
-        let change = Change { item: &item, transaction, new_base: &base, new_applied: &applied, new_gave: &applied, keep_previous };
+        let change = Change {
+            item: &item,
+            transaction,
+            new_base: &base,
+            new_applied: &applied,
+            new_gave: &applied,
+            keep_previous,
+        };
         let store = engine.store()?;
         if let Some(originals) = originals {
             // Those that neither the folder nor the store has.
