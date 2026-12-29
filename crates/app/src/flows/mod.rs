@@ -2,6 +2,7 @@
 
 pub mod choose;
 pub mod file_list;
+pub mod on_page;
 pub mod parts;
 pub mod pick;
 pub mod request;

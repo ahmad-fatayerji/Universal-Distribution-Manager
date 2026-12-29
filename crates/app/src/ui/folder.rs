@@ -40,6 +40,8 @@ pub struct Piece {
     hollow: bool,
     name: Option<SharedString>,
     on_click: Option<Act>,
+    /// The menu of the piece is open.
+    open: bool,
     on_drop: Option<Dropped>,
 }
 
@@ -71,7 +73,7 @@ impl Piece {
     }
 
     fn of(content: Content) -> Self {
-        Self { content, glyph: None, hollow: false, name: None, on_click: None, on_drop: None }
+        Self { content, glyph: None, hollow: false, name: None, on_click: None, open: false, on_drop: None }
     }
 
     /// The lines of this piece for a folder that is not cut, or `None` if it has
@@ -99,6 +101,13 @@ impl Piece {
     pub fn button(mut self, name: impl Into<SharedString>, act: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         self.name = Some(name.into());
         self.on_click = Some(Rc::new(act));
+        self
+    }
+
+    /// The menu that the button opens is open. A click beside it only closes it,
+    /// also one on the piece.
+    pub fn open(mut self, open: bool) -> Self {
+        self.open = open;
         self
     }
 
@@ -321,9 +330,9 @@ impl RenderOnce for FolderSurface {
                 let mut layers = Vec::with_capacity(2);
                 let mut lines = Vec::with_capacity(2);
                 for (at, piece) in both.into_iter().enumerate() {
-                    let Piece { content, glyph, hollow: empty, name, on_click, on_drop } = piece;
+                    let Piece { content, glyph, hollow: empty, name, on_click, open, on_drop } = piece;
                     hollow[at] = empty;
-                    clicks[at] = on_click.clone();
+                    clicks[at] = on_click.clone().filter(|_| !open);
                     drops[at] = on_drop;
                     // What of the piece is a button for the keyboard and for screen
                     // readers. The pointer is answered by the shape of the piece.
@@ -480,7 +489,11 @@ fn place(at: usize, pose: Pose, room: &Room, tile: bool, block: AnyElement) -> D
             let side = room.tile_left;
             let down = if room.tight() { 28.0 } else { 48.0 };
             // So wide that the new piece's block begins past the seam.
-            let least = if room.step == Step::Small { 250.0 } else { 366.0 - side };
+            let least = match room.step {
+                Step::Small => 250.0,
+                Step::Narrow => 300.0,
+                Step::Roomy | Step::Tight => 366.0 - side,
+            };
             let corner = div().absolute().flex().max_w(relative(0.56));
             match at {
                 0 => corner.left(dp(left)).top(dp(down)).child(block),

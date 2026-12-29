@@ -153,7 +153,7 @@ impl ApplyPatchPage {
 
     /// Another patch than the one the tab was opened for, or none.
     fn change_file(&mut self, file: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
-        nav::page_shows(cx.entity_id(), Place::ApplyPatch { file: file.clone() }, window, cx);
+        nav::page_shows(cx.entity_id(), Place::ApplyPatch { file: file.clone(), folder: None }, window, cx);
         match file {
             Some(file) => self.open(file, window, cx),
             None => {

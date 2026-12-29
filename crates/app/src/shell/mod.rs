@@ -615,6 +615,9 @@ impl Render for Shell {
             View::Folder(folder) => {
                 AnyView::from(folder.clone()).cached(StyleRefinement::default().size_full()).into_any_element()
             }
+            View::NewPatch(page) => {
+                AnyView::from(page.clone()).cached(StyleRefinement::default().size_full()).into_any_element()
+            }
             _ => old_frame::old_frame(&place, name.clone(), view, window, cx).into_any_element(),
         });
         let hint = (!view.as_ref().is_some_and(View::takes_drops)).then(|| drop_hint::drop_hint(cx));
@@ -630,7 +633,11 @@ impl Render for Shell {
             .text_color(t.fg)
             .text_body()
             .on_action(cx.listener(|s, _: &nav::NewPatch, w, cx| s.go(Place::NewPatch(Default::default()), w, cx)))
-            .on_action(cx.listener(|s, _: &nav::ApplyPatch, w, cx| s.go(Place::ApplyPatch { file: None }, w, cx)))
+            .on_action(
+                cx.listener(|s, _: &nav::ApplyPatch, w, cx| {
+                    s.go(Place::ApplyPatch { file: None, folder: None }, w, cx)
+                }),
+            )
             .on_action(
                 cx.listener(|s, _: &nav::AddFolder, w, cx| s.open_dialog(Dialog::AddFolder { path: None }, w, cx)),
             )

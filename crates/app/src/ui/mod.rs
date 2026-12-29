@@ -68,7 +68,7 @@ pub use list::Row;
 pub use long_page::{assume_heights, reveal_line};
 pub use reveal::{fade_when_more, reveal_by};
 pub use segmented::Segmented;
-pub use states::{EmptyState, ErrorNotice, FailureDetails, Notice, SkeletonRows, advice};
+pub use states::{EmptyState, ErrorNotice, FailureDetails, Notice, SkeletonRows, advice, failure_dialog};
 pub use status::Tone;
 pub use tile::Tile;
 pub use time::{date_words, day_label, local_day, local_offset_seconds, time_at};

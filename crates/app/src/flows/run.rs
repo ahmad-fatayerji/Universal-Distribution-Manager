@@ -151,7 +151,7 @@ fn installed_title(job: &JobInfo) -> Option<SharedString> {
 }
 
 /// What cancelling costs at this moment, where it costs anything.
-fn cancel_warning(kind: JobKind, phase: Phase) -> Option<&'static str> {
+pub fn cancel_warning(kind: JobKind, phase: Phase) -> Option<&'static str> {
     match kind {
         JobKind::Recovery => Some("Cancelling leaves the update unfinished."),
         JobKind::Download | JobKind::InstallPatch | JobKind::SwitchVersion | JobKind::SwitchProfile => {

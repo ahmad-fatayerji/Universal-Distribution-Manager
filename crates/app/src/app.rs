@@ -2,6 +2,7 @@
 //! store.
 
 use std::cell::RefCell;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -25,6 +26,8 @@ use crate::shell::{Ready, Shell, Start, StartupScreen};
 use crate::store::AppStore;
 use crate::system;
 
+const SAMPLE_DOCUMENTS: &str = r"D:\Documents";
+
 const DEFAULT_SIZE: (f32, f32) = (1120.0, 740.0);
 const MINIMUM_SIZE: (f32, f32) = (760.0, 560.0);
 /// Requests of other starts that may wait; more are dropped.
@@ -33,6 +36,7 @@ const WAITING_REQUESTS: usize = 8;
 struct Services {
     backend: Arc<dyn Backend>,
     store: Entity<AppStore>,
+    documents: Option<PathBuf>,
 }
 
 impl Global for Services {}
@@ -47,6 +51,12 @@ pub fn store(cx: &App) -> Entity<AppStore> {
     cx.global::<Services>().store.clone()
 }
 
+/// The user's documents, as a place for files. Invented with sample data, like
+/// every other folder there.
+pub fn documents(cx: &App) -> Option<PathBuf> {
+    cx.global::<Services>().documents.clone()
+}
+
 /// What any window needs, also one without data.
 pub fn init_ui(cx: &mut App) {
     gpui_kit::init(cx);
@@ -55,17 +65,17 @@ pub fn init_ui(cx: &mut App) {
 }
 
 /// What the app's windows need beyond [`init_ui`].
-fn init_services(backend: Arc<dyn Backend>, settings: Option<Settings>, cx: &mut App) {
+fn init_services(backend: Arc<dyn Backend>, settings: Option<Settings>, documents: Option<PathBuf>, cx: &mut App) {
     crate::nav::init(cx);
     let store = cx.new(|cx| AppStore::new(backend.clone(), settings, cx));
-    cx.set_global(Services { backend, store });
+    cx.set_global(Services { backend, store, documents });
 }
 
 /// Everything the windows need, for tests.
 #[cfg(test)]
 pub fn init(backend: Arc<dyn Backend>, settings: Option<Settings>, cx: &mut App) {
     init_ui(cx);
-    init_services(backend, settings, cx);
+    init_services(backend, settings, Some(SAMPLE_DOCUMENTS.into()), cx);
 }
 
 /// How long the first window waits for the settings.
@@ -365,7 +375,11 @@ fn show_app(cli: Cli, data: Data, main: Main, cx: &mut App) -> Task<()> {
             if let Some((path, restored)) = session {
                 (start.session, start.restored) = (Some(path), restored);
             }
-            init_services(data.backend, settings, cx);
+            let documents = match data.is_sample {
+                true => Some(SAMPLE_DOCUMENTS.into()),
+                false => directories::UserDirs::new().and_then(|user| Some(user.document_dir()?.to_path_buf())),
+            };
+            init_services(data.backend, settings, documents, cx);
             // At the sign-in the taskbar may still be on its way.
             let has_tray = desktop.tray.is_there() || desktop.tray.is_awaited();
             start.hidden = behaviour::starts_hidden(cli.background, cli.file.is_some(), has_tray);

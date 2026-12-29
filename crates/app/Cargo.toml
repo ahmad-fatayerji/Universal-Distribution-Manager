@@ -19,6 +19,7 @@ test-places = ["udm-setup/test-places"]
 
 [dependencies]
 clap.workspace = true
+directories.workspace = true
 futures.workspace = true
 gpui-kit.workspace = true
 rfd.workspace = true

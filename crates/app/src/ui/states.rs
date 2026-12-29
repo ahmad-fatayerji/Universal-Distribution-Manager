@@ -1,6 +1,7 @@
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::assets::IconName as Icons;
 use gpui_kit::component::Icon;
+use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::skeleton::Skeleton;
 use gpui_kit::prelude::FluentBuilder as _;
@@ -217,6 +218,33 @@ impl RenderOnce for ErrorNotice {
         let body = div().flex().flex_col().gap(dp(4.0)).child(said).children(details);
         callout(self.id, described, Icons::CircleAlert, t.danger, body, &t).role(Role::Alert).test_support()
     }
+}
+
+/// A failure in full, where the page has only room for a line of it.
+pub fn failure_dialog(failure: Failure, window: &mut Window, cx: &mut App) {
+    window.close_all_dialogs(cx);
+    window.open_dialog(cx, move |dialog, window, cx| {
+        let t = tokens(cx);
+        let detail = (failure.kind != ErrorKind::NotPossible).then(|| {
+            div()
+                .font_family(FONT_MONO)
+                .text_size(dp(13.0))
+                .line_height(dp(18.0))
+                .text_color(t.fg_muted)
+                .child(failure.detail.clone())
+        });
+        let close = Button::new("close").caption("Close").on_click(|_, window, cx| window.close_dialog(cx));
+        super::dialog_frame(dialog, false, window, cx)
+            .w(dp(560.0).to_pixels(window.rem_size()))
+            .title(super::dialog_title(failure.title.clone()))
+            .child(
+                super::dialog_body()
+                    .pt(dp(8.0))
+                    .child(div().text_body().text_color(t.fg_muted).child(advice(&failure)))
+                    .children(detail),
+            )
+            .footer(super::dialog_footer(None, [close]))
+    });
 }
 
 /// The technical message of a failure, for a person who helps, behind *Details*.

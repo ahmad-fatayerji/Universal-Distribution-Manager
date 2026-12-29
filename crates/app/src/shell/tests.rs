@@ -29,8 +29,9 @@ async fn back_leads_through_the_pages_and_home_forgets_the_way(cx: &mut TestAppC
     app.go(cx, folder(id));
     app.press(cx, "ctrl-n");
     app.press(cx, "ctrl-j");
-    let new = Place::NewPatch(PatchSides::default());
-    assert_eq!(places(&app, cx)[..3], [Place::Home, folder(id), new.clone()]);
+    let new = places(&app, cx)[2].clone();
+    assert_eq!(places(&app, cx)[..2], [Place::Home, folder(id)]);
+    assert!(matches!(&new, Place::NewPatch(sides) if sides.to.is_some()), "it begins with the folder: {new:?}");
     app.press(cx, "alt-left");
     assert_eq!(app.place(cx), new);
     app.click(cx, "Back");

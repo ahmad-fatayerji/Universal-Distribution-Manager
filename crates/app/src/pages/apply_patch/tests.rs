@@ -18,7 +18,7 @@ fn installs(app: &App) -> usize {
 
 async fn open(cx: &mut TestAppContext, file: &str) -> App {
     let app = App::open(cx, 900.0).await;
-    app.go(cx, Place::ApplyPatch { file: Some(PathBuf::from(file)) });
+    app.go(cx, Place::ApplyPatch { file: Some(PathBuf::from(file)), folder: None });
     app.advance(cx, 1.0);
     app
 }
@@ -113,15 +113,15 @@ async fn a_cancelled_change_can_be_looked_at_and_applied_again(cx: &mut TestAppC
 #[gpui_kit::test]
 async fn the_page_says_what_it_shows(cx: &mut TestAppContext) {
     let app = App::open(cx, 900.0).await;
-    app.go(cx, Place::ApplyPatch { file: None });
+    app.go(cx, Place::ApplyPatch { file: None, folder: None });
     app.drop_on(cx, "Drop a patch here", &["D:/in/update.udmpatch"]);
-    assert_eq!(app.place(cx), Place::ApplyPatch { file: Some("D:/in/update.udmpatch".into()) });
+    assert_eq!(app.place(cx), Place::ApplyPatch { file: Some("D:/in/update.udmpatch".into()), folder: None });
     // Asking for the page again keeps what is on it.
     app.press(cx, "ctrl-o");
-    assert!(matches!(app.place(cx), Place::ApplyPatch { file: Some(_) }));
+    assert!(matches!(app.place(cx), Place::ApplyPatch { file: Some(_), .. }));
     app.advance(cx, 1.0);
     app.click(cx, "Remove V1.4.2");
-    assert_eq!(app.place(cx), Place::ApplyPatch { file: None });
+    assert_eq!(app.place(cx), Place::ApplyPatch { file: None, folder: None });
 }
 
 #[gpui_kit::test]
@@ -151,7 +151,7 @@ async fn a_damaged_patch_explains_itself(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 async fn a_folder_can_be_dropped_and_taken_back(cx: &mut TestAppContext) {
     let app = App::open(cx, 900.0).await;
-    app.go(cx, Place::ApplyPatch { file: None });
+    app.go(cx, Place::ApplyPatch { file: None, folder: None });
     app.drop_on(cx, "Drop a folder here", &["D:/Elsewhere/Copy"]);
     assert!(app.shows(cx, "Copy, D:/Elsewhere/Copy"));
     app.drop_on(cx, "Drop a patch here", &["D:/in/update.udmpatch"]);

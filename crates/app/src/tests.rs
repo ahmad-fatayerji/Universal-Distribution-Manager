@@ -291,7 +291,7 @@ async fn every_page_and_dialog_opens_from_the_command_line(cx: &mut TestAppConte
         let right = match page {
             PageArg::Home => shown == Place::Home,
             PageArg::NewPatch => matches!(shown, Place::NewPatch(_)),
-            PageArg::ApplyPatch => matches!(shown, Place::ApplyPatch { file: None }),
+            PageArg::ApplyPatch => matches!(shown, Place::ApplyPatch { file: None, .. }),
             PageArg::People => panel == Some(Panel::People),
             PageArg::Activity => panel == Some(Panel::Activity),
             PageArg::Settings => {
@@ -383,8 +383,8 @@ async fn a_file_leads_to_the_same_place_however_it_arrives(cx: &mut TestAppConte
     let ways: [Arrives; 2] =
         [|app, cx, path| drop_files(app, cx, &[path]), |app, cx, path| receive(app, cx, Request::Open(path.into()))];
     let places: [(&str, Expected); 5] = [
-        ("D:/In/a.udmpatch", |place, _| matches!(place, Place::ApplyPatch { file: Some(_) })),
-        ("D:/In/A.UDMPATCH", |place, _| matches!(place, Place::ApplyPatch { file: Some(_) })),
+        ("D:/In/a.udmpatch", |place, _| matches!(place, Place::ApplyPatch { file: Some(_), .. })),
+        ("D:/In/A.UDMPATCH", |place, _| matches!(place, Place::ApplyPatch { file: Some(_), .. })),
         ("D:/In/a.udmaddon", |_, dialog| matches!(dialog, Some(Dialog::ImportAddon { item: None, .. }))),
         ("D:/In/a.udmlist", |place, _| matches!(place, Place::NewPatch(sides) if sides.from.is_some())),
         ("D:/In/Folder", |_, dialog| matches!(dialog, Some(Dialog::AddFolder { path: Some(_) }))),
@@ -428,7 +428,7 @@ async fn a_file_that_arrives_does_not_take_a_form_away(cx: &mut TestAppContext) 
     // Opened when the user says so, once the message has slid in.
     cx.executor().advance_clock(Duration::from_millis(500));
     app.click(cx, "Open it now");
-    assert!(!app.has_dialog(cx) && matches!(app.place(cx), Place::ApplyPatch { file: Some(_) }));
+    assert!(!app.has_dialog(cx) && matches!(app.place(cx), Place::ApplyPatch { file: Some(_), .. }));
     cx.executor().advance_clock(Duration::from_millis(500));
     app.act(cx, |_, _| ());
     assert_eq!(app.toasts(cx), 0);

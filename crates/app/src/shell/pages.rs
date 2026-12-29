@@ -71,7 +71,9 @@ impl View {
             Place::Folder { id, tab } => Self::Folder(cx.new(|cx| ItemPage::new(*id, *tab, window, cx))),
             Place::NewPatch(sides) => Self::NewPatch(cx.new(|cx| NewPatchPage::new(sides.clone(), window, cx))),
             Place::Offer { .. } => Self::NewPatch(cx.new(|cx| NewPatchPage::new(PatchSides::default(), window, cx))),
-            Place::ApplyPatch { file } => Self::ApplyPatch(cx.new(|cx| ApplyPatchPage::new(file.clone(), window, cx))),
+            Place::ApplyPatch { file, .. } => {
+                Self::ApplyPatch(cx.new(|cx| ApplyPatchPage::new(file.clone(), window, cx)))
+            }
             Place::Friends { .. } => Self::Friends(cx.new(|cx| PeoplePanel::new(window, cx))),
             Place::Activity => Self::Activity(cx.new(|cx| ActivityPanel::new(window, cx))),
         }
@@ -218,14 +220,30 @@ impl Pages {
         if let View::Folder(folder) = &self.kept[at].view {
             folder.clone().update(cx, |folder, _| folder.left());
         }
-        if self.kept[at].view.work(cx) == Some(false) {
+        // An empty form may have something to begin with the next time.
+        let empty = matches!(&self.kept[at].view, View::NewPatch(page) if page.read(cx).is_empty());
+        if empty || self.kept[at].view.work(cx) == Some(false) {
             self.kept.remove(at);
         } else {
             self.kept[at].focus = focus;
         }
     }
 
+    /// *Create patch* without sides is about the folder that was opened last, so
+    /// the page that folder has already is the one to show.
+    fn begun(&self, place: Place, cx: &App) -> Place {
+        let last = || crate::app::store(cx).read(cx).recent().first().copied();
+        match &place {
+            Place::NewPatch(sides) if *sides == PatchSides::default() => {
+                let at = last().and_then(|id| self.at(Key::Create(Some(id))));
+                at.map_or(place, |at| self.kept[at].opened.clone())
+            }
+            _ => place,
+        }
+    }
+
     fn show(&mut self, place: Place, arriving: bool, window: &mut Window, cx: &mut App) {
+        let place = self.begun(place, cx);
         let key = Key::of(&place);
         self.clock += 1;
         self.shown = key;
@@ -237,7 +255,7 @@ impl Pages {
                 Place::NewPatch(sides) => *sides != PatchSides::default(),
                 // Another version, or somebody else.
                 Place::Offer { .. } => true,
-                Place::ApplyPatch { file } => file.is_some(),
+                Place::ApplyPatch { file, .. } => file.is_some(),
                 _ => false,
             };
             // The button of a folder asks for the same each time, and what was

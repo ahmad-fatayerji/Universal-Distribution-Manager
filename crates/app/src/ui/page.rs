@@ -8,7 +8,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use udm_api::CollectionId;
+use udm_api::{CollectionId, Failure};
 
 use crate::motion;
 use crate::nav;
@@ -16,38 +16,80 @@ use crate::theme::{TITLE_BAR, TextRole as _, dp, tokens};
 use crate::ui::folder::{FolderSurface, travel};
 use crate::ui::menu::{MenuItem, MenuRow, menu};
 use crate::ui::room::{LIMIT, Room, Step};
-use crate::ui::{ButtonExt as _, IconButton, big, icon, main_button};
+use crate::ui::{ButtonExt as _, IconButton, advice, big, dot, failure_dialog, icon, main_button, quiet_button};
 
 type Act = Rc<dyn Fn(&mut Window, &mut App)>;
 
 /// What stands below the folder: a headline, one muted line, and the buttons,
 /// the main one last.
-#[allow(dead_code)] // For the pages that are built on the folder next.
 pub struct Foot {
-    headline: SharedString,
+    /// Before, the words that count, and after: only those in the middle are strong.
+    headline: [SharedString; 3],
+    /// It says that something went wrong.
+    failed: bool,
     line: Option<AnyElement>,
-    buttons: Vec<AnyElement>,
+    /// Quiet ones, left of the others.
+    aside: Vec<AnyElement>,
+    buttons: Vec<Button>,
     /// What `Enter` does where no control has the focus.
     main: Option<Act>,
 }
 
-#[allow(dead_code)] // For the pages that are built on the folder next.
 impl Foot {
     pub fn new(headline: impl Into<SharedString>) -> Self {
-        Self { headline: headline.into(), line: None, buttons: Vec::new(), main: None }
+        Self::about("", headline, "")
     }
 
-    pub fn line(mut self, line: impl Into<SharedString>, cx: &App) -> Self {
-        let line: SharedString = line.into();
+    /// "About **1.4 GB** instead of 48 GB": what counts stands out.
+    pub fn about(
+        before: impl Into<SharedString>,
+        strong: impl Into<SharedString>,
+        after: impl Into<SharedString>,
+    ) -> Self {
+        Self {
+            headline: [before.into(), strong.into(), after.into()],
+            failed: false,
+            line: None,
+            aside: Vec::new(),
+            buttons: Vec::new(),
+            main: None,
+        }
+    }
+
+    /// What went wrong and what to do about it, with the technical words behind
+    /// *Details*.
+    pub fn failure(failure: &Failure, cx: &App) -> Self {
+        let mut foot = Self::new(failure.title.clone()).line(advice(failure), cx);
+        foot.failed = true;
+        let shown = failure.clone();
+        foot.aside(
+            quiet_button("failure-details", None, "Details", cx)
+                .on_click(move |_, window, cx| failure_dialog(shown.clone(), window, cx)),
+        )
+    }
+
+    pub fn line(self, line: impl Into<SharedString>, cx: &App) -> Self {
+        self.said(line.into(), None, cx)
+    }
+
+    /// The line as the reason why it does not go on by itself, with a dot.
+    pub fn warning(self, line: impl Into<SharedString>, cx: &App) -> Self {
+        self.said(line.into(), Some(tokens(cx).warning), cx)
+    }
+
+    fn said(mut self, line: SharedString, mark: Option<Hsla>, cx: &App) -> Self {
+        let words = div().min_w_0().line_clamp(2).text_ellipsis().child(line.clone());
         self.line = Some(
             div()
                 .id("foot-line")
                 .role(Role::Status)
-                .aria_label(line.clone())
-                .truncate()
+                .aria_label(line)
+                .flex()
+                .gap(dp(10.0))
                 .text_support()
                 .text_color(tokens(cx).fg_muted)
-                .child(line)
+                .children(mark.map(|color| div().h(dp(18.0)).flex().flex_none().items_center().child(dot(color))))
+                .child(words)
                 .test_support()
                 .into_any_element(),
         );
@@ -57,14 +99,21 @@ impl Foot {
     /// The line as something that can be changed, from
     /// [`crate::ui::line_button`].
     pub fn line_button(mut self, line: impl IntoElement) -> Self {
-        self.line = Some(div().flex().min_w_0().child(line).into_any_element());
+        // Its words begin on the text line, not its fill.
+        self.line = Some(div().flex().min_w_0().ml(dp(-4.0)).child(line).into_any_element());
+        self
+    }
+
+    /// A quiet button left of the others, such as *Details*.
+    pub fn aside(mut self, button: impl IntoElement) -> Self {
+        self.aside.push(button.into_any_element());
         self
     }
 
     /// A button beside the main one, or in its stead one that `Enter` must not
     /// press because files could be lost.
     pub fn button(mut self, button: Button) -> Self {
-        self.buttons.push(big(button).min_w(dp(148.0)).into_any_element());
+        self.buttons.push(button);
         self
     }
 
@@ -83,9 +132,30 @@ impl Foot {
         self.button(button.on_click(move |_, window, cx| act(window, cx)))
     }
 
-    fn render(self, room: &Room) -> Div {
-        let headline = self.headline;
+    fn render(self, room: &Room, cx: &App) -> Div {
+        let t = tokens(cx);
         let small = room.step == Step::Small;
+        let [before, strong, after] = self.headline;
+        let whole: SharedString = format!("{before}{strong}{after}").into();
+        let quiet = HighlightStyle {
+            color: Some(t.fg_muted),
+            font_weight: Some(FontWeight::NORMAL),
+            ..HighlightStyle::default()
+        };
+        let muted = [0..before.len(), before.len() + strong.len()..whole.len()];
+        let muted = muted.into_iter().filter(|range| !range.is_empty()).map(move |range| (range, quiet));
+        let headline = div()
+            .id("foot-headline")
+            .role(Role::Heading)
+            .aria_level(2)
+            .aria_label(whole.clone())
+            .min_w_0()
+            .truncate()
+            // Beside two buttons there is not much left in a narrow window.
+            .map(|words| if room.narrow() { words.text_page_title() } else { words.text_headline() })
+            .child(StyledText::new(whole).with_highlights(muted.collect::<Vec<_>>()))
+            .test_support();
+        let failed = self.failed.then(|| icon(IconName::CircleAlert, 20.0, t.danger).flex_none());
         div()
             .flex()
             .flex_none()
@@ -99,21 +169,15 @@ impl Foot {
                     .flex_1()
                     .min_w_0()
                     // The buttons go below the words where both have no room.
-                    .map(|words| if small { words.flex_basis(relative(1.0)) } else { words.mr(dp(room.gap)) })
-                    .child(
-                        div()
-                            .id("foot-headline")
-                            .role(Role::Heading)
-                            .aria_level(2)
-                            .aria_label(headline.clone())
-                            .truncate()
-                            .text_headline()
-                            .child(headline)
-                            .test_support(),
-                    )
+                    .map(|words| if small { words.flex_basis(relative(1.0)) } else { words.mr(dp(12.0)) })
+                    .child(div().flex().items_center().gap(dp(12.0)).children(failed).child(headline))
                     .children(self.line.map(|line| div().min_w_0().mt(dp(2.0)).child(line))),
             )
-            .children(self.buttons)
+            .children(self.aside)
+            .children(self.buttons.into_iter().map(|button| {
+                let button = big(button);
+                if room.narrow() { button.px(dp(18.0)).min_w(dp(104.0)) } else { button.min_w(dp(148.0)) }
+            }))
     }
 }
 
@@ -251,7 +315,6 @@ pub fn tab_head(
 }
 
 /// A page: tab, folder, and what is below it.
-#[allow(dead_code)] // For the pages that are built on the folder next.
 #[derive(IntoElement)]
 pub struct PageFrame {
     id: ElementId,
@@ -268,7 +331,6 @@ pub struct PageFrame {
 }
 
 /// What the measures of a page follow from.
-#[allow(dead_code)] // For the pages that are built on the folder next.
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
     Folder,
@@ -276,7 +338,6 @@ enum Kind {
     Tall,
 }
 
-#[allow(dead_code)] // For the pages that are built on the folder next.
 impl PageFrame {
     /// `surface` is the folder without its tab, which the frame adds.
     pub fn new(
@@ -412,7 +473,7 @@ impl RenderOnce for PageFrame {
                         .mt(dp(room.gap))
                         .child(motion::content_in("below", div().size_full().child(below)))
                 }))
-                .children(self.foot.map(|foot| motion::content_in("foot", foot.render(&room).mt(dp(room.gap)))))
+                .children(self.foot.map(|foot| motion::content_in("foot", foot.render(&room, cx).mt(dp(room.gap)))))
                 .min_h(dp(all)),
         )
     }

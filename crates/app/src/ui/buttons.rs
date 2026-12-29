@@ -79,7 +79,7 @@ pub fn dropdown(id: impl Into<ElementId>, chosen: impl Into<SharedString>, name:
 pub fn line_button(id: impl Into<ElementId>, strong: &str, rest: &str, cx: &App) -> Button {
     let t = tokens(cx);
     let name = format!("{strong} {rest}");
-    Button::new(id).ghost().h(dp(24.0)).px(dp(4.0)).ml(dp(-4.0)).max_w_full().accessibility_label(name).child(
+    Button::new(id).ghost().h(dp(24.0)).px(dp(4.0)).max_w_full().accessibility_label(name).child(
         div()
             .flex()
             .min_w_0()

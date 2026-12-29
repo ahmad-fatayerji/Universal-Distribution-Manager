@@ -50,6 +50,8 @@ pub enum Place {
     /// A patch file, if one is known already.
     ApplyPatch {
         file: Option<PathBuf>,
+        /// Where it is meant to go. `None` leaves that to the page.
+        folder: Option<PathBuf>,
     },
     /// `item` is the folder the page was opened for, which it begins with.
     Friends {
@@ -235,7 +237,7 @@ pub fn arrival(paths: &[PathBuf], folder: Option<CollectionId>) -> Option<Arriva
     }
     let path = paths.first()?.clone();
     Some(match kind(&path).as_str() {
-        "udmpatch" => Arrival::Place(Place::ApplyPatch { file: Some(path) }),
+        "udmpatch" => Arrival::Place(Place::ApplyPatch { file: Some(path), folder: None }),
         "udmaddon" => Arrival::Dialog(Dialog::ImportAddon { file: path, item: folder }),
         "udmlist" => Arrival::Place(Place::NewPatch(PatchSides { from: Some(PatchBase::FileList(path)), to: None })),
         _ => Arrival::Dialog(Dialog::AddFolder { path: Some(path) }),
@@ -296,7 +298,7 @@ pub fn new_patch(sides: PatchSides, window: &mut Window, cx: &mut App) {
 }
 
 pub fn apply_patch(file: Option<PathBuf>, window: &mut Window, cx: &mut App) {
-    go(Place::ApplyPatch { file }, window, cx);
+    go(Place::ApplyPatch { file, folder: None }, window, cx);
 }
 
 /// The page before this one, or Home.
@@ -352,7 +354,7 @@ mod tests {
     #[test]
     fn what_arrives_goes_to_the_matching_place() {
         let one = |path: &str| arrival(&[path.into()], None).expect("somewhere");
-        assert!(matches!(one("a.UDMPATCH"), Arrival::Place(Place::ApplyPatch { file: Some(_) })));
+        assert!(matches!(one("a.UDMPATCH"), Arrival::Place(Place::ApplyPatch { file: Some(_), .. })));
         assert!(matches!(one("a.udmaddon"), Arrival::Dialog(Dialog::ImportAddon { .. })));
         assert!(matches!(one("a.udmlist"), Arrival::Place(Place::NewPatch(sides)) if sides.from.is_some()));
         assert!(matches!(one("D:/Games"), Arrival::Dialog(Dialog::AddFolder { path: Some(_) })));

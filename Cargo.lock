@@ -9269,6 +9269,7 @@ name = "udm-app"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "directories",
  "futures",
  "gpui-kit",
  "raw-window-handle",

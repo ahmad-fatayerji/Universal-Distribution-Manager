@@ -5,6 +5,7 @@ use std::rc::Rc;
 
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::assets::IconName;
+use gpui_kit::component::Selectable;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::popover::{Popover, PopoverState};
@@ -48,7 +49,6 @@ impl MenuRow {
         self
     }
 
-    #[allow(dead_code)] // For the pages that are built on the folder next.
     pub fn second(mut self, line: impl Into<SharedString>) -> Self {
         self.second = Some(line.into());
         self
@@ -60,10 +60,16 @@ impl MenuRow {
         self
     }
 
-    #[allow(dead_code)] // For the pages that are built on the folder next.
     pub fn off(mut self, off: bool) -> Self {
         self.off = off;
         self
+    }
+
+    /// Every word of a search is in the name or the second line.
+    fn matches(&self, query: &str) -> bool {
+        let words = [Some(&self.name), self.second.as_ref()].into_iter().flatten().map(|part| part.to_lowercase());
+        let words = words.collect::<Vec<_>>().join(" ");
+        query.split_whitespace().all(|word| words.contains(word))
     }
 
     /// The one that holds now.
@@ -105,7 +111,7 @@ impl MenuView {
         (0..self.items.len())
             .filter(|&at| match &self.items[at] {
                 MenuItem::Line => query.is_empty(),
-                MenuItem::Row(row) => query.is_empty() || row.name.to_lowercase().contains(&query),
+                MenuItem::Row(row) => row.matches(&query),
             })
             .collect()
     }
@@ -262,14 +268,58 @@ pub fn menu(
     window: &mut Window,
     cx: &mut App,
 ) -> Popover {
-    let id: ElementId = id.into();
+    popover(id.into(), entries, |_, _, _| {}, window, cx).trigger(trigger)
+}
+
+/// What a menu opens below that is no button itself, such as the name in a piece
+/// of the folder where the whole piece is the button.
+struct Below(AnyElement);
+
+impl IntoElement for Below {
+    type Element = AnyElement;
+
+    fn into_element(self) -> AnyElement {
+        self.0
+    }
+}
+
+impl Selectable for Below {
+    fn selected(self, _: bool) -> Self {
+        self
+    }
+
+    fn is_selected(&self) -> bool {
+        false
+    }
+}
+
+/// A menu below `what`, open for as long as `open` says. `changed` is told what a
+/// click on it, a choice or Escape made of that.
+pub fn menu_below(
+    id: impl Into<ElementId>,
+    what: impl IntoElement,
+    open: bool,
+    changed: impl Fn(bool, &mut Window, &mut App) + 'static,
+    entries: impl Fn(&mut App) -> Vec<MenuItem> + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) -> Popover {
+    popover(id.into(), entries, changed, window, cx).trigger(Below(what.into_any_element())).open(open)
+}
+
+fn popover(
+    id: ElementId,
+    entries: impl Fn(&mut App) -> Vec<MenuItem> + 'static,
+    changed: impl Fn(bool, &mut Window, &mut App) + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) -> Popover {
     let state = window.use_keyed_state(ElementId::from((id.clone(), "state")), cx, |_, _| MenuState { view: None });
     let focus =
         window.use_keyed_state(ElementId::from((id.clone(), "focus")), cx, |_, cx| cx.focus_handle()).read(cx).clone();
     let t = tokens(cx);
     let (opening, shown, handle) = (state.clone(), state, focus.clone());
     Popover::new(id)
-        .trigger(trigger)
         .track_focus(&focus)
         .p(dp(8.0))
         .rounded(px(14.0))
@@ -278,10 +328,11 @@ pub fn menu(
         .border_color(t.border)
         .shadow(t.float_shadow())
         .offset(dp(6.0).to_pixels(window.rem_size()))
-        .on_open_change(move |open, _, cx| {
+        .on_open_change(move |open, window, cx| {
             if !*open {
                 opening.update(cx, |state, _| state.view = None);
             }
+            changed(*open, window, cx);
         })
         .content(move |_, window, cx| {
             shown.read(cx).view.clone().unwrap_or_else(|| {

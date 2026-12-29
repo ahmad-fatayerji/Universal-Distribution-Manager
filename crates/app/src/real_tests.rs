@@ -196,7 +196,7 @@ fn installed_build(t: &TestEngine, id: CollectionId) -> BuildId {
 
 /// Applies a patch to the folder that is shown on the *Apply a patch* page.
 fn apply(app: &Real, cx: &mut TestAppContext, patch: &Path) {
-    app.go(cx, Place::ApplyPatch { file: Some(patch.to_owned()) });
+    app.go(cx, Place::ApplyPatch { file: Some(patch.to_owned()), folder: None });
     wait_for_button(app, cx, "Apply");
     app.click(cx, "Apply");
 }
@@ -214,7 +214,7 @@ async fn a_patch_from_two_folders_is_made_and_applied_to_a_copy(cx: &mut TestApp
     let patch = patch_of(&app, cx);
     assert_eq!(patch.path.parent(), t.path("New").parent(), "next to the new folder");
 
-    app.go(cx, Place::ApplyPatch { file: Some(patch.path.clone()) });
+    app.go(cx, Place::ApplyPatch { file: Some(patch.path.clone()), folder: None });
     app.drop_on(cx, "Drop a folder here", &[&copy.display().to_string()]);
     wait_for_button(&app, cx, "Apply");
     app.click(cx, "Apply");
@@ -367,8 +367,7 @@ async fn a_patch_saved_under_a_name_that_is_taken_gets_a_number(cx: &mut TestApp
     let Some(View::NewPatch(page)) = cx.read(|cx| app.shell.read(cx).view()) else { panic!("another page") };
     app.act(cx, |window, cx| page.update(cx, |page, cx| page.save_as(&taken, window, cx)));
     let free = taken.with_file_name("mine 2.udmpatch");
-    wait(&app, cx, "the free name", |app, cx| app.shows(cx, &format!("Save to {}", free.display())));
-    assert!(app.shows(cx, "That name is taken, and a patch never replaces a file. This one gets a number."));
+    wait(&app, cx, "the free name", |app, cx| app.shows(cx, "That name is taken, so this one gets a number."));
     app.click(cx, "Create patch");
     assert_eq!(patch_of(&app, cx).path, free);
     assert_eq!(std::fs::read(&taken).expect("still there"), b"keep me");

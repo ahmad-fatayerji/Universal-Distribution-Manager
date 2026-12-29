@@ -62,7 +62,7 @@ impl Start {
                 shell.go(Place::NewPatch(PatchSides::default()), window, cx);
             }),
             Some(PageArg::ApplyPatch) if self.file.is_none() => cx.defer_in(window, |shell, window, cx| {
-                shell.go(Place::ApplyPatch { file: None }, window, cx);
+                shell.go(Place::ApplyPatch { file: None, folder: None }, window, cx);
             }),
             Some(PageArg::People) => {
                 cx.defer_in(window, |shell, window, cx| shell.open_panel(Panel::People, window, cx));

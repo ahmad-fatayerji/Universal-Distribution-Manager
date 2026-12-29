@@ -1,266 +1,410 @@
-//! The *New patch* page as it looks.
+//! The create page as it looks: the old version upper left, the new one lower
+//! right, and the foot that says what the patch does and where it goes.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use gpui_kit::TestSupportExt as _;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use udm_api::{JobOutcome, JobState, PatchSummary, format};
+use udm_api::{PatchSummary, format};
 
-use super::picker::has_versions;
-use super::{NewPatchPage, PRESETS, Source, Stage, Which};
-use crate::flows::parts::{button_row, headline, muted, outcome, say};
-use crate::pages::sides::{Layout, SideCard, page_title, sides};
+use super::picker::{Open, Step};
+use super::{NewPatchPage, Source, Stage, Which, options};
+use crate::flows::on_page;
+use crate::nav::{self, Place};
+use crate::pages::item::date_line;
 use crate::theme::{TextRole as _, dp, tokens};
-use crate::ui::{
-    ButtonExt as _, Disclosure, DropZone, ErrorNotice, FormField, IconButton, Segmented, icon, text_area, text_input,
-};
+use crate::ui::folder::lines::version_name;
+use crate::ui::folder::{FolderSurface, Piece, Pose};
+use crate::ui::menu::{MenuItem, MenuRow, menu, menu_below};
+use crate::ui::page::{Foot, PageFrame};
+use crate::ui::room::Room;
+use crate::ui::seam::SeamState;
+use crate::ui::{ButtonExt as _, dot, icon, line_button, neutral_button, quiet_button};
 
-fn identical() -> impl IntoElement {
-    say("patch-identical", "These are identical. There is nothing to patch.").test_support()
+/// What stands in a piece.
+struct Words {
+    glyph: IconName,
+    name: SharedString,
+    /// "This PC"
+    place: SharedString,
+    /// Its date or its path.
+    line: SharedString,
+    /// Why it cannot be used, in the stead of that.
+    problem: Option<SharedString>,
+}
+
+fn unknown() -> SharedString {
+    "Unknown version".into()
 }
 
 impl NewPatchPage {
-    fn side_of(&self, which: Which, layout: Layout, cx: &mut Context<Self>) -> AnyElement {
-        let (side, id) = match which {
-            Which::From => (&self.from, "patch-from"),
-            Which::To => (&self.to, "patch-to"),
-        };
-        let page = cx.entity();
-        let dropped = page.clone();
-        let on_drop = move |paths: Vec<PathBuf>, window: &mut Window, cx: &mut App| {
-            dropped.update(cx, |page, cx| {
-                page.take(Some(which), &paths, window, cx);
-            });
-        };
-        if let Some(side) = side {
-            let (name, line) = self.words(&side.source, cx);
-            let glyph = match side.source {
-                Source::List(_) => IconName::FileText,
-                _ => IconName::Folder,
-            };
-            let card = SideCard::new(id, glyph, name, line, layout).problem(side.problem.clone());
-            return match self.stage {
-                Stage::Form => card
-                    .on_drop(on_drop)
-                    .on_remove(move |window, cx| page.update(cx, |page, cx| page.remove(which, window, cx)))
-                    .into_any_element(),
-                _ => card.into_any_element(),
-            };
+    /// What a side is called in a sentence, if there is a word for it.
+    fn called(&self, which: Which, cx: &App) -> Option<SharedString> {
+        match &self.side(which)?.source {
+            Source::Version { .. } => self.version_of(which, cx)?.1.title.clone().map(Into::into),
+            Source::Folder(path) => Some(super::file_title(path).into()),
+            Source::List(path) => Some(stem(path).into()),
         }
-        let (choose, name, focus) = match which {
-            Which::From => ("patch-choose-from", "Choose the old folder", &self.choose_from),
-            Which::To => ("patch-choose-to", "Choose the new folder", &self.choose_to),
-        };
-        // From can also be a file, so there is always something to pick there.
-        let has_versions = self.library.read(cx).ready().is_some_and(|all| has_versions(all));
-        DropZone::new(id, "Drop a folder here", on_drop)
-            .height(layout.height())
-            .action(
-                Button::new(choose)
-                    .caption("Choose folder")
-                    .accessibility_label(name)
-                    .track_focus(focus)
-                    .on_click(cx.listener(move |page, _, window, cx| page.browse(which, false, window, cx))),
-            )
-            .when(has_versions || which == Which::From, |zone| {
-                zone.action(self.version_button(which, has_versions, cx))
-            })
-            .into_any_element()
     }
 
-    fn between(&self, cx: &mut Context<Self>) -> AnyElement {
-        let page = cx.entity();
-        if matches!(self.stage, Stage::Form) && self.can_swap() && (self.from.is_some() || self.to.is_some()) {
-            return IconButton::new("patch-swap", IconName::ArrowLeftRight, "Swap From and To")
-                .tooltip("Swap From and To")
-                .on_click(move |_, _, cx| page.update(cx, |page, cx| page.swap(cx)))
-                .into_any_element();
+    fn words(&self, which: Which, cx: &App) -> Words {
+        let Some(side) = self.side(which) else {
+            let place = match which {
+                Which::Old => "A version or a folder on this PC, or a version file",
+                Which::New => "A version or a folder on this PC",
+            };
+            let glyph = IconName::CircleQuestionMark;
+            return Words { glyph, name: "Choose".into(), place: place.into(), line: "".into(), problem: None };
+        };
+        let problem = side.problem.clone();
+        match &side.source {
+            Source::Folder(path) => Words {
+                glyph: IconName::Folder,
+                name: super::file_title(path).into(),
+                place: "Another folder on this PC".into(),
+                line: path.display().to_string().into(),
+                problem,
+            },
+            Source::List(path) => Words {
+                glyph: IconName::FileText,
+                name: stem(path).into(),
+                place: "From a version file".into(),
+                line: path.display().to_string().into(),
+                problem,
+            },
+            Source::Version { .. } => {
+                let version = self.version_of(which, cx);
+                let name = version.and_then(|(_, version)| version.title.clone()).map_or_else(unknown, Into::into);
+                let line = version.map(|(folder, version)| date_line(version, &folder.versions)).unwrap_or_default();
+                Words { glyph: IconName::Computer, name, place: "This PC".into(), line: line.into(), problem }
+            }
         }
-        icon(IconName::ArrowRight, 16.0, tokens(cx).fg_muted).into_any_element()
     }
 
-    /// Where the patch goes, the one button, and what hardly anybody changes.
-    fn form(&mut self, cx: &mut Context<Self>) -> Div {
-        let output = match &self.saved_as {
-            Some(saved) => saved.file.display().to_string(),
-            None => self.output_folder(cx).display().to_string(),
+    fn piece(&self, which: Which, free: bool, room: &Room, window: &mut Window, cx: &mut Context<Self>) -> Piece {
+        let t = tokens(cx);
+        let Words { glyph, name, place, line, problem } = self.words(which, cx);
+        let (label, key) = match which {
+            Which::Old => ("Old", "choose-old"),
+            Which::New => ("New", "choose-new"),
         };
-        let output: SharedString = format!("Save to {output}").into();
-        let destination = div()
+        let chosen = self.side(which).is_some();
+        let ink = if which == Which::Old || !chosen { t.fg_muted } else { t.fg };
+        let title = div()
             .flex()
-            .flex_1()
-            .min_w(dp(200.0))
+            .min_w_0()
             .items_center()
-            .gap(dp(8.0))
-            .child(
-                div()
-                    .id("patch-output")
-                    .role(Role::Label)
-                    .aria_label(output.clone())
-                    .min_w_0()
-                    .truncate()
-                    .text_ellipsis_middle()
-                    .text_support()
-                    .text_color(tokens(cx).fg_muted)
-                    .child(output)
-                    .test_support(),
-            )
-            .child(
-                Button::new("patch-change-output")
-                    .ghost()
-                    .caption("Change")
-                    .accessibility_label("Change where to save")
-                    .on_click(cx.listener(|page, _, window, cx| page.change_output(window, cx))),
-            );
-        let starting = matches!(self.stage, Stage::Starting);
-        let create = Button::new("patch-create")
-            .primary()
-            .caption("Create patch")
-            .track_focus(&self.primary)
-            .loading(starting)
-            .main_off(!self.ready() || starting, &tokens(cx))
-            .on_click(cx.listener(|page, _, window, cx| page.create(window, cx)));
-        let options =
-            Disclosure::new("patch-options", "Options", self.options).on_toggle(cx.listener(|page, _, _, cx| {
-                page.options = !page.options;
-                cx.notify();
-            }));
-        div()
-            .flex()
-            .flex_col()
-            .gap(dp(12.0))
-            .child(div().flex().flex_wrap().items_center().gap(dp(12.0)).child(destination).child(create))
-            .children(self.saved_as.as_ref().filter(|saved| saved.numbered).map(|_| {
-                say("patch-numbered", "That name is taken, and a patch never replaces a file. This one gets a number.")
-                    .test_support()
-            }))
-            .children(self.failure.clone().map(|failure| {
-                let page = cx.entity();
-                ErrorNotice::new("patch-create-error", failure)
-                    .on_retry(move |window, cx| page.update(cx, |page, cx| page.create(window, cx)))
-            }))
-            .child(div().flex().child(options))
-            .children(self.options.then(|| self.option_fields(cx)))
-    }
-
-    fn option_fields(&self, cx: &mut Context<Self>) -> Div {
+            .gap(dp(14.0))
+            .child(version_name(name.clone(), room).min_w_0().truncate().text_color(ink))
+            .children(free.then(|| icon(IconName::ChevronDown, 12.0, t.fg_muted).flex_none()));
+        let open = self.open.filter(|open| open.which == which);
         let page = cx.entity();
-        let preset =
-            Segmented::new("patch-preset", PRESETS.map(|(_, name)| name), self.preset(cx), move |at, _, cx| {
-                page.update(cx, |page, cx| {
-                    page.preset = Some(at);
-                    cx.notify();
-                })
-            });
-        div()
-            .flex()
-            .flex_col()
-            .gap(dp(12.0))
-            .child(FormField::new("Speed or size").child(div().flex().child(preset.name("Speed or size"))))
-            .child(FormField::new("Name").child(text_input(&self.name, "Name")))
-            .child(FormField::new("Notes").child(text_area(&self.notes, "Notes")))
-    }
-
-    /// One big line: what the patch weighs, against the whole folder.
-    fn result(&self, summary: &PatchSummary, cx: &mut Context<Self>) -> Div {
-        let line = format!("{} instead of {}", format::bytes(summary.patch_bytes), format::bytes(summary.full_size));
-        let path = summary.path.clone();
-        let again = Button::new("patch-again")
-            .caption("New patch")
-            .on_click(cx.listener(|page, _, window, cx| page.start_over(window, cx)));
-        let show = Button::new("patch-show")
-            .primary()
-            .caption("Show in Explorer")
-            .track_focus(&self.primary)
-            .on_click(move |_, _, cx| cx.reveal_path(&path));
-        let said = div()
-            .flex()
-            .flex_col()
-            .gap(dp(4.0))
-            .child(headline("patch-result", line.into()))
-            .child(muted(summary.path.display().to_string(), cx));
-        outcome(said, [again, show])
-    }
-
-    fn lower(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let Stage::Working(run) = &self.stage else {
-            // One question at a time: first the two versions, then the rest.
-            return match (&self.from, &self.to) {
-                (Some(_), Some(_)) if self.identical() => identical().into_any_element(),
-                (Some(_), Some(_)) => self.form(cx).into_any_element(),
-                _ => Empty.into_any_element(),
-            };
+        let title = match free {
+            true => {
+                let now = open.unwrap_or(Open { which, step: Step::Choice });
+                let (closing, choices) = (page.clone(), page.clone());
+                let changed = move |open: bool, _: &mut Window, cx: &mut App| {
+                    closing.update(cx, |page, cx| {
+                        // The menu may have led to the next one already.
+                        if open {
+                            page.open = Some(now);
+                        } else if page.open == Some(now) {
+                            page.open = None;
+                        }
+                        cx.notify();
+                    });
+                };
+                let id = SharedString::from(format!("{key}-{:?}", now.step));
+                let entries = move |cx: &mut App| Self::choices(&choices, now, cx);
+                menu_below(id, title, open.is_some(), changed, entries, window, cx).into_any_element()
+            }
+            false => title.into_any_element(),
         };
-        let run = run.clone();
-        match run.read(cx).job().map(|job| job.state.clone()) {
-            Some(JobState::Completed(JobOutcome::PatchCreated(summary))) => {
-                self.result(&summary, cx).into_any_element()
-            }
-            Some(JobState::Completed(_)) => outcome(identical(), [self.back_button(cx)]).into_any_element(),
-            Some(JobState::Cancelled) => outcome(run, [self.back_button(cx)]).into_any_element(),
-            Some(JobState::Failed(_)) => {
-                let buttons = button_row([self.back_button(cx)]);
-                div().flex().flex_col().gap(dp(16.0)).child(run).child(buttons).into_any_element()
-            }
-            _ => run.into_any_element(),
+        let said: SharedString = match (&problem, line.is_empty()) {
+            (Some(problem), _) => format!("{label}: {name}, {place}, {problem}").into(),
+            (None, true) => format!("{label}: {name}, {place}").into(),
+            (None, false) => format!("{label}: {name}, {place}, {line}").into(),
+        };
+        let last = match problem {
+            Some(problem) => div()
+                .flex()
+                .gap(dp(10.0))
+                .child(div().h(dp(18.0)).flex().flex_none().items_center().child(dot(t.warning)))
+                .child(div().min_w_0().child(problem)),
+            None => div().truncate().child(line),
+        };
+        let content = div()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .items_start()
+            .text_body()
+            .child(div().text_color(t.fg_muted).child(label))
+            .child(div().max_w_full().mt(dp(4.0)).child(title))
+            .child(div().max_w_full().mt(dp(4.0)).child(place))
+            .child(div().max_w_full().mt(dp(2.0)).text_support().text_color(t.fg_muted).child(last));
+        let piece = Piece::new(content).tile(glyph);
+        if !free {
+            return piece;
+        }
+        let dropped = page.clone();
+        piece
+            .button(said, move |_, cx| {
+                page.update(cx, |page, cx| {
+                    page.open = Some(Open { which, step: Step::Choice });
+                    cx.notify();
+                });
+            })
+            .open(open.is_some())
+            .on_drop(move |paths, window, cx| {
+                let paths = paths.paths().to_vec();
+                dropped.update(cx, |page, cx| page.take(Some(which), &paths, window, cx));
+            })
+    }
+
+    /// The patch that was made, where its two sides stood.
+    fn result(&self, patch: &PatchSummary, room: &Room, cx: &App) -> (Piece, Piece) {
+        let t = tokens(cx);
+        let block = |label: &'static str, name: SharedString, line: SharedString, last: Option<SharedString>| {
+            div()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .items_start()
+                .text_body()
+                .child(div().text_color(t.fg_muted).child(label))
+                .child(div().max_w_full().mt(dp(4.0)).child(version_name(name, room).truncate()))
+                .child(div().max_w_full().mt(dp(4.0)).truncate().child(line))
+                .children(last.map(|last| {
+                    let last = div().truncate().child(last);
+                    div().max_w_full().mt(dp(2.0)).text_support().text_color(t.fg_muted).child(last)
+                }))
+        };
+        let title = match (self.called(Which::Old, cx), self.called(Which::New, cx)) {
+            (Some(old), Some(new)) => format!("{old} to {new}"),
+            (None, Some(new)) => format!("To {new}"),
+            _ => stem(&patch.path),
+        };
+        let folder = patch.path.parent().map(|folder| folder.display().to_string()).unwrap_or_default();
+        let file = patch.path.file_name().map(|name| name.to_string_lossy().into_owned().into());
+        let size = format::bytes(patch.patch_bytes).into();
+        let full = format!("Instead of {}", format::bytes(patch.full_size)).into();
+        (
+            Piece::new(block("Patch file", title.into(), folder.into(), file)).tile(IconName::File),
+            Piece::new(block("Size", size, full, None)).tile(IconName::Archive),
+        )
+    }
+
+    /// What the patch does, or what is still missing for one.
+    fn headline(&self, cx: &App) -> Foot {
+        let usable = |which| self.side(which).is_some_and(|side| side.problem.is_none());
+        if !usable(Which::Old) {
+            return Foot::new("Choose the old version");
+        }
+        if !usable(Which::New) {
+            return Foot::new("Choose the new version");
+        }
+        let old = self.called(Which::Old, cx).unwrap_or_else(|| "the old version".into());
+        let new = self.called(Which::New, cx).unwrap_or_else(|| "the new version".into());
+        if self.goes_back(cx) {
+            return Foot::new(format!("Goes back from {old} to {new}"));
+        }
+        match &self.estimate {
+            Some(estimate) if estimate.asking => Foot::new(""),
+            Some(super::Estimate { found: Some(found), .. }) => Foot::about(
+                "About ",
+                format::bytes(found.estimated_bytes),
+                format!(" instead of {}", format::bytes(found.full_size)),
+            ),
+            _ => Foot::new(format!("Turns {old} into {new}")),
         }
     }
 
-    fn back_button(&self, cx: &mut Context<Self>) -> Button {
-        Button::new("patch-back")
-            .caption("Back")
-            .track_focus(&self.primary)
-            .on_click(cx.listener(|page, _, window, cx| page.back(window, cx)))
+    /// Where the patch goes, as a button that changes it.
+    fn place_line(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let is_list = matches!(self.side(Which::Old), Some(side) if matches!(side.source, Source::List(_)));
+        let numbered = self.saved_as.as_ref().is_some_and(|saved| saved.numbered);
+        let to = match &self.saved_as {
+            Some(saved) => saved.file.clone(),
+            None => self.output_folder(cx),
+        };
+        let place = format!("in {}", to.display());
+        let (strong, rest) = match (numbered, is_list) {
+            (true, _) => ("That name is taken,", "so this one gets a number.".to_string()),
+            (false, true) => ("A file to send back,", place),
+            (false, false) => ("Stays on this PC,", place),
+        };
+        let trigger = line_button("patch-place", strong, &rest, cx);
+        let page = cx.entity();
+        let entries = move |cx: &mut App| Self::places(&page, cx);
+        menu("patch-places", trigger, entries, window, cx).into_any_element()
     }
+
+    /// The folders that a patch can go to.
+    fn places(page: &Entity<Self>, cx: &App) -> Vec<MenuItem> {
+        let this = page.read(cx);
+        let now = this.saved_as.is_none().then(|| this.output_folder(cx));
+        let mut rows: Vec<MenuItem> = Vec::new();
+        let mut offered: Vec<PathBuf> = Vec::new();
+        let last = this.last_folder(cx);
+        let known = [
+            (last.as_ref().map(|folder| folder.display().to_string()), last.clone()),
+            (Some("Next to the folder".to_string()), this.beside_folder(cx)),
+            (Some("Documents".to_string()), crate::app::documents(cx)),
+        ];
+        for (name, folder) in known {
+            let (Some(name), Some(folder)) = (name, folder) else { continue };
+            if offered.contains(&folder) {
+                continue;
+            }
+            offered.push(folder.clone());
+            let is_last = last.as_ref() == Some(&folder);
+            let (page, into) = (page.clone(), folder.clone());
+            let row = MenuRow::new(name, move |_, cx| page.update(cx, |page, cx| page.save_into(into.clone(), cx)));
+            let row = if is_last { row.value("Last used") } else { row.second(folder.display().to_string()) };
+            rows.push(row.glyph(IconName::Folder).chosen(now.as_ref() == Some(&folder)).into());
+        }
+        let page = page.clone();
+        let choose = MenuRow::new("Choose place and name…", move |window, cx| {
+            page.update(cx, |page, cx| page.change_output(window, cx));
+        });
+        rows.push(MenuItem::Line);
+        rows.push(choose.glyph(IconName::FolderSearch).into());
+        rows
+    }
+
+    fn form_foot(&self, window: &mut Window, cx: &mut Context<Self>) -> Foot {
+        let page = cx.entity();
+        let create = move |window: &mut Window, cx: &mut App| page.update(cx, |page, cx| page.create(window, cx));
+        if let Some(failure) = &self.refused {
+            return Foot::failure(failure, cx).main("Try again", !self.ready(), create, cx);
+        }
+        if let Some(failure) = self.library.read(cx).value().failure().filter(|_| self.is_empty()) {
+            let library = self.library.clone();
+            let again = move |_: &mut Window, cx: &mut App| library.update(cx, |library, cx| library.reload(cx));
+            return Foot::failure(failure, cx).main("Try again", false, again, cx);
+        }
+        if self.identical() || self.was_identical {
+            let foot = Foot::new("These are identical.").line("There is nothing to patch.", cx);
+            return foot.main("Create patch", true, create, cx);
+        }
+        let ready = self.ready();
+        let foot = self.headline(cx);
+        let foot = match (self.cancelled, ready) {
+            (true, _) => foot.line("Cancelled. Nothing was changed.", cx),
+            (false, true) => foot.line_button(self.place_line(window, cx)),
+            (false, false) => foot,
+        };
+        let foot = match self.offered(cx) {
+            Some(_) => {
+                let page = cx.entity();
+                let offer = neutral_button("patch-offer", "Offer to a friend…")
+                    .on_click(move |_, window, cx| page.update(cx, |page, cx| page.offer(window, cx)));
+                foot.button(offer.off(!ready, &tokens(cx)))
+            }
+            None => foot,
+        };
+        foot.main("Create patch", !ready, create, cx)
+    }
+
+    fn done_foot(&self, patch: &PatchSummary, cx: &mut Context<Self>) -> Foot {
+        let old = self.side(Which::Old).map(|side| &side.source);
+        let line = match (old, self.estimate.as_ref().and_then(|estimate| estimate.found)) {
+            (Some(Source::List(_)), _) => "Send it back. It opens in UDM.".to_string(),
+            (_, Some(found)) => format!(
+                "{} changed, {} added, {} removed",
+                format::plural(found.changed_files, "file", "files"),
+                format::count(found.added_files),
+                format::count(found.removed_files)
+            ),
+            // Added, changed and removed ones together.
+            (_, None) => format!("{} differ", format::plural(patch.changed_files, "file", "files")),
+        };
+        let mut foot = Foot::new("Patch created").line(line, cx);
+        if let Some(Source::Folder(folder)) = old {
+            let place = Place::ApplyPatch { file: Some(patch.path.clone()), folder: Some(folder.clone()) };
+            foot = foot.button(
+                neutral_button("patch-apply", "Apply it there…")
+                    .on_click(move |_, window, cx| nav::go(place.clone(), window, cx)),
+            );
+        }
+        let path = patch.path.clone();
+        foot =
+            foot.button(neutral_button("patch-show", "Show in folder").on_click(move |_, _, cx| cx.reveal_path(&path)));
+        if let Some(friend) = self.likely_friend(cx) {
+            let (page, who) = (cx.entity(), friend.who.clone());
+            let label = format!("Offer to {}", friend.who.name);
+            foot = foot.button(
+                neutral_button("patch-offer-friend", label)
+                    .on_click(move |_, window, cx| page.update(cx, |page, cx| page.offer_to(&who, window, cx))),
+            );
+        }
+        foot.main("Done", false, nav::back, cx)
+    }
+}
+
+/// The name of a file without its ending.
+fn stem(path: &Path) -> String {
+    path.file_stem().map_or_else(|| super::file_title(path), |name| name.to_string_lossy().into_owned())
 }
 
 impl Render for NewPatchPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let layout = Layout::of(self.width, self.from.is_some() && self.to.is_some(), window);
-        let help = (self.from.is_none() || self.to.is_none()).then_some("From is the old version, To is the new one.");
-        let from = self.side_of(Which::From, layout, cx);
-        let between = self.between(cx);
-        let to = self.side_of(Which::To, layout, cx);
-        let lower = self.lower(cx);
+        let room = Room::of(window).for_making();
+        let stage = self.stage(cx);
+        let free = matches!(stage, Stage::Form);
+        let item = self.item();
+        let title = item.and_then(|item| self.folder(item, cx)).map(|folder| folder.name.clone());
+        let is_list = matches!(self.side(Which::Old), Some(side) if matches!(side.source, Source::List(_)));
+        let (old, new) = match &stage {
+            Stage::Done(patch) => self.result(patch, &room, cx),
+            _ => (self.piece(Which::Old, free, &room, window, cx), self.piece(Which::New, free, &room, window, cx)),
+        };
+        let seam = match &stage {
+            Stage::Form => SeamState::Rest,
+            Stage::Starting => SeamState::Sewing(0.0),
+            Stage::Working(job) => on_page::seam(job),
+            Stage::Done(_) => SeamState::Done,
+        };
+        let foot = match &stage {
+            Stage::Form => self.form_foot(window, cx),
+            Stage::Starting => Foot::new("Creating the patch").line("Getting it ready", cx),
+            Stage::Working(job) => on_page::foot("Creating the patch", job, cx),
+            Stage::Done(patch) => self.done_foot(patch, cx),
+        };
+        let part = if matches!(stage, Stage::Done(_)) { "result" } else { "sides" };
+        let apart = is_list && !matches!(stage, Stage::Done(_));
         let page = cx.entity();
-        let content = div()
-            .flex()
-            .flex_col()
-            .gap(dp(layout.gap()))
-            .child(page_title("New patch", help, self.began_empty, cx))
-            .child(
-                div()
-                    // Measured: the room may be less than the window.
-                    .on_children_prepainted({
-                        let page = page.clone();
-                        move |bounds, _, cx| {
-                            let Some(width) = bounds.first().map(|bounds| bounds.size.width) else { return };
-                            let page = page.clone();
-                            if page.read(cx).width != Some(width) {
-                                cx.defer(move |cx| {
-                                    page.update(cx, |page, cx| {
-                                        page.width = Some(width);
-                                        cx.notify();
-                                    })
-                                });
-                            }
-                        }
-                    })
-                    .child(sides(("From", from), between, ("To", to), layout, cx)),
-            )
-            .child(lower);
-        div()
-            .id("new-patch-page")
-            .size_full()
-            .track_focus(&self.resting)
-            .on_drop(cx.listener(|page, paths: &ExternalPaths, window, cx| {
+        let options = free.then(|| {
+            quiet_button("patch-options", Some(IconName::SlidersHorizontal), "Options…", cx)
+                .on_click(move |_, window, cx| options::open(page.clone(), window, cx))
+        });
+        let frame = PageFrame::new("new-patch-page", title.clone().unwrap_or_else(|| "Create patch".into()), {
+            move |room| {
+                FolderSurface::new("folder", room)
+                    .pose(Pose::Flat)
+                    .seam(seam)
+                    .apart(apart)
+                    .work("Creating the patch")
+                    .part(part)
+                    .pieces(old, new)
+            }
+        })
+        .making()
+        .focus(&self.resting)
+        .foot(foot);
+        let frame = if title.is_some() { frame.second("Create patch") } else { frame };
+        let frame = if free { frame.switcher(item) } else { frame };
+        let frame = match options {
+            Some(options) => frame.commands(options),
+            None => frame,
+        };
+        div().id("new-patch-drops").size_full().child(frame).on_drop(cx.listener(
+            |page, paths: &ExternalPaths, window, cx| {
                 if page.take(None, paths.paths(), window, cx) {
                     cx.stop_propagation();
                 }
-            }))
-            .child(crate::ui::page_body("new-patch", &self.scroll, content))
+            },
+        ))
     }
 }
