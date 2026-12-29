@@ -60,7 +60,9 @@ fn wait(app: &Real, cx: &mut TestAppContext, what: &str, mut done: impl FnMut(&R
         if done(app, cx) {
             return;
         }
-        assert!(Instant::now() < deadline, "waited in vain for {what}: {:#?}", app.backend.jobs());
+        if Instant::now() >= deadline {
+            panic!("waited in vain for {what}: {:?}\non screen: {:?}", app.backend.jobs(), app.labels(cx));
+        }
         std::thread::sleep(Duration::from_millis(10));
     }
 }

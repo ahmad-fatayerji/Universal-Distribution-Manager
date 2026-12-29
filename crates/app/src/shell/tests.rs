@@ -7,7 +7,7 @@ use udm_api::{Backend as _, JobState, PatchBase, PatchTarget};
 
 use super::{Shell, Start};
 use crate::cli::DemoState;
-use crate::nav::{ItemTab, Panel, PatchSides, Place};
+use crate::nav::{Dialog, ItemTab, Panel, PatchSides, Place};
 use crate::testing::App;
 
 fn places(app: &App, cx: &mut TestAppContext) -> Vec<Place> {
@@ -226,4 +226,17 @@ async fn a_toast_offers_no_way_to_the_page_one_is_on(cx: &mut TestAppContext) {
         assert!(labels.iter().any(|label| label.ends_with("Project Meridian")), "it says so: {labels:?}");
         assert_eq!(app.shows(cx, "Open"), opens, "{labels:?}");
     }
+}
+
+#[gpui_kit::test]
+async fn a_toast_never_lies_on_the_buttons_of_a_dialog(cx: &mut TestAppContext) {
+    let app = App::open(cx, 740.0).await;
+    app.backend.scan(app.meridian()).expect("started");
+    app.advance(cx, 8.0);
+    let below = app.top_of(cx, "Dismiss");
+    app.dialog(cx, Dialog::AddFolder { path: None });
+    assert!(app.top_of(cx, "Dismiss") < app.top_of(cx, "Cancel"));
+    app.press(cx, "escape");
+    app.act(cx, |_, _| ());
+    assert_eq!(app.top_of(cx, "Dismiss"), below);
 }

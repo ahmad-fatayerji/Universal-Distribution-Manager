@@ -241,7 +241,7 @@ One of each in `ui/`. A screen does not draw its own.
 | **Member row** | 46 high (tight 40), not a button: disc 32, centred below the disc of the group, the name in 600; at the right the small seam while it runs, and one word or amount |
 | **Menu** | `surface_raised`, radius 14, padding 8, 250 to 460 wide, 6 from what opened it, always 12 inside the window. Rows 52 high, 56 with a second line, 14 at the sides, radius 10; glyph, name, at the right a muted word or the key. Lines with 8 around them. More than eight choices: a search field on top, and it scrolls at 320 |
 | **Dialog** | see [Dialogs](#dialogs) |
-| **Toast** | centred at the lower `edge`, at least 56 high, one at a time: a sentence, a muted second one, at most one quiet button, ✕. Gone after 7 s, not while the pointer or the focus is on it |
+| **Toast** | centred at the lower `edge`, or below the title bar while a dialog is open, so that it never lies on the buttons of a high one; at least 56 high, one at a time: a sentence, a muted second one, at most one quiet button, ✕. Gone after 7 s, not while the pointer or the focus is on it |
 | **Foot** | 64 high, below the surface: at the text line a headline and one muted line, at the right the buttons, 12 apart, the main one last |
 | **Line button** | the muted line of the foot as a small button with a chevron, when it can be changed: "**Stays on this PC,** in D:\Patches ⌄" |
 | **Data bar** | 8 high, radius 4: `accent` for what must be fetched or written, `thread` for what is here, `border_strong` for the rest, with words below |

@@ -25,10 +25,6 @@ async fn open_sized(cx: &mut TestAppContext, at: usize, tab: ItemTab, height: f3
 
 impl App {
     /// Where something is, to compare places on the page.
-    fn top_of(&self, cx: &mut TestAppContext, label: &str) -> f32 {
-        self.act(cx, |window, _| window.find_by_label(label).bounds().top().as_f32())
-    }
-
     fn profile(&self, id: CollectionId, at: usize) -> ProfileInfo {
         self.backend.profiles(id).expect("profiles")[at].clone()
     }

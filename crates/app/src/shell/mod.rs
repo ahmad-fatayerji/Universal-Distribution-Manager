@@ -619,6 +619,7 @@ impl Render for Shell {
             self.window_title = name.clone();
         }
         self.dialog_closed(window, cx);
+        ui::place_toasts(window, cx);
         let view = self.pages.view().cloned();
         let page = view.as_ref().map(|view| match view {
             // Cached, so that the frame around the content never redraws it.

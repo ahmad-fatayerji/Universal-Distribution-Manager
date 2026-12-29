@@ -6,9 +6,9 @@ use std::rc::Rc;
 
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::notification::Notification;
+use gpui_kit::component::{ActiveTheme as _, Theme, WindowExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use udm_api::{Failure, JobInfo, JobOutcome, JobState};
@@ -87,6 +87,16 @@ impl Toast {
                     .into_any_element()
             });
         window.push_notification(note, cx);
+    }
+}
+
+/// At the lower edge, and at the upper one while a dialog is open: the buttons of a
+/// high dialog are at the lower edge too, and a toast would take their clicks.
+pub fn place_toasts(window: &mut Window, cx: &mut App) {
+    let place = if window.has_active_dialog(cx) { Anchor::TopCenter } else { Anchor::BottomCenter };
+    if cx.theme().notification.placement != place {
+        // Not `Theme::update`: the toasts are drawn after this, in the same frame.
+        Theme::global_mut(cx).notification.placement = place;
     }
 }
 

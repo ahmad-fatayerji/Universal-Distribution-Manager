@@ -139,6 +139,10 @@ impl<B: udm_api::Backend> App<B> {
         self.find(cx, label).is_some()
     }
 
+    pub fn top_of(&self, cx: &mut TestAppContext, label: &str) -> f32 {
+        self.find(cx, label).unwrap_or_else(|| panic!("nothing is called {label:?}")).bounds().top().as_f32()
+    }
+
     pub fn is_disabled(&self, cx: &mut TestAppContext, label: &str) -> bool {
         self.find(cx, label).unwrap_or_else(|| panic!("nothing is called {label:?}")).disabled() == Some(true)
     }
