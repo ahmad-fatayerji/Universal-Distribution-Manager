@@ -40,8 +40,8 @@ pub struct Damage {
 }
 
 impl Damage {
-    /// From the jobs of one item: what the latest check found, unless something
-    /// wrote or recorded the files since.
+    /// From the jobs of one item, the newest first: what the latest check found,
+    /// unless something wrote or recorded the files since.
     pub fn of<'a>(jobs: impl Iterator<Item = &'a JobInfo>) -> Option<Self> {
         let touches = |kind| {
             matches!(
@@ -55,9 +55,10 @@ impl Damage {
                     | JobKind::Recovery
             )
         };
+        // Of two that ended in the same second the first is the later one.
         let latest = jobs
             .filter(|job| touches(job.kind) && matches!(job.state, JobState::Completed(_)))
-            .max_by_key(|job| job.finished)?;
+            .min_by_key(|job| std::cmp::Reverse(job.finished))?;
         let JobState::Completed(JobOutcome::Checked(report)) = &latest.state else { return None };
         let damage = Self { different: report.modified.len() as u64, missing: report.missing.len() as u64 };
         (!report.is_healthy()).then_some(damage)
@@ -178,6 +179,8 @@ mod tests {
         ] {
             assert_eq!(Damage::of([&found, &later].into_iter()), None);
         }
+        let same_second = job(JobKind::Scan, 1, JobOutcome::Done);
+        assert_eq!(Damage::of([&same_second, &found].into_iter()), None);
         // Sending it to somebody changes nothing here.
         let sent = job(JobKind::Upload, 3, JobOutcome::Done);
         assert!(Damage::of([&found, &sent].into_iter()).is_some());
