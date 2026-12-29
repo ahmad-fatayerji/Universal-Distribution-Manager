@@ -272,9 +272,14 @@ pub fn tab_head(
                 .py(dp(5.0))
                 .px(dp(10.0))
                 .rounded(px(10.0))
+                // Or a long path keeps the button wide, and it is cut at both ends.
+                .min_w_0()
+                .max_w_full()
                 .accessibility_label(format!("{title}, choose a folder"))
                 .child(
                     div()
+                        .min_w_0()
+                        .max_w_full()
                         .flex()
                         .flex_col()
                         .items_start()
