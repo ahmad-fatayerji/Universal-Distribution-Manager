@@ -101,7 +101,7 @@ pub(super) fn compute(engine: &Arc<Inner>, source: &UpdateSource, job: &JobConte
     if let Some(id) = item_of(engine, source)? {
         recovery::settle_pending(engine, id, job)?;
     }
-    let target = target::resolve(engine, source, job)?;
+    let mut target = target::resolve(engine, source, job)?;
     let permit = job.disk()?;
     let found = read_folder(engine, &target, job)?;
     let installed = match &target.item {
@@ -109,6 +109,10 @@ pub(super) fn compute(engine: &Arc<Inner>, source: &UpdateSource, job: &JobConte
         None => told_by_patch(engine, &found, &target)?,
     };
     let managed = Arc::new(managed_base(&found, installed.as_deref(), &target.applied)?);
+    let switches = matches!(source, UpdateSource::Profile { .. });
+    if switches {
+        target.only_switch(&managed)?;
+    }
 
     let recorded = target.item.as_ref().map(|item| &item.installation);
     let to = target.base.build_id();
@@ -157,11 +161,10 @@ pub(super) fn compute(engine: &Arc<Inner>, source: &UpdateSource, job: &JobConte
     let downloads = needs.downloads(reachable);
     let download_bytes: u64 = downloads.iter().map(|blob| u64::from(blob.len)).sum();
     let needed: u64 = plan.needed_blobs().iter().map(|blob| u64::from(blob.len)).sum();
-    let full_size = target.applied.total_size();
 
     let relationship = relationship(engine, &target, to, from)?;
-    let changes = udm_manifest::diff(&managed, &target.applied);
-    let new = |path: &RelPath| target.applied.file(path).map_or(0, |file| file.size);
+    let changes = udm_manifest::diff(&managed, &target.files);
+    let new = |path: &RelPath| target.files.file(path).map_or(0, |file| file.size);
     let old = |path: &RelPath| managed.file(path).map_or(0, |file| file.size);
     let dropped = target
         .dropped
@@ -174,6 +177,11 @@ pub(super) fn compute(engine: &Arc<Inner>, source: &UpdateSource, job: &JobConte
             udm_transactions::ConflictReason::UntrackedInTheWay => ConflictReason::UntrackedInTheWay,
         },
     });
+    let added = change_list(changes.added.iter(), new);
+    let modified = change_list(changes.modified.iter(), new);
+    let moved = change_list(changes.moved.iter().map(|(_, to)| to), new);
+    // A switch is about its own files, not about the whole folder.
+    let full_size = if switches { added.bytes + modified.bytes + moved.bytes } else { target.applied.total_size() };
     let preview = UpdatePreview {
         id: PreviewId(0),
         source: source.clone(),
@@ -188,10 +196,10 @@ pub(super) fn compute(engine: &Arc<Inner>, source: &UpdateSource, job: &JobConte
         reused_bytes: full_size.saturating_sub(needed),
         estimated_seconds: speeds::measured(engine).estimate(download_bytes, plan.stats.staging_bytes),
         disk: disk::needs(engine, &target, &plan, &room, download_bytes, &history)?,
-        added: change_list(changes.added.iter(), new),
-        modified: change_list(changes.modified.iter(), new),
+        added,
+        modified,
         removed: change_list(changes.removed.iter(), old),
-        moved: change_list(changes.moved.iter().map(|(_, to)| to), new),
+        moved,
         dropped_packages: dropped.collect::<Result<_>>()?,
         conflicts: conflicts.collect(),
         blocked_by: room.blocked_by,
@@ -216,7 +224,7 @@ pub(super) fn compute(engine: &Arc<Inner>, source: &UpdateSource, job: &JobConte
 /// some files are not what the patch gives; those are planned from what is at
 /// hand.
 fn plan(target: &Target, managed: &Manifest) -> Result<UpdatePlan> {
-    let Some(patch) = &target.patch else { return udm_delta::plan(managed, &target.applied) };
+    let Some(patch) = &target.patch else { return udm_delta::plan(managed, &target.files) };
     let patched = patch.plan_with_others(managed)?;
     if target.applied.build_id() == target.base.build_id() {
         return Ok(patched);
@@ -325,7 +333,7 @@ pub(super) fn room(
     plan: &UpdatePlan,
 ) -> Result<Preflight> {
     if target.root.is_dir() {
-        return preflight(&target.root, installed, managed, &target.applied, plan);
+        return preflight(&target.root, installed, managed, &target.files, plan);
     }
     // A shared item before its first install: nothing to be in the way.
     Ok(Preflight {

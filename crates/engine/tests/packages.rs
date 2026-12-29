@@ -251,3 +251,71 @@ fn a_profile_in_use_by_an_update_cannot_be_deleted() {
         }
     }
 }
+
+/// The game with files that it writes itself.
+fn played() -> Tree {
+    version(1).file("users/save.dat", b"level 1".to_vec()).file("users/settings.lua", b"volume=5".to_vec())
+}
+
+#[test]
+fn switching_leaves_alone_what_the_game_wrote_in_its_own_folder() {
+    let t = TestEngine::new();
+    let one = played();
+    let id = item(&t, &one);
+    let package = import(&t, id, "Extra", PackageSource::Folder(t.folder("overlay", &overlay())));
+    let with = t.engine.create_profile(id, "Modded", &[package]).unwrap();
+    switch(&t, id, Some(with));
+
+    // A session: it saves, removes a file and writes a log. The old save is not
+    // kept anywhere.
+    let folder = t.path("App");
+    fs::write(folder.join("users/save.dat"), "level 7").unwrap();
+    fs::remove_file(folder.join("users/settings.lua")).unwrap();
+    fs::write(folder.join("users/log.txt"), "played").unwrap();
+    let mut now = played();
+    now.0.remove("users/settings.lua");
+    let now = now.file("users/save.dat", b"level 7".to_vec()).file("users/log.txt", b"played".to_vec());
+
+    for _ in 0..2 {
+        let off = preview(&t, UpdateSource::Profile { item: id, profile: None });
+        assert_eq!((off.added.count, off.modified.count, off.removed.count), (0, 1, 1));
+        assert_eq!((off.download_bytes, off.unavailable_bytes), (0, 0));
+        assert_eq!(off.full_size, off.modified.bytes, "it speaks of the add-on's files, not of the whole game");
+        assert!(off.conflicts.is_empty() && off.can_install(false));
+        install(&t, &off);
+        assert_folder(&folder, &now);
+        // What the game wrote still differs from the version.
+        t.wait_status(id, &ItemStatus::ChangedLocally);
+
+        let on = preview(&t, UpdateSource::Profile { item: id, profile: Some(with) });
+        assert_eq!((on.added.count, on.modified.count, on.removed.count), (1, 1, 0));
+        assert!(on.conflicts.is_empty() && on.can_install(false));
+        install(&t, &on);
+        assert_folder(&folder, &modded(now.clone()));
+        t.wait_status(id, &ItemStatus::ChangedLocally);
+    }
+
+    // With its own files as they were, nothing is different any more.
+    switch(&t, id, None);
+    fs::write(folder.join("users/save.dat"), "level 1").unwrap();
+    fs::write(folder.join("users/settings.lua"), "volume=5").unwrap();
+    fs::remove_file(folder.join("users/log.txt")).unwrap();
+    t.wait_status(id, &ItemStatus::Ready);
+}
+
+#[test]
+fn an_add_ons_file_that_was_changed_since_is_asked_about_and_nothing_else_is() {
+    let t = TestEngine::new();
+    let id = item(&t, &played());
+    let package = import(&t, id, "Extra", PackageSource::Folder(t.folder("overlay", &overlay())));
+    let with = t.engine.create_profile(id, "Modded", &[package]).unwrap();
+    switch(&t, id, Some(with));
+    let folder = t.path("App");
+    fs::write(folder.join("users/save.dat"), "level 7").unwrap();
+    fs::write(folder.join("mods/extra.dat"), "settings of the add-on").unwrap();
+
+    let off = preview(&t, UpdateSource::Profile { item: id, profile: None });
+    let asked: Vec<_> = off.conflicts.iter().map(|conflict| conflict.path.to_string()).collect();
+    assert_eq!(asked, ["mods/extra.dat"]);
+    assert!(off.can_install(false), "the originals are there");
+}

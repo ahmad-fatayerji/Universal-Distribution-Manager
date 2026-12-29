@@ -57,7 +57,7 @@ impl Needs {
         let store = engine.store()?;
         if !needs.remote.is_empty() {
             let missing: HashSet<BlobRef> =
-                store.missing_blobs(&target.applied, &chunk_set(managed))?.into_iter().collect();
+                store.missing_blobs(&target.files, &chunk_set(managed))?.into_iter().collect();
             needs.remote.retain(|blob| missing.contains(blob));
         }
         if has_add_ons {

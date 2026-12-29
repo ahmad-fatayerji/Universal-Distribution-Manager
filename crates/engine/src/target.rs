@@ -1,13 +1,15 @@
 //! Turns an [`UpdateSource`] into what a folder should become and where the
 //! data for it can come from. Reads no folder content.
 
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use udm_api::{PeerRef, UpdateSource};
 use udm_core::version::describe;
 use udm_core::{
-    BuildId, ChunkingParams, CollectionId, Error, ErrorKind, Manifest, PackageId, ProfileId, Result, VersionClaim,
+    BuildId, ChunkingParams, CollectionId, ContentHash, Error, ErrorKind, FileEntry, Manifest, PackageId, ProfileId,
+    RelPath, Result, VersionClaim,
 };
 use udm_patch::PatchFile;
 
@@ -29,8 +31,11 @@ pub(crate) struct Target {
     /// The version without add-ons after the update.
     pub base: Arc<Manifest>,
     pub profile: Option<ProfileId>,
-    /// `base` with the add-ons of `profile`; what the files will be.
+    /// `base` with the add-ons of `profile`: what is recorded as installed.
     pub applied: Arc<Manifest>,
+    /// What the files will be. That is `applied`, except that switching add-ons
+    /// leaves alone what they do not touch, see [`Target::only_switch`].
+    pub files: Arc<Manifest>,
     /// The first data source when the source is a patch file.
     pub patch: Option<Arc<PatchFile>>,
     /// What the patch says about versions. Not stored yet.
@@ -46,6 +51,53 @@ impl Target {
     pub(crate) fn collection(&self) -> Option<CollectionId> {
         self.item.as_ref().map(ItemRecord::id)
     }
+
+    /// Limits a change of add-ons to the files that differ between what is
+    /// `installed` and `applied`. Everything else stays as the folder has it in
+    /// `managed`, also where a program has written its settings and saves over
+    /// what was installed, or removed them: that is none of the add-ons' business,
+    /// and what was there before may be nowhere any more.
+    pub(crate) fn only_switch(&mut self, managed: &Manifest) -> Result<()> {
+        let Some(installed) = &self.installed else { return Ok(()) };
+        let files = switched(installed, &self.applied, managed)?;
+        if files.build_id() != self.applied.build_id() {
+            self.files = Arc::new(files);
+        }
+        Ok(())
+    }
+}
+
+/// `after` where it differs from `before`, and `found` everywhere else.
+fn switched(before: &Manifest, after: &Manifest, found: &Manifest) -> Result<Manifest> {
+    let by_path = |list: &Manifest| -> HashMap<String, ContentHash> {
+        list.files.iter().map(|file| (file.path.collision_key(), file.hash)).collect()
+    };
+    let (old, new) = (by_path(before), by_path(after));
+    let stays = |path: &RelPath| {
+        let key = path.collision_key();
+        old.get(&key) == new.get(&key)
+    };
+    let kept = found.files.iter().filter(|file| stays(&file.path));
+    let mut files: Vec<FileEntry> = kept.chain(after.files.iter().filter(|file| !stays(&file.path))).cloned().collect();
+    files.sort_unstable_by(|a, b| a.path.cmp(&b.path));
+
+    let dirs = |list: &Manifest| -> HashSet<String> { list.empty_dirs.iter().map(RelPath::collision_key).collect() };
+    let (old, new) = (dirs(before), dirs(after));
+    let stays = |dir: &RelPath| {
+        let key = dir.collision_key();
+        old.contains(&key) == new.contains(&key)
+    };
+    // A folder is only listed while it is empty.
+    let occupied: HashSet<String> =
+        files.iter().flat_map(|file| file.path.ancestors()).map(|dir| dir.collision_key()).collect();
+    let kept = found.empty_dirs.iter().filter(|dir| stays(dir));
+    let mut empty_dirs: Vec<RelPath> = kept
+        .chain(after.empty_dirs.iter().filter(|dir| !stays(dir)))
+        .filter(|dir| !occupied.contains(&dir.collision_key()))
+        .cloned()
+        .collect();
+    empty_dirs.sort_unstable();
+    Manifest::new(found.chunking, files, empty_dirs)
 }
 
 pub(crate) fn resolve(engine: &Inner, source: &UpdateSource, job: &JobContext) -> Result<Target> {
@@ -89,6 +141,7 @@ fn for_item(
         installed,
         base,
         profile,
+        files: composed.manifest.clone(),
         applied: composed.manifest,
         patch: None,
         said: None,
@@ -149,6 +202,7 @@ fn restore(engine: &Inner, id: CollectionId) -> Result<Target> {
         installed: Some(applied.clone()),
         base,
         profile: item.installation.active_profile,
+        files: applied.clone(),
         applied,
         patch: None,
         said: None,
@@ -189,6 +243,7 @@ fn patch(engine: &Inner, file: &std::path::Path, folder: &std::path::Path, job: 
                 item_name: root.file_name().map_or_else(|| "Folder".into(), |name| name.to_string_lossy().into_owned()),
                 chunking: base.chunking,
                 installed: None,
+                files: base.clone(),
                 applied: base.clone(),
                 profile: None,
                 patch: None,

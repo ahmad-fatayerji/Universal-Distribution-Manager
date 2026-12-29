@@ -65,6 +65,7 @@ pub(super) fn install(engine: &Arc<Inner>, request: InstallRequest) -> Result<Jo
 struct Shown {
     /// The folder's part of the update, before and after.
     managed: BuildId,
+    files: BuildId,
     applied: BuildId,
     base: BuildId,
     profile: Option<ProfileId>,
@@ -76,6 +77,7 @@ impl Shown {
     fn of(prepared: &Prepared) -> Self {
         Self {
             managed: prepared.managed.build_id(),
+            files: prepared.target.files.build_id(),
             applied: prepared.target.applied.build_id(),
             base: prepared.target.base.build_id(),
             profile: prepared.target.profile,
@@ -342,6 +344,9 @@ pub(super) fn run(
             // The files are in place. What goes wrong from here on is tried
             // again before anything else is done with the folder.
             write_down(engine, id, &intent, done, job).inspect_err(|_| recovery::settle_later(engine, item))?;
+            if target.files.build_id() != target.applied.build_id() {
+                items::observe::still_changed(engine, id)?;
+            }
             let kept = settle(engine, id, transaction, &intent).unwrap_or_else(|error| {
                 tracing::error!(%error, "the kept versions could not be updated");
                 recovery::settle_later(engine, item);
@@ -356,7 +361,7 @@ pub(super) fn run(
         }
     };
     let needed: u64 = prepared.plan.needed_blobs().iter().map(|blob| u64::from(blob.len)).sum();
-    let full_size = target.applied.total_size();
+    let full_size = prepared.preview.full_size;
     Ok(InstallSummary {
         downloaded_bytes: download_bytes,
         reused_bytes: full_size.saturating_sub(needed),
@@ -432,7 +437,7 @@ impl Update<'_> {
                     item,
                     transaction,
                     new_base: &target.base,
-                    new_applied: &target.applied,
+                    new_applied: &target.files,
                     keep_previous: request.keep_previous,
                 };
                 keeping::history_sink(engine, &change)?
@@ -460,7 +465,7 @@ impl Update<'_> {
             root: &target.root,
             installed: prepared.installed.as_deref(),
             base: &folder.managed,
-            target: &target.applied,
+            target: &target.files,
             plan: &prepared.plan,
             blobs: &blobs,
             history: history.as_deref(),
@@ -473,7 +478,7 @@ impl Update<'_> {
         let writing = Instant::now();
         let report = apply(update, &job.ctx)?;
         speeds::record(engine, speeds::Kind::Write, prepared.plan.stats.staging_bytes, writing.elapsed());
-        items::scan::remember_written(engine, &target.root, &target.applied, &report.verified);
+        items::scan::remember_written(engine, &target.root, &target.files, &report.verified);
         let installed = prepared.installed.as_deref();
         Ok(Applied { beside: notes::beside(&folder.found, installed, &target.applied, &report.kept_copies), serving })
     }

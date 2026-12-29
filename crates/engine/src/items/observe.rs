@@ -169,6 +169,17 @@ pub(super) fn note(engine: &Inner, item: &ItemRecord, found: &Manifest) -> Resul
     Ok(())
 }
 
+/// After add-ons were switched in a folder in which other files had changed:
+/// those are as they were, so the folder still is not what is recorded. A
+/// comparison finds out what it holds.
+pub(crate) fn still_changed(engine: &Inner, id: CollectionId) -> Result<()> {
+    if let Some(item) = lookup(engine, id)? {
+        set_on_disk(engine, &item, OnDisk::Changed(None));
+        engine.jobs.background.submit(Task::Compare(id));
+    }
+    Ok(())
+}
+
 pub(super) fn set_on_disk(engine: &Inner, item: &ItemRecord, now: OnDisk) {
     let before = on_disk(engine, item);
     if before == now {
