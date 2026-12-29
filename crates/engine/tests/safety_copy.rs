@@ -565,15 +565,17 @@ fn half_a_copy_saves_what_older_versions_relied_on() {
     let id = item(&t, &version(0));
     let folder = t.path("App");
     install(&t, &preview(&t, from_patch(&t, "p", &version(0), &version(1))));
-    // What version 0 needs of this file is stored since the update.
-    let game = locked(&folder, "app.exe");
+    // What version 0 needs of this file is stored since the update. It can be
+    // deleted, but not read before it is gone, however soon that is tried again.
+    let share_delete = 4;
+    let game = fs::OpenOptions::new().read(true).share_mode(share_delete).open(folder.join("app.exe")).unwrap();
     t.engine.set_keep_copy(id, true).unwrap();
     wait_behind(&t, id, |why| *why == CopyBehind::FileInUse);
-    drop(game);
     let other = Tree::new().file("app.exe", random_bytes(5, 9_000));
     replace(&folder, &other);
     record(&t, id);
     wait_complete(&t, id, &other);
+    drop(game);
     assert!(!is_offline(&t, id, &version(1)), "it was never copied in full");
     go_back(&t, kept_version(id, &version(0)), &folder, &version(0));
 }
