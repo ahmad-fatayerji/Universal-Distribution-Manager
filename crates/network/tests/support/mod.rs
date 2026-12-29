@@ -9,6 +9,7 @@
 #![allow(dead_code)]
 
 use std::collections::{HashMap, HashSet};
+use std::io::Write;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, RwLock};
@@ -105,7 +106,8 @@ fn guard() -> Sender<()> {
     let test = std::thread::current().name().unwrap_or("a test").to_owned();
     std::thread::spawn(move || {
         if dropped.recv_timeout(LONGEST_TEST) == Err(RecvTimeoutError::Timeout) {
-            eprintln!("{test} hangs: not done after {LONGEST_TEST:?}");
+            // Not with `eprintln`, whose output is kept for the end of the test.
+            let _ = writeln!(std::io::stderr(), "{test} hangs: not done after {LONGEST_TEST:?}");
             std::process::exit(101);
         }
     });

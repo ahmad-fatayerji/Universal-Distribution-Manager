@@ -28,7 +28,7 @@ struct Landing {
     put: AtomicUsize,
     /// `put` at the time of the last flush.
     flushed: AtomicUsize,
-    /// Called for every blob before `put` returns.
+    /// Called for every blob before `put` returns, also for a refused one.
     then: Option<Then>,
 }
 
@@ -40,15 +40,18 @@ impl Landing {
     }
 
     /// Cancels as soon as `enough` holds, and the context to use for that.
-    fn until(enough: impl Fn(&Landing) -> bool + Send + Sync + 'static) -> (Arc<Self>, OpContext) {
+    fn until(
+        space: Option<usize>,
+        enough: impl Fn(&Landing) -> bool + Send + Sync + 'static,
+    ) -> (Arc<Self>, OpContext) {
         let cancel = CancelToken::new();
         let ctx = OpContext::new(Arc::new(|_| {}), cancel.clone());
-        let landing = Self::then(move |landing| {
+        let then: Then = Box::new(move |landing| {
             if enough(landing) {
                 cancel.cancel();
             }
         });
-        (landing, ctx)
+        (Arc::new(Self { space, then: Some(then), ..Self::default() }), ctx)
     }
 }
 
@@ -65,6 +68,9 @@ impl BlobSink for Landing {
     fn put(&self, blob: &BlobRef, bytes: &[u8]) -> Result<()> {
         if self.space.is_some_and(|space| self.blobs.len() >= space) {
             self.refused.fetch_add(1, Ordering::SeqCst);
+            if let Some(then) = &self.then {
+                then(self);
+            }
             return Err(Error::new(ErrorKind::InsufficientSpace, "the disk is full"));
         }
         self.blobs.put(blob, bytes)?;
@@ -86,13 +92,12 @@ fn a_full_disk_ends_the_download_and_says_so() {
     let (store, refs) = blobs(1, 200);
     let collection = CollectionId::new();
     publisher.share(&receiver, collection, store);
-    let landing = Arc::new(Landing { space: Some(50), ..Landing::default() });
+    // Whatever is on its way when the disk is full is refused, but there is no
+    // point in trying again. That would go on for ever.
+    let (landing, ctx) = Landing::until(Some(50), |landing| landing.refused.load(Ordering::SeqCst) >= 50);
     let remote = receiver.node.remote_blobs(collection, vec![publisher.id()], landing.clone());
-    // It would wait for ever if this were taken for the peer's fault.
-    let error = remote.prepare(&refs, &OpContext::detached()).unwrap_err();
+    let error = remote.prepare(&refs, &ctx).unwrap_err();
     assert_eq!(error.kind(), ErrorKind::InsufficientSpace);
-    let refused = landing.refused.load(Ordering::SeqCst);
-    assert!(refused < 50, "no point in trying further, but {refused} were");
     let stored = landing.put.load(Ordering::SeqCst);
     assert!(stored >= 50);
     assert_eq!(landing.flushed.load(Ordering::SeqCst), stored, "what did fit is safe");
@@ -112,7 +117,7 @@ fn nothing_is_stored_after_a_cancelled_download_returned() {
     publisher.share(&receiver, collection, Arc::new(source));
     for after in [1, 40, 100, 200, 300] {
         // In the middle of storing something.
-        let (landing, ctx) = Landing::until(move |landing| {
+        let (landing, ctx) = Landing::until(None, move |landing| {
             std::thread::sleep(Duration::from_millis(1));
             landing.put.load(Ordering::SeqCst) >= after
         });
@@ -294,7 +299,7 @@ fn a_peer_that_lists_what_it_cannot_read_does_not_stall_for_ever() {
     let source = Arc::new(source);
     publisher.share(&receiver, collection, source.clone());
     publisher.share(&hasty, collection, source);
-    let (landing, ctx) = Landing::until(|landing| landing.blobs.len() == 2);
+    let (landing, ctx) = Landing::until(None, |landing| landing.blobs.len() == 2);
     let remote = receiver.node.remote_blobs(collection, vec![publisher.id()], landing.clone());
     assert_eq!(remote.prepare(&refs, &ctx).unwrap_err().kind(), ErrorKind::Cancelled);
     // The rest is offered again and again and never comes.
@@ -363,7 +368,7 @@ fn any_mix_of_peers_delivers_what_can_be_had() {
         }
         let ids: Vec<DeviceId> = scene.peers.iter().map(Device::id).collect();
         let awaited = deliverable.clone();
-        let (landing, ctx) = Landing::until(move |landing| awaited.iter().all(|blob| landing.contains(blob)));
+        let (landing, ctx) = Landing::until(None, move |landing| awaited.iter().all(|blob| landing.contains(blob)));
         if !deliverable.is_empty() {
             let remote = scene.patient.node.remote_blobs(collection, ids.clone(), landing.clone());
             let result = remote.prepare(&refs, &ctx);

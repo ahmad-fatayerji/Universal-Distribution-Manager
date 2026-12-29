@@ -64,6 +64,13 @@ mod tests {
         go_on: Mutex<Receiver<()>>,
     }
 
+    impl Disk {
+        fn write(&self) {
+            let _ = self.writing.lock().send(());
+            let _ = self.go_on.lock().recv();
+        }
+    }
+
     impl BlobSource for Disk {
         fn contains(&self, blob: &BlobRef) -> bool {
             self.blobs.contains(blob)
@@ -75,11 +82,11 @@ mod tests {
 
     impl BlobSink for Disk {
         fn put(&self, blob: &BlobRef, bytes: &[u8]) -> Result<()> {
-            let _ = self.writing.lock().send(());
-            let _ = self.go_on.lock().recv();
+            self.write();
             self.blobs.put(blob, bytes)
         }
         fn flush(&self) -> Result<()> {
+            self.write();
             Ok(())
         }
     }
@@ -122,7 +129,7 @@ mod tests {
     fn a_slow_disk_is_not_the_peers_fault() {
         let ((writing, begun), (go_on, wait)) = (channel(), channel());
         let disk = Arc::new(Disk { blobs: MemoryBlobs::new(), writing: Mutex::new(writing), go_on: Mutex::new(wait) });
-        outlasts(disk.clone(), async |_, job, content| {
+        outlasts(disk.clone(), async move |_, job, content| {
             let batch = Batch::new(job.clone(), 0, Taken { id: 0, blobs: vec![0] });
             let answer = [item_header(ITEM_RAW, content[0].len()).to_vec(), content[0].clone()].concat();
             let storing = tokio::spawn(async move { receive::arrived(&batch, answer).await.is_ok() });
@@ -133,6 +140,16 @@ mod tests {
             pass(LIMIT * 5).await;
             go_on.send(()).unwrap();
             assert!(storing.await.unwrap());
+            // Then it takes as long to make sure that it is stored safely.
+            for _ in 0..1000 {
+                if begun.try_recv().is_ok() {
+                    pass(LIMIT * 5).await;
+                    return go_on.send(()).unwrap();
+                }
+                job.touch();
+                pass(Duration::from_millis(10)).await;
+            }
+            panic!("what arrived is not flushed");
         });
         assert_eq!(disk.blobs.len(), 1, "what arrived is kept");
     }
