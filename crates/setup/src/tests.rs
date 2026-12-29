@@ -7,12 +7,14 @@ use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use semver::Version;
 use udm_core::{CancelToken, Error, ErrorKind, OpContext};
 
 use crate::install::{Step, install_with};
+use crate::programs::Lock;
 use crate::remove::uninstall_with;
 use crate::testing::World;
 use crate::{
@@ -510,6 +512,31 @@ fn setups_at_the_same_time_take_turns() {
     assert!(HELPERS.iter().all(|name| read(&folder.join(name)).starts_with(&format!("{name} 1.2.0 "))));
     assert_eq!(names(folder), ["udm-cli.exe", "udm-updater.exe", "udm.exe"]);
     assert_eq!(names(folder.parent().expect("a folder")), ["UDM"]);
+}
+
+/// Two at once would mix two versions, and nothing of it may stay behind.
+#[test]
+fn only_one_has_the_lock_however_many_come_and_go() {
+    let world = World::new();
+    let folder = &world.places.program;
+    let (inside, turns) = (AtomicUsize::new(0), AtomicUsize::new(0));
+    std::thread::scope(|scope| {
+        for _ in 0..8 {
+            scope.spawn(|| {
+                for _ in 0..300 {
+                    if let Ok(lock) = Lock::hold(folder) {
+                        assert_eq!(inside.fetch_add(1, Ordering::SeqCst), 0, "two hold it");
+                        turns.fetch_add(1, Ordering::SeqCst);
+                        std::thread::yield_now();
+                        inside.fetch_sub(1, Ordering::SeqCst);
+                        drop(lock);
+                    }
+                }
+            });
+        }
+    });
+    assert!(turns.into_inner() >= 8);
+    assert!(!folder.with_file_name("UDM.update").exists());
 }
 
 #[test]

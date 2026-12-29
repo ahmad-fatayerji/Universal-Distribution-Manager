@@ -360,6 +360,30 @@ fn switching_off_works_for_all_other_files_when_an_original_is_damaged() {
     assert_eq!(t.item(id).version.unwrap().build, build(&version(1)));
 }
 
+/// An update stops at the first damaged block, but the next preview knows them
+/// all: nobody has to try again for each.
+#[test]
+fn all_damaged_originals_are_known_after_the_first_attempt() {
+    const MANY: u64 = 60;
+    let t = TestEngine::new();
+    let many = |tree: Tree, seed: u64| {
+        (0..MANY).fold(tree, |tree, i| tree.file(&format!("data/{i}.pak"), random_bytes(seed + i, 9_000)))
+    };
+    let id = item(&t, &many(version(1), 1_000));
+    let package = import(&t, id, "Many", PackageSource::Folder(t.folder("overlay", &many(Tree::new(), 2_000))));
+    let with = t.engine.create_profile(id, "Modded", &[package]).unwrap();
+    switch(&t, id, Some(with));
+    damage(&t);
+    let source = UpdateSource::Profile { item: id, profile: None };
+    let off = preview(&t, source.clone());
+    assert_eq!(off.not_restored.count, 0, "nobody has read them yet");
+    failure(t.finish(t.engine.install(request(&off, false, ConflictChoice::Stop)).unwrap()));
+    let off = preview(&t, source);
+    assert_eq!((off.not_restored.count, off.unavailable_bytes), (MANY, 0));
+    install(&t, &off);
+    assert_folder(&t.path("App"), &many(version(1), 2_000));
+}
+
 /// The game with files that it writes itself.
 fn played() -> Tree {
     version(1).file("users/save.dat", b"level 1".to_vec()).file("users/settings.lua", b"volume=5".to_vec())
