@@ -49,11 +49,11 @@ async fn a_failed_job_is_tried_again_or_removed(cx: &mut TestAppContext) {
 async fn entries_are_removed_and_the_keyboard_goes_on_beside_them(cx: &mut TestAppContext) {
     let app = activity(cx).await;
     let before = job_count(&app);
-    let failed = "Remove from list: Could not install the patch for Hollow Reach";
+    let failed = "Remove from the list: Could not install the patch for Hollow Reach";
     app.tab_to(cx, failed);
     app.press(cx, "enter");
     assert_eq!(job_count(&app), before - 1);
-    let received = entry(&app, "Project Meridian", "Remove from list: Downloaded Project Meridian");
+    let received = entry(&app, "Project Meridian", "Remove from the list: Got Project Meridian");
     app.click(cx, &received);
     assert_eq!(job_count(&app), before - 2);
     assert!(!app.shows(cx, &received));
@@ -65,7 +65,7 @@ async fn pausing_cancelling_and_opening_the_folder_work(cx: &mut TestAppContext)
     app.click(cx, "Pause: Orbital Sandbox");
     assert!(app.shows(cx, "Resume: Orbital Sandbox"));
     assert!(!app.shows(cx, "Pause: Orbital Sandbox"));
-    app.click(cx, "Show in library: Orbital Sandbox");
+    app.click(cx, "Getting Orbital Sandbox");
     assert!(matches!(cx.read(|cx| app.shell.read(cx).place()), Place::Folder { .. }));
     app.press(cx, "alt-left");
     app.click(cx, "Cancel: Orbital Sandbox");

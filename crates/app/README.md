@@ -96,9 +96,12 @@ with `cx.stop_propagation()` on the root of such a page if that is not wanted.
 | `pages/friend_lines.rs` | The one line about friends that stands on Home and beside *Offer…*, by what became of an offer |
 | `flows/change/` | What a version, add-on, restore or patch change would do, then doing it. Home, the folder page and *Apply a patch* compare with `Asked` and show `Dialog::Decide` only if there is something to decide; `Dialog::Preview` is the same in one dialog |
 | `flows/on_page.rs` | The seam, the words and the buttons of a job that a page shows itself |
-| `pages/item/` | A folder's page: the tab's commands and its menu (`header.rs`, `keep.rs`), the folder of *Versions* (`pieces.rs`: which situation speaks; `pieces/work.rs`: getting, going back and switching on the page), the other versions below it (`versions/`), and `not_here/` for a folder that somebody offers and that is not on this PC. *Add-ons* and *Files* give a `Part` (what stands in the folder, and a foot) through `FolderPart`; until one has its own, its view stands in the folder under one notice (`notice.rs`) |
-| `panels/people/`, `panels/activity/` | The Friends and Activity pages |
-| `dialogs/settings/` | The settings, a popup over any page, one module per section; `rows.rs` has its layout |
+| `pages/item/` | A folder's page: the tab's commands and its menu (`header.rs`, `keep.rs`), the folder of *Versions* (`pieces.rs`: which situation speaks; `pieces/work.rs`: getting, going back and switching on the page), the other versions below it (`versions/`), and `not_here/` for a folder that somebody offers and that is not on this PC. *Add-ons* (`profiles/`) and *Files* (`files.rs`) give the page a `Part` through `part(room, window, cx)`: what stands in the folder, and its foot |
+| `panels/people/`, `panels/activity/` | The former Friends page, and the Activity page: the rows of one folder |
+| `flows/add_folder.rs` | Every way to add a folder, also offered folders, which lead to their page, and *Paste invitation* |
+| `dialogs/accept_invitation.rs`, `dialogs/invite.rs`, `dialogs/group.rs` | Invitations, which are pasted and copied and never shown, and groups |
+| `dialogs/profile.rs` | The name of a new, renamed or copied profile |
+| `dialogs/settings/` | The settings, a popup over any page, one module per section (*Friends* only while sharing is on; `kept.rs` are rows of General); `rows.rs` has its layout |
 | `dialogs/`, `flows/` | One module per dialog |
 | `pages/actions.rs` | Keeping changed files as a version, and finding a moved folder |
 | `ui/room.rs` | The measures of every page, from the window: margins, text line, tiles, rows |
@@ -121,8 +124,10 @@ which answers only when it is certain which version came before.
 
 **Friends stay out of the way.** What is about them shows only while
 `AppStore::is_social()` is true: sharing is on, and there is a friend, a group or an
-open invitation. `store.people()` has all of them. How an offer ended is news on Home
-until its folder was opened: `store.seen()`, which `window.txt` keeps.
+open invitation. `store.people()` has all of them; `store.people_state()` also tells
+whether they are still being read or could not be, for a page that would otherwise say
+that there is nobody. How an offer ended is news on Home until its folder was opened:
+`store.seen()`, which `window.txt` keeps.
 
 ## Fill in a screen
 
@@ -196,7 +201,8 @@ implements `dialogs::DialogView`:
   `ui::dialog_footer(back, [close_button("Cancel"), primary])`;
   `ui::answer_footer(failure, reason, buttons, cx)` also says why the main button
   cannot be pressed yet. A dialog with nothing to answer sets
-  `const HAS_FOOTER: bool = false` and gets an X in its title row instead.
+  `const HAS_FOOTER: bool = false` and gets an X in its title row instead. One that
+  has nothing to answer in some of its steps only, says so with `has_footer(&self)`.
 - `initial_focus` names what has the focus at first: the first field, else the
   primary button, or Cancel if it destroys something.
 - `confirm` runs when Enter is pressed outside a button. It only does so in a
@@ -231,11 +237,13 @@ nav::go(Place::Offer { item, build, to }, window, cx);         // whom: `OfferTo
 nav::open_settings(SettingsSection::Storage, window, cx);     // over the page, which stays
 nav::page_shows(cx.entity_id(), Place::ApplyPatch { file, folder }, window, cx); // your own page, once it shows something else
 nav::report("Renamed", window, cx);                           // a toast
+nav::report_with("Ada is your friend now", "V1.4.1 is offered to Ada", window, cx); // with a second, muted line
 ui::confirm(ConfirmSpec { title, message, action, destructive }, window, cx, |window, cx| { .. });
 ```
 
 `ui::confirm` replaces the dialog it is called from: inside a dialog, ask in a
-step of that dialog instead.
+step of that dialog instead. The settings are the exception: they come back after
+a question, and after a dialog opened from them.
 
 ## Call the backend
 
@@ -277,7 +285,8 @@ on screen shows it.
   }));
   ```
 
-- What cancelling means differs: say it with `ui::cancelled_words`.
+- What cancelling means differs: say it with `ui::cancelled_words`. The words of a job
+  are in `ui/job.rs`, and nowhere else: `job_title`, `step_label`, `done_line`, `time_left`.
 - Show a job until it ends with `flows::run::JobRun`, an entity. Make it once and
   keep it: it follows its job by itself. The *Activity* page draws its own lines.
 - A bar shows `LiveProgress::overall`, which never goes back, and the phase in
@@ -321,7 +330,12 @@ a failure is a `ui::Notice`.
   `section_label`, `Tile`, `surface`, `ui::menu` (`commands` for a "…", `name_menu` for a
   name that can be changed), `neutral_button`,
   `Toggle`, `DropZone`, `text_input`, `text_area`,
-  `FormField`, `JobProgressBar`, `DataBar`.
+  `FormField` (its fields are 40 high; `date_field`, `answer_option`),
+  `JobProgressBar`, `DataBar` (`.line(..)` puts one sentence below it instead of an
+  amount for each part).
+- A menu is `ui::menu` with a `MenuRow` for each choice, never the library's, which
+  covers its own button. A row that cannot be chosen now is `.off(true)` and says why in
+  its `.value(..)`; for the reader of a screen its name is all of it, joined by commas.
 - `Home`, `End` and the `Page` keys in a list: `ui::far_step`.
 - `Segmented` is one tab stop, and the arrow keys choose. It takes `.name(..)`
   where several are on one page, and `.track_focus(..)` where a choice moves it to
@@ -362,7 +376,7 @@ library's colours instead of ours.
 | --- | --- |
 | `--page` | `home`, `folder`, `new-patch`, `apply-patch`, `people`, `activity`, `settings` (over Home) |
 | `--item` | 0 Project Meridian (versions, add-ons). Behind the folders of the library come those that are offered and not here. With `--demo-state full` also 1 changed here, 2 very large, 3 single file, 4 long name, 5 missing, 6 interrupted, 7 preparing, 8 ready, 9 being updated |
-| `--tab` | `versions`, `add-ons`, `files`, or `general`, `storage`, `sharing`, `advanced`, `about`; with a folder dialog, part of a version's name |
+| `--tab` | `versions`, `add-ons`, `files`, or `general`, `storage`, `friends`, `advanced`, `about`; with a folder dialog, part of a version's name |
 | `--dialog` | see `--help`; `progress` and `recovery` need `--demo-state full` |
 | `--theme`, `--text-scale`, `--size` | `light`/`dark`, `large`/`larger`, `760x560` |
 | `--demo-state` | `private` (sharing off), `alone` (no friends or groups), `calm` (the default: a few folders on an ordinary day), `full` (a folder in every state, tasks of every kind), `empty`, `loading`, `error` (reading and every action fail), `unopened` (the data cannot be opened the first time) |

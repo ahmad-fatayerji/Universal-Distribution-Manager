@@ -3,7 +3,6 @@
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::*;
 
 use super::super::parts::{muted, say};
@@ -11,13 +10,14 @@ use super::after::After;
 use super::{ImportAddonDialog, Source, Stage};
 use crate::dialogs::{DialogView, close_button};
 use crate::nav::{self, ItemTab, Place};
-use crate::theme::tokens;
+use crate::theme::{dp, tokens};
+use crate::ui::menu::{MenuRow, menu};
 use crate::ui::{
-    ButtonExt as _, DropZone, ErrorNotice, FormField, SkeletonRows, answer_footer, dialog_body, menu_item, text_input,
+    ButtonExt as _, DropZone, ErrorNotice, FormField, SkeletonRows, answer_footer, dialog_body, dropdown, text_input,
 };
 
 impl ImportAddonDialog {
-    fn choosing(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn choosing(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         if self.ask_folder {
             return self.folders();
         }
@@ -37,26 +37,27 @@ impl ImportAddonDialog {
                 .track_focus(&self.primary)
                 .on_click(cx.listener(|dialog, _, window, cx| dialog.browse(Source::Folder, window, cx))),
         )
-        .action(
-            Button::new("addon-other")
-                .caption("Other ways")
-                .accessibility_label("Other ways to add one")
-                .dropdown_caret(true)
-                .dropdown_menu(move |menu, _, _| {
-                    let entry = |label: &'static str, source: Source| -> PopupMenuItem {
-                        let dialog = dialog.clone();
-                        menu_item(label).on_click(move |_, window, cx| {
-                            dialog.update(cx, |dialog, cx| match source {
-                                Source::Changes => dialog.take(source, None, window, cx),
-                                _ => dialog.browse(source, window, cx),
-                            })
+        .action({
+            let trigger = dropdown("addon-other", "Other ways", "Other ways to add one".into(), cx).h(dp(36.0));
+            let entries = move |_: &mut App| {
+                let entry = |label: &'static str, second: &'static str, source: Source| {
+                    let dialog = dialog.clone();
+                    let act = move |window: &mut Window, cx: &mut App| {
+                        dialog.update(cx, |dialog, cx| match source {
+                            Source::Changes => dialog.take(source, None, window, cx),
+                            _ => dialog.browse(source, window, cx),
                         })
                     };
-                    menu.item(entry("A modified copy…", Source::Copy))
-                        .item(entry("What changed in this folder", Source::Changes))
-                        .item(entry("An add-on file…", Source::File))
-                }),
-        );
+                    MenuRow::new(label, act).second(second).into()
+                };
+                vec![
+                    entry("A modified copy…", "What differs from this folder", Source::Copy),
+                    entry("What changed in this folder", "Since its version was read", Source::Changes),
+                    entry("An add-on file…", "Exported from UDM", Source::File),
+                ]
+            };
+            menu("addon-ways", trigger, entries, window, cx)
+        });
         dialog_body().child(drop).into_any_element()
     }
 
@@ -79,7 +80,7 @@ impl ImportAddonDialog {
         let list = files.read(cx);
         if list.len() == 0 {
             let text = "Nothing there differs from your folder, so there is no add-on to make.";
-            return dialog_body().child(say("addon-nothing", text));
+            return dialog_body().child(say("addon-nothing", text).text_color(tokens(cx).fg_muted));
         }
         let (total, count) = (list.total(), list.len());
         let changes = matches!(self.reviewed, Some(udm_api::PackageSource::CurrentChanges));
@@ -206,11 +207,13 @@ impl DialogView for ImportAddonDialog {
 }
 
 impl Render for ImportAddonDialog {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         match &self.stage {
-            Stage::Choosing => self.choosing(cx),
+            Stage::Choosing => self.choosing(window, cx),
             Stage::Reading => dialog_body()
-                .child(say("addon-reading", "Looking at the files. They are only read."))
+                .child(
+                    say("addon-reading", "Looking at the files. They are only read.").text_color(tokens(cx).fg_muted),
+                )
                 .child(SkeletonRows::new(3))
                 .into_any_element(),
             Stage::Failed(failure) => {

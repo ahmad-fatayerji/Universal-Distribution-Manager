@@ -24,8 +24,8 @@ pub fn old_frame(
         _ => None,
     };
     let head = tab_head(&room, true, name, None, switcher, window, cx);
-    // The former panels were narrow; here they are as wide as a column.
-    let narrow = matches!(view, View::Friends(_) | View::Activity(_));
+    // The former panel was narrow; here they are as wide as a column.
+    let narrow = matches!(view, View::Friends(_));
     // Cached, so that the frame around the content never redraws it.
     let content = view.any().cached(StyleRefinement::default().size_full());
     div()

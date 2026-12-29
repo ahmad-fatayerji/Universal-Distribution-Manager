@@ -39,7 +39,7 @@ use crate::dialogs::Opened;
 use crate::flows::change::Asked;
 use crate::instance::Request;
 use crate::nav::{self, Arrival, Dialog, Panel, PatchSides, Place, SettingsSection};
-use crate::store::{AppStore, StoreEvent, run_in};
+use crate::store::{AppStore, StoreEvent, UsedInvitation, run_in};
 use crate::theme::{TextRole as _, tokens};
 use crate::ui;
 
@@ -371,17 +371,31 @@ impl Shell {
     /// Dialogs never stack: the new one replaces any open one. Only the settings
     /// come back after what was opened from them.
     pub fn open_dialog(&mut self, dialog: Dialog, window: &mut Window, cx: &mut Context<Self>) {
-        let from_settings = window.has_active_dialog(cx) && matches!(self.dialog, Some(Dialog::Settings(_)));
-        self.settings_below = match dialog {
-            Dialog::Cleanup { .. } if from_settings => Some(SettingsSection::Storage),
-            Dialog::Shortcuts if from_settings => Some(SettingsSection::About),
-            _ => None,
+        let below = if window.has_active_dialog(cx) { self.settings_below.take() } else { None };
+        self.settings_below = match &self.dialog {
+            Some(Dialog::Settings(section)) if window.has_active_dialog(cx) => {
+                if matches!(dialog, Dialog::Settings(_)) { None } else { Some(*section) }
+            }
+            // Further from something that was opened from the settings.
+            _ => below,
         };
         window.close_all_dialogs(cx);
         self.dialog = Some(dialog.clone());
         let opened = crate::dialogs::open(dialog, window, cx);
         self.leaving.extend(self.opened.replace(opened).map(|before| before.view));
         cx.notify();
+    }
+
+    pub fn settings_show(&mut self, section: SettingsSection) {
+        if let Some(Dialog::Settings(shown)) = &mut self.dialog {
+            *shown = section;
+        }
+    }
+
+    pub fn keep_settings(&mut self) {
+        if let (Some(_), Some(Dialog::Settings(section))) = (&self.opened, &self.dialog) {
+            self.settings_below = Some(*section);
+        }
     }
 
     /// What follows from a dialog being gone, however it was closed. Not while
@@ -408,6 +422,32 @@ impl Shell {
     pub fn report(&mut self, text: SharedString, window: &mut Window, cx: &mut Context<Self>) {
         ui::toast_info(window, cx, text.clone());
         self.keep_result(text, window, cx);
+    }
+
+    /// The same with a second, muted line.
+    pub fn report_with(&mut self, text: SharedString, more: SharedString, window: &mut Window, cx: &mut Context<Self>) {
+        ui::toast_told(window, cx, text.clone(), more);
+        self.keep_result(text, window, cx);
+    }
+
+    /// Somebody has used an invitation from here. The list of friends shows it by
+    /// itself, and Home and the offer page show what they are offered.
+    fn invitation_used(&mut self, used: &UsedInvitation, window: &mut Window, cx: &mut Context<Self>) {
+        let listed =
+            window.has_active_dialog(cx) && matches!(self.dialog, Some(Dialog::Settings(SettingsSection::Friends)));
+        let shown = matches!(self.pages.current(), Place::Home | Place::Offer { .. });
+        if listed || (used.offered.is_some() && shown) {
+            return;
+        }
+        let who = &used.by;
+        match (&used.group, &used.offered) {
+            (Some(group), _) => self.report(format!("{who} is in {group} now").into(), window, cx),
+            (None, None) => self.report(format!("{who} is your friend now").into(), window, cx),
+            (None, Some(version)) => {
+                let offered = format!("{version} is offered to {who}");
+                self.report_with(format!("{who} is your friend now").into(), offered.into(), window, cx);
+            }
+        }
     }
 
     fn keep_result(&mut self, text: SharedString, window: &mut Window, cx: &mut Context<Self>) {
@@ -473,6 +513,7 @@ impl Shell {
                 self.job_ended(job, on_screen, window, cx);
             }
             StoreEvent::Sharing => cx.notify(),
+            StoreEvent::InvitationUsed(used) => self.invitation_used(used, window, cx),
             StoreEvent::VersionOffered { collection, name, version, from } => {
                 self.version_shared((*collection, name), version, from, window, cx);
             }
@@ -638,6 +679,8 @@ impl Render for Shell {
             View::ApplyPatch(page) => {
                 AnyView::from(page.clone()).cached(StyleRefinement::default().size_full()).into_any_element()
             }
+            // Not cached: the frame inside moves.
+            View::Activity(page) => page.clone().into_any_element(),
             _ => old_frame::old_frame(&place, name.clone(), view, window, cx).into_any_element(),
         });
         let hint = (!view.as_ref().is_some_and(View::takes_drops)).then(|| drop_hint::drop_hint(cx));

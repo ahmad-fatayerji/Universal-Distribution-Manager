@@ -1,28 +1,20 @@
-//! Where the space goes, freeing it, and how earlier versions are kept.
+//! Where the space goes, freeing it, and where kept versions are stored.
 
-use std::mem::discriminant;
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use gpui_kit::component::Disableable as _;
 use gpui_kit::component::button::Button;
-use gpui_kit::component::input::{InputEvent, InputState};
-use gpui_kit::component::menu::DropdownMenu as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use udm_api::{RetentionPolicy, Settings, StorageOverview, format};
+use udm_api::{Settings, StorageOverview, format};
 
-use super::choices::choices;
 use super::model::{self, FolderSpace, Space, check_history_folder};
 use super::rows::{checked, group, row};
 use super::{change, current};
 use crate::nav::{self, Dialog};
-use crate::pages::retention::{RETENTION, retention_words};
 use crate::store::{Loadable, Loaded, StoreEvent};
-use crate::theme::{TextRole as _, dp};
-use crate::ui::{
-    ButtonExt as _, DataBar, Disclosure, ErrorNotice, Segment, SkeletonRows, menu_item, moves_kept_versions, text_input,
-};
+use crate::theme::dp;
+use crate::ui::{ButtonExt as _, DataBar, Disclosure, ErrorNotice, Segment, SkeletonRows, moves_kept_versions};
 
 /// Folders listed before "Show more".
 const PAGE: usize = 20;
@@ -34,8 +26,6 @@ pub struct StorageSettings {
     shown: usize,
     folders_open: bool,
     history_problem: Option<&'static str>,
-    budget: Entity<InputState>,
-    budget_problem: Option<&'static str>,
     _picking: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -47,52 +37,27 @@ impl StorageSettings {
             |b| b.storage_overview(),
             |event| matches!(event, StoreEvent::Storage | StoreEvent::Library),
         );
-        let budget = cx.new(|cx| InputState::new(window, cx).placeholder("20"));
         let store = crate::app::store(cx);
         let _subscriptions = vec![
             cx.observe(&overview, |page, overview, cx| {
                 page.space = overview.read(cx).ready().map(|overview| Rc::new(model::space(overview)));
                 cx.notify();
             }),
-            cx.subscribe_in(&store, window, |page, _, event: &StoreEvent, window, cx| match event {
-                StoreEvent::Settings => {
-                    page.fill(window, cx);
+            cx.subscribe_in(&store, window, |_, _, event: &StoreEvent, _, cx| {
+                // The kept versions may be on their way to another folder.
+                if matches!(event, StoreEvent::Settings | StoreEvent::Jobs) {
                     cx.notify();
                 }
-                // The kept versions may be on their way to another folder.
-                StoreEvent::Jobs => cx.notify(),
-                _ => {}
-            }),
-            cx.subscribe_in(&budget, window, |page, _, event: &InputEvent, _, cx| match event {
-                InputEvent::Blur | InputEvent::PressEnter { .. } => page.save_budget(cx),
-                InputEvent::Change if page.budget_problem.take().is_some() => cx.notify(),
-                _ => {}
             }),
         ];
-        let mut page = Self {
+        Self {
             overview,
             space: None,
             shown: PAGE,
             folders_open: false,
             history_problem: None,
-            budget,
-            budget_problem: None,
             _picking: None,
             _subscriptions,
-        };
-        page.fill(window, cx);
-        page
-    }
-
-    /// Shows the saved space limit, unless the person is in the middle of typing.
-    fn fill(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(RetentionPolicy::Budget { max_bytes }) = current(cx).map(|settings| settings.default_retention)
-            && !self.budget.focus_handle(cx).is_focused(window)
-        {
-            let text = model::budget_text(max_bytes);
-            if self.budget.read(cx).value() != text {
-                self.budget.update(cx, |input, cx| input.set_value(text, window, cx));
-            }
         }
     }
 
@@ -118,37 +83,29 @@ impl StorageSettings {
         cx.notify();
     }
 
-    fn save_budget(&mut self, cx: &mut Context<Self>) {
-        // The field may be left because another policy was chosen.
-        let Some(saved @ RetentionPolicy::Budget { .. }) = current(cx).map(|s| s.default_retention) else { return };
-        match model::parse_budget(&self.budget.read(cx).value()) {
-            Ok(wanted) => {
-                self.budget_problem = None;
-                if wanted != saved {
-                    change(cx, |settings| settings.default_retention = wanted);
-                }
-            }
-            Err(problem) => self.budget_problem = Some(problem),
-        }
-        cx.notify();
-    }
-
     fn disk(&self, space: &Space, cx: &App) -> Div {
         let bar = DataBar::new("disk")
             .when(space.installed > 0, |bar| bar.part(Segment::Here, "Your folders", space.installed))
             .part(Segment::Kept, "Versions, add-ons and app data", space.extra)
             .when(space.other > 0, |bar| bar.other("Other files", space.other))
-            .free("Free", space.free);
-        let title = if space.reclaimable == 0 {
-            "Nothing to free up right now".to_string()
-        } else {
-            format!("{} can be freed", format::bytes(space.reclaimable))
+            .free("Free", space.free)
+            // In the order of the bar. What other programs use is not UDM's to tell.
+            .line(format!(
+                "{} in your folders, {} kept by UDM, {} free",
+                format::bytes(space.installed),
+                format::bytes(space.extra),
+                format::bytes(space.free)
+            ));
+        let title = match space.reclaimable {
+            0 => "Nothing to free up right now".to_string(),
+            bytes => format!("{} can be freed", format::bytes(bytes)),
         };
-        let button = Button::new("free-up")
-            .caption("Free up space…")
-            .disabled(space.reclaimable == 0)
-            .on_click(|_, window, cx| nav::open_dialog(Dialog::cleanup(None), window, cx));
-        group(Some("Disk space"), [bar.into_any_element(), row(title, None, button, cx).into_any_element()], cx)
+        let button = (space.reclaimable > 0).then(|| {
+            Button::new("free-up")
+                .caption("Free up space…")
+                .on_click(|_, window, cx| nav::open_dialog(Dialog::cleanup(None), window, cx))
+        });
+        group(None, [bar.into_any_element(), row(title, None, div().children(button), cx).into_any_element()], cx)
     }
 
     fn folder_row(folder: &FolderSpace, cx: &App) -> AnyElement {
@@ -160,7 +117,7 @@ impl StorageSettings {
             .map(|(bytes, what)| format!("{} {what}", format::bytes(*bytes)))
             .collect::<Vec<_>>();
         words.extend(folder.kept_words());
-        let words = words.join(" · ");
+        let words = words.join(", ");
         let free = (folder.kept_versions > 0).then(|| {
             Button::new(("free", key))
                 .caption("Free up…")
@@ -201,57 +158,12 @@ impl StorageSettings {
         })))
     }
 
-    fn keeping(&self, settings: &Settings, cx: &mut Context<Self>) -> Div {
-        let policy = settings.default_retention;
-        let (name, meaning) = retention_words(policy);
-        let choose = Button::new("retention")
-            .caption(name.clone())
-            .accessibility_label(format!("Keep previous versions: {name}"))
-            .dropdown_caret(true)
-            .dropdown_menu(move |mut menu, _, _| {
-                for (choice, words, _) in RETENTION {
-                    // The one in use, whatever its number.
-                    let same = discriminant(&choice) == discriminant(&policy);
-                    let words = if same { name.clone() } else { words.to_string() };
-                    menu = menu.item(menu_item(words).checked(same).on_click(move |_, _, cx| {
-                        if !same {
-                            change(cx, |settings| settings.default_retention = choice);
-                        }
-                    }));
-                }
-                menu
-            });
-        let mut content = vec![row("What to keep", Some(meaning.into()), choose, cx).into_any_element()];
-        content.extend(match policy {
-            RetentionPolicy::KeepLast(count) => {
-                let counts = [(2, "2"), (3, "3"), (5, "5"), (10, "10")];
-                let pick = |count, _: &mut Window, cx: &mut App| {
-                    change(cx, |settings| settings.default_retention = RetentionPolicy::KeepLast(count))
-                };
-                let counts = choices("Versions to keep", &counts, count, pick);
-                Some(row("How many", None, counts, cx).into_any_element())
-            }
-            RetentionPolicy::Budget { .. } => {
-                let field = div()
-                    .flex()
-                    .items_center()
-                    .gap(dp(8.0))
-                    .child(div().w(dp(96.0)).child(text_input(&self.budget, "Space limit in GB")))
-                    .child(div().text_body().child("GB"));
-                Some(checked(row("Space limit per folder", None, field, cx), self.budget_problem, cx))
-            }
-            _ => None,
-        });
-        content.push(self.location(settings, cx));
-        group(Some("Keep previous versions of new folders"), content, cx)
-    }
-
     fn location(&self, settings: &Settings, cx: &mut Context<Self>) -> AnyElement {
         // The setting changes when everything is there.
         let jobs = crate::app::store(cx).read(cx).jobs();
         if jobs.ready().is_some_and(|jobs| jobs.iter().any(|job| job.state.is_active() && moves_kept_versions(job))) {
             let moving = "They are being moved to the folder you chose. Activity shows how far it is.";
-            return row("Where they are stored", Some(moving.into()), div(), cx).into_any_element();
+            return row("Where kept versions are stored", Some(moving.into()), div(), cx).into_any_element();
         }
         let place = match &settings.history_folder {
             Some(folder) => folder.display().to_string(),
@@ -273,7 +185,7 @@ impl StorageSettings {
                     .accessibility_label("Choose where to store kept versions")
                     .on_click(cx.listener(|page, _, window, cx| page.pick_history(window, cx))),
             );
-        checked(row("Where they are stored", Some(place.into()), buttons, cx), self.history_problem, cx)
+        checked(row("Where kept versions are stored", Some(place.into()), buttons, cx), self.history_problem, cx)
     }
 }
 
@@ -296,6 +208,7 @@ impl Render for StorageSettings {
                 .collect(),
             _ => vec![SkeletonRows::new(3).into_any_element()],
         };
-        div().flex().flex_col().gap(dp(24.0)).children(numbers).child(self.keeping(&settings, cx)).into_any_element()
+        let location = group(None, [self.location(&settings, cx)], cx);
+        div().flex().flex_col().gap(dp(8.0)).children(numbers).child(location).into_any_element()
     }
 }

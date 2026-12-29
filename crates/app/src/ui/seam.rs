@@ -270,7 +270,6 @@ impl SmallSeam {
     }
 
     /// Another person's PC is waited for.
-    #[allow(dead_code)] // For the dialog that accepts an invitation.
     pub fn waiting(id: impl Into<ElementId>, name: impl Into<SharedString>) -> Self {
         Self { thread: Thread::Waiting, ..Self::new(id, None, name) }
     }

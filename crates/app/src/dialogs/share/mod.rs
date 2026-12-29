@@ -254,7 +254,7 @@ impl DialogView for ShareDialog {
 }
 
 impl Render for ShareDialog {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let body = match &self.stage {
             Stage::Loading => SkeletonRows::new(3).into_any_element(),
             Stage::Failed(failure) => ErrorNotice::new("share-error", failure.clone())
@@ -266,7 +266,7 @@ impl Render for ShareDialog {
                 })
                 .into_any_element(),
             Stage::Editing => match &self.form {
-                Some(form) => self.editing(form, cx).into_any_element(),
+                Some(form) => self.editing(form, window, cx).into_any_element(),
                 None => SkeletonRows::new(3).into_any_element(),
             },
             Stage::Files(files) => div()

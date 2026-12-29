@@ -218,7 +218,7 @@ async fn an_install_that_is_refused_can_be_tried_again(cx: &mut TestAppContext) 
 async fn a_found_game_is_chosen_named_and_added_with_the_keyboard(cx: &mut TestAppContext) {
     let app = App::open(cx, 900.0).await;
     app.dialog(cx, Dialog::AddFolder { path: None });
-    app.click(cx, "Games found on this PC");
+    app.click(cx, "Games found on this PC…");
     // The list has the focus; the one that is added already is passed over.
     app.press(cx, "down");
     app.press(cx, "down");
@@ -252,12 +252,13 @@ async fn adding_can_be_stopped(cx: &mut TestAppContext) {
 async fn a_dropped_folder_is_named_and_can_be_taken_back(cx: &mut TestAppContext) {
     let app = App::open(cx, 900.0).await;
     app.dialog(cx, Dialog::AddFolder { path: None });
-    assert!(app.is_disabled(cx, "Add"));
-    app.drop_on(cx, "Drop a folder or a file here", &["D:/Games/Tidewater"]);
+    assert!(!app.shows(cx, "Add"), "nothing to add yet");
+    app.drop_on(cx, "Choose a folder…", &["D:/Games/Tidewater"]);
     assert!(app.shows(cx, "Name"));
     assert!(!app.is_disabled(cx, "Add"));
     app.click(cx, "Choose something else");
-    assert!(app.is_disabled(cx, "Add"));
+    assert!(!app.shows(cx, "Add"));
+    assert!(app.shows(cx, "Choose a folder…"), "the ways are back");
 }
 
 #[gpui_kit::test]
@@ -299,13 +300,13 @@ async fn the_files_of_a_new_add_on_are_chosen_before_it_is_made(cx: &mut TestApp
     app.drop_on(cx, "Drop a folder of changed files here", &["D:/Mods/Night"]);
     app.advance(cx, 2.0);
     // What looks private is named with the reason and left out.
-    assert!(app.shows(cx, "5 of 7 files · 254 MB"));
-    assert!(app.shows(cx, "Possibly private · 0 of 2"));
-    let slot = "saves/slot1.sav, 2.0 MB, Added · Looks like a saved game";
+    assert!(app.shows(cx, "5 of 7 files, 254 MB"));
+    assert!(app.shows(cx, "Possibly private, 0 of 2"));
+    let slot = "saves/slot1.sav, 2.0 MB, Added. Looks like a saved game";
     app.click(cx, slot);
-    assert!(app.shows(cx, "Possibly private · 1 of 2"));
-    app.click(cx, "Replaced · 3 of 3");
-    assert!(app.shows(cx, "Replaced · 0 of 3"), "the whole group is unticked");
+    assert!(app.shows(cx, "Possibly private, 1 of 2"));
+    app.click(cx, "Replaced, 3 of 3");
+    assert!(app.shows(cx, "Replaced, 0 of 3"), "the whole group is unticked");
     app.click(cx, "Add add-on");
     app.advance(cx, 10.0);
     let packages = app.backend.packages(item).expect("add-ons");

@@ -6,10 +6,11 @@ mod about;
 mod advanced;
 mod app_update;
 mod choices;
+mod friends;
 mod general;
+mod kept;
 mod model;
 mod rows;
-mod sharing;
 mod storage;
 #[cfg(test)]
 mod tests;
@@ -25,6 +26,7 @@ use udm_api::Settings;
 use super::{DialogView, close_cross};
 use crate::motion;
 use crate::nav::{OpenSettings, SettingsSection};
+use crate::store::StoreEvent;
 use crate::theme::{TextRole as _, dp, tokens, window_size};
 use crate::ui::icon;
 use crate::ui::room::Room;
@@ -48,7 +50,7 @@ fn glyph(section: SettingsSection) -> IconName {
     match section {
         SettingsSection::General => IconName::Monitor,
         SettingsSection::Storage => IconName::HardDrive,
-        SettingsSection::Sharing => IconName::Share2,
+        SettingsSection::Friends => IconName::Users,
         SettingsSection::Advanced => IconName::SlidersHorizontal,
         SettingsSection::About => IconName::Info,
     }
@@ -57,6 +59,13 @@ fn glyph(section: SettingsSection) -> IconName {
 /// The settings as they are on screen, once loaded.
 fn current(cx: &App) -> Option<Settings> {
     crate::app::store(cx).read(cx).settings().ready().cloned()
+}
+
+/// The sections there are now: *Friends* only while this PC talks to others.
+fn sections(cx: &App) -> Vec<SettingsSection> {
+    // Until the settings are read, what was asked for stays.
+    let shares = current(cx).is_none_or(|settings| settings.sharing_enabled);
+    SettingsSection::ALL.into_iter().filter(|&section| shares || section != SettingsSection::Friends).collect()
 }
 
 /// Changes settings; they are saved in the background.
@@ -77,23 +86,35 @@ pub struct SettingsDialog {
     /// The entries of the sections. That of the open one has the focus when the
     /// dialog opens.
     entries: [FocusHandle; SettingsSection::ALL.len()],
+    _store: Subscription,
 }
 
 impl SettingsDialog {
     pub fn new(section: SettingsSection, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let entries = std::array::from_fn(|_| cx.focus_handle());
-        let mut dialog = Self { section, turned: false, views: Default::default(), ground: cx.focus_handle(), entries };
+        let _store = cx.subscribe(&crate::app::store(cx), |_, _, event: &StoreEvent, cx| {
+            if matches!(event, StoreEvent::Settings) {
+                cx.notify();
+            }
+        });
+        let section = if sections(cx).contains(&section) { section } else { SettingsSection::General };
+        let views = Default::default();
+        let mut dialog = Self { section, turned: false, views, ground: cx.focus_handle(), entries, _store };
         dialog.show(section, window, cx);
         dialog
     }
 
     fn show(&mut self, section: SettingsSection, window: &mut Window, cx: &mut Context<Self>) {
-        self.turned |= section != self.section;
+        if section != self.section {
+            self.turned = true;
+            // So that the settings come back here after what is opened from them.
+            crate::nav::settings_show(section, window, cx);
+        }
         self.section = section;
         self.views[section as usize].get_or_insert_with(|| match section {
             SettingsSection::General => cx.new(|cx| general::GeneralSettings::new(window, cx)).into(),
             SettingsSection::Storage => cx.new(|cx| storage::StorageSettings::new(window, cx)).into(),
-            SettingsSection::Sharing => cx.new(|cx| sharing::SharingSettings::new(window, cx)).into(),
+            SettingsSection::Friends => cx.new(|cx| friends::FriendsSettings::new(window, cx)).into(),
             SettingsSection::Advanced => cx.new(|cx| advanced::AdvancedSettings::new(window, cx)).into(),
             SettingsSection::About => cx.new(|cx| about::AboutSettings::new(window, cx)).into(),
         });
@@ -102,24 +123,27 @@ impl SettingsDialog {
 
     /// The arrow keys go from section to section, as in every list of tabs.
     fn step(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let (at, last) = (self.section as usize, SettingsSection::ALL.len() - 1);
+        let there = sections(cx);
+        let at = there.iter().position(|&section| section == self.section).unwrap_or(0);
         let next = match key {
             "up" | "left" => at.checked_sub(1),
-            "down" | "right" => Some(at + 1).filter(|next| *next <= last),
+            "down" | "right" => Some(at + 1).filter(|next| *next < there.len()),
             "home" => Some(0),
-            "end" => Some(last),
+            "end" => Some(there.len() - 1),
             _ => return false,
         };
         if let Some(next) = next {
-            self.show(SettingsSection::ALL[next], window, cx);
-            self.entries[next].focus(window, cx);
+            self.show(there[next], window, cx);
+            self.entries[there[next] as usize].focus(window, cx);
         }
         true
     }
 
     fn sections(&self, narrow: bool, window: &mut Window, cx: &mut Context<Self>) -> Stateful<Div> {
         let t = tokens(cx);
-        let entries = SettingsSection::ALL.map(|section| {
+        let there = sections(cx);
+        let at = there.iter().position(|&section| section == self.section).unwrap_or(0);
+        let entries = there.iter().map(|&section| {
             let on = section == self.section;
             let (fill, ring) = (if on { t.tint } else { t.hover_fill(1.0) }, t.focus_ring_inside());
             div()
@@ -148,7 +172,8 @@ impl SettingsDialog {
                 .children((!narrow).then(|| icon(glyph(section), 18.0, if on { t.on_tint } else { t.fg_muted })))
                 .child(section.label())
         });
-        let bar = (!narrow).then(|| self.bar(window, cx));
+        let entries: Vec<_> = entries.collect();
+        let bar = (!narrow).then(|| self.bar(at, window, cx));
         div()
             .id("settings-sections")
             .role(Role::TabList)
@@ -169,8 +194,7 @@ impl SettingsDialog {
 
     /// The bar beside the open section, which stretches to its next place: the
     /// edge in front runs ahead and the other one catches up.
-    fn bar(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let at = self.section as usize;
+    fn bar(&self, at: usize, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let travel = window.use_keyed_state("settings-bar", cx, |_, _| (at, true));
         let downward = travel.update(cx, |(last, downward), _| {
             if *last != at {
@@ -243,6 +267,10 @@ impl DialogView for SettingsDialog {
 
 impl Render for SettingsDialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Sharing may have been turned off while its section was open.
+        if !sections(cx).contains(&self.section) {
+            self.show(SettingsSection::General, window, cx);
+        }
         let (width, height) = window_size(window);
         let narrow = width < NARROW;
         let pad = Room::of(window).pad;

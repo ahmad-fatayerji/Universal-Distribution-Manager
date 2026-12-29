@@ -16,7 +16,7 @@ use crate::flows::parts::muted;
 use crate::nav::{self, Dialog};
 use crate::store::{JobWatch, Loadable, Loaded, StoreEvent, run_in};
 use crate::theme::{TextRole as _, dp, tokens};
-use crate::ui::{ButtonExt as _, ErrorNotice, Notice, SkeletonRows, dialog_body, dialog_footer};
+use crate::ui::{ButtonExt as _, ErrorNotice, Notice, SkeletonRows, answer_footer, dialog_body, dialog_footer};
 
 /// Design pixels.
 const LINE: f32 = 28.0;
@@ -224,7 +224,7 @@ impl CleanupDialog {
                             let row = div().h(dp(LINE)).w_full().flex().items_center();
                             match line {
                                 Line::Folder(name) => {
-                                    row.child(div().text_small().text_color(t.fg_muted).truncate().child(name.clone()))
+                                    row.child(div().min_w_0().text_item_name().truncate().child(name.clone()))
                                 }
                                 Line::Version(version) => row
                                     .gap(dp(8.0))
@@ -263,7 +263,8 @@ impl DialogView for CleanupDialog {
             .loading(busy)
             .off(busy, &tokens(cx))
             .on_click(cx.listener(|dialog, _, window, cx| dialog.run(window, cx)));
-        dialog_footer(None, [self.leave_button("Cancel", cx), go])
+        let failure = self.failure.clone().map(|failure| ErrorNotice::new("cleanup-failed", failure));
+        answer_footer(failure, None, [self.leave_button("Cancel", cx), go], cx)
     }
 
     fn initial_focus(&self, _cx: &App) -> Option<FocusHandle> {
@@ -303,11 +304,12 @@ impl Render for CleanupDialog {
             };
             (warning, self.list(window, cx))
         });
-        let body = match versions {
-            Some((warning, list)) => body.child(div().child(warning).child(list)).children(temporary),
+        match versions {
+            Some((warning, list)) => {
+                body.child(div().flex().flex_col().gap(dp(8.0)).child(warning).child(list)).children(temporary)
+            }
             None => body.children(temporary),
-        };
-        body.children(self.failure.clone().map(|failure| ErrorNotice::new("cleanup-failed", failure)))
+        }
     }
 }
 

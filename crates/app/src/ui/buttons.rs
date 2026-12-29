@@ -135,7 +135,7 @@ pub fn explained_footer(
         .items_center()
         .justify_end()
         .gap(dp(12.0))
-        .child(div().flex_1().min_w(dp(160.0)).children(reason))
+        .child(div().flex_1().min_w(dp(120.0)).children(reason))
         .children(buttons.into_iter().map(answer))
         .into_any_element()
 }

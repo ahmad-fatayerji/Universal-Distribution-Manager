@@ -26,6 +26,7 @@ pub fn confirm(
     cx: &mut App,
     on_confirm: impl Fn(&mut Window, &mut App) + 'static,
 ) {
+    crate::nav::keep_settings(window, cx);
     window.close_all_dialogs(cx);
     let on_confirm = Rc::new(on_confirm);
     let (confirm_focus, cancel_focus) = (cx.focus_handle(), cx.focus_handle());

@@ -1,7 +1,6 @@
 //! Updates of the app itself: which version this is, whether there is another,
 //! and getting it.
 
-use gpui_kit::component::Disableable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::live_region::LiveRegion;
 use gpui_kit::*;
@@ -11,11 +10,12 @@ use udm_api::{
 };
 
 use super::choices::choices;
-use super::rows::{group, row};
+use super::rows::{group, row, toggle};
 use super::{change, current};
 use crate::store::{JobWatch, Loadable, Loaded, StoreEvent, run_in};
 use crate::theme::{TextRole as _, dp, tokens};
-use crate::ui::{ButtonExt as _, CHANNELS, ErrorNotice, JobProgressBar, SkeletonRows, local_day};
+use crate::ui::seam::SmallSeam;
+use crate::ui::{ButtonExt as _, ErrorNotice, SkeletonRows, local_day};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Work {
@@ -117,7 +117,7 @@ impl AppUpdate {
         let (headline, text, notes) = match &status.state {
             AppUpdateState::NotConfigured => (format!("Version {current}"), "This build is not updated.".into(), None),
             AppUpdateState::UpToDate => (
-                format!("Version {current} is the latest"),
+                "UDM is up to date".into(),
                 match status.last_checked.map(local_day) {
                     Some(date) => format!("Last checked {date}."),
                     None => "Not checked yet.".into(),
@@ -147,20 +147,15 @@ impl AppUpdate {
         };
         let download = (working == Some(Work::Install)).then(|| {
             let done = share(job);
+            let words = |text: AnyElement| div().text_support().text_color(t.fg_muted).child(text);
             div()
                 .flex()
-                .flex_col()
-                .gap(dp(6.0))
-                .child(
-                    div()
-                        .flex()
-                        .justify_between()
-                        .text_support()
-                        .text_color(t.fg_muted)
-                        .child(LiveRegion::new("app-update-loading", "Downloading the update"))
-                        .child(div().tabular().child(format!("{}%", (done * 100.0) as u32))),
-                )
-                .child(JobProgressBar::new("app-progress", Some(done)))
+                .items_center()
+                .gap(dp(12.0))
+                .child(words(LiveRegion::new("app-update-loading", "Downloading the update").into_any_element()))
+                .child(div().flex_1())
+                .child(SmallSeam::new("app-progress", Some(done), "The update of UDM"))
+                .child(words(format!("{}%", (done * 100.0) as u32).into_any_element()).tabular().min_w(dp(36.0)))
         });
         let install = matches!(status.state, AppUpdateState::Available { .. }).then(|| {
             Button::new("install-app")
@@ -180,7 +175,7 @@ impl AppUpdate {
         let check = (!matches!(status.state, AppUpdateState::NotConfigured)).then(|| {
             Button::new("check-app")
                 .caption("Check now")
-                .disabled(busy)
+                .off(busy, &tokens(cx))
                 .on_click(cx.listener(|update, _, window, cx| update.start(Work::Check, window, cx)))
         });
         div()
@@ -224,13 +219,16 @@ impl AppUpdate {
             change(cx, |settings| settings.app_updates = value)
         });
         let help = (settings.app_updates == AppUpdatePolicy::Download).then(|| "Installed when you quit UDM.".into());
-        let channel = choices("Channel", &CHANNELS, settings.app_channel, |value, _, cx| {
-            change(cx, |settings| settings.app_channel = value)
+        // There are three channels, but only one question: stable versions, or
+        // what comes next as well.
+        let early = toggle("Get early versions", settings.app_channel != Channel::Stable, |on, _, cx| {
+            let channel = if on { Channel::Development } else { Channel::Stable };
+            change(cx, |settings| settings.app_channel = channel)
         });
-        let risk = (settings.app_channel != Channel::Stable).then(|| "Newer, and can be less reliable.".into());
+        let risk = "For trying out what comes next. Can be less reliable.";
         [
+            row("Get early versions", Some(risk.into()), early, cx).into_any_element(),
             row("When there is an update", help, policy, cx).into_any_element(),
-            row("Channel", risk, channel, cx).into_any_element(),
         ]
     }
 }

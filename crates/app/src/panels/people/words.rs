@@ -15,8 +15,8 @@ pub fn role_name(role: Role) -> &'static str {
 /// What a role may do, as one sentence.
 pub fn role_ability(role: Role) -> &'static str {
     match role {
-        Role::Member => "Can get what is shared.",
-        Role::Publisher => "Can get and share versions.",
+        Role::Member => "Can get what is offered.",
+        Role::Publisher => "Can also offer versions.",
         Role::Admin => "Can also invite people, remove them and change roles.",
         Role::Owner => "Can do everything. A group has one owner.",
     }

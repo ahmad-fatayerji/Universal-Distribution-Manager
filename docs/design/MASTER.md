@@ -783,7 +783,7 @@ An invitation is one line of several hundred characters beginning with `udm1`. *
 | Into a group | "Alex invites you to Friday Crew" | the same, and "Everybody in it sees who is in it." |
 | One's own | "This is your own invitation" | "Send it to a friend, it works on their PC.", *Copy invitation*, *Close* |
 | From a friend, or into a group one is in | "You and Robin are friends already", "You are in Friday Crew already" | *Close* |
-| From somebody blocked | "You have blocked Robin" | *Unblock…*, *Close* |
+| From somebody blocked | "You have blocked Robin" | *Unblock*, after which the same window says what holds now, *Close* |
 | Too old | "This invitation has expired" | "Ask Alex for a new one.", *Close* |
 
 - *Accept* stands only where `InvitationInfo.standing` is `Acceptable` and it is not expired. The name is what the inviter's PC says about itself.

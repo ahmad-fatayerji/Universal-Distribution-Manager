@@ -5,11 +5,10 @@
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::checkbox::Checkbox;
-use gpui_kit::component::date_picker::DatePicker;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use udm_api::{Audience, FileScope, SharePreview, format};
+use udm_api::{Audience, Channel, FileScope, SharePreview, format};
 
 use super::ShareDialog;
 use super::form::Form;
@@ -18,7 +17,7 @@ use crate::panels::people::sharing_is_off;
 use crate::panels::people::{audience_name, words};
 use crate::theme::{TextRole as _, dp, tokens};
 use crate::ui::{
-    ButtonExt as _, CHANNELS, Disclosure, FormField, Notice, Segmented, date_words, dialog_part, hint, link, text_area,
+    ButtonExt as _, Disclosure, FormField, Notice, date_field, date_words, dialog_part, hint, link, text_area,
     text_input,
 };
 
@@ -57,7 +56,7 @@ fn changes(preview: &SharePreview) -> String {
 }
 
 impl ShareDialog {
-    pub(super) fn editing(&self, form: &Form, cx: &mut Context<Self>) -> Div {
+    pub(super) fn editing(&self, form: &Form, window: &Window, cx: &mut Context<Self>) -> Div {
         div()
             .flex()
             .flex_col()
@@ -74,7 +73,7 @@ impl ShareDialog {
                             .min_w_0()
                             .child(FormField::new("Version name").child(text_input(&form.name, "Version name"))),
                     )
-                    .child(div().flex_1().min_w_0().child(self.date(form, cx))),
+                    .child(div().flex_1().min_w_0().child(self.date(form, window, cx))),
             )
             .child(self.details(form, cx))
     }
@@ -138,11 +137,8 @@ impl ShareDialog {
     }
 
     /// Unknown is a good answer. A guess is only shared when somebody takes it over.
-    fn date(&self, form: &Form, cx: &mut Context<Self>) -> Div {
-        let picker = DatePicker::new(&form.picker)
-            .accessibility_label("Release date")
-            .placeholder("Unknown")
-            .cleanable(form.recorded().is_none());
+    fn date(&self, form: &Form, window: &Window, cx: &mut Context<Self>) -> Div {
+        let picker = date_field(&form.picker, "Release date", form.recorded().is_none(), window, cx);
         let t = tokens(cx);
         let guess = form.guess().map(|date| {
             let take = link(
@@ -186,16 +182,19 @@ impl ShareDialog {
         )
     }
 
-    fn channel(&self, form: &Form, cx: &mut Context<Self>) -> Segmented {
-        let dialog = cx.entity();
-        let at = CHANNELS.iter().position(|(channel, _)| *channel == form.channel).unwrap_or(0);
-        Segmented::new("channel", CHANNELS.map(|(_, name)| name), at, move |at, _, cx| {
-            dialog.update(cx, |dialog, cx| dialog.edit(cx, |form| form.channel = CHANNELS[at].0));
-        })
-        .name("Channel")
+    /// Two answers where there are three channels: ready, or not yet.
+    fn early(form: &Form, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        Checkbox::new("early-version")
+            .label("Early version")
+            .checked(form.channel != Channel::Stable)
+            .on_change(cx.listener(|dialog, early: &bool, _, cx| {
+                let channel = if *early { Channel::Development } else { Channel::Stable };
+                dialog.edit(cx, |form| form.channel = channel);
+            }))
+            .child(hint("Not finished yet", cx))
     }
 
-    /// What is rarely said or asked: the number, channel, notes, which version it follows,
+    /// What is rarely said or asked: the number, whether it is finished, notes, which version it follows,
     /// what exactly is in it and how access ends.
     fn details(&self, form: &Form, cx: &mut Context<Self>) -> Div {
         let open = form.details;
@@ -206,10 +205,10 @@ impl ShareDialog {
             return body;
         }
         let access = (!form.preview.shared_with.is_empty())
-            .then(|| hint("Everybody keeps their access. To end it, choose Stop sharing in People.", cx));
+            .then(|| hint("Everybody keeps their access. To end it, choose Stop sharing under Friends.", cx));
         let uploads = form.preview.uploads_allowed.then(|| hint(UPLOADS, cx));
         body.child(FormField::new("Version number").child(text_input(&form.number, "Version number")))
-            .child(FormField::new("Channel").child(div().flex().child(self.channel(form, cx))))
+            .child(Self::early(form, cx))
             .child(FormField::new("Notes").child(text_area(&form.notes, "Notes")))
             .children(self.follows(form, cx))
             .child(

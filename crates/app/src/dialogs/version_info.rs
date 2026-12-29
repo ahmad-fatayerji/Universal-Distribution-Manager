@@ -3,13 +3,12 @@
 
 use std::sync::Arc;
 
+use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::calendar::Date;
-use gpui_kit::component::date_picker::{DatePicker, DatePickerEvent, DatePickerState};
+use gpui_kit::component::date_picker::{DatePickerEvent, DatePickerState};
 use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
-use gpui_kit::component::radio::{Radio, RadioGroup};
-use gpui_kit::component::{ThemeStyled as _, WindowExt as _};
-use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::component::radio::RadioGroup;
 use gpui_kit::*;
 use udm_api::{
     BuildId, CalendarDate, ClaimOption, CollectionId, Confidence, ErrorKind, Failure, VersionEdit, VersionInfo,
@@ -22,7 +21,8 @@ use crate::flows::parts::muted;
 use crate::store;
 use crate::theme::{TextRole as _, dp, tokens};
 use crate::ui::{
-    ButtonExt as _, Disclosure, ErrorNotice, FormField, SkeletonRows, dialog_body, dialog_footer, text_area, text_input,
+    ButtonExt as _, Disclosure, ErrorNotice, FormField, SkeletonRows, answer_footer, answer_option, date_field,
+    dialog_body, text_area, text_input,
 };
 
 pub struct VersionInfoDialog {
@@ -61,7 +61,7 @@ fn value_words(fact: &VersionFact) -> String {
     }
 }
 
-/// "September 9, 2026 · from Alex"
+/// "September 9, 2026, from Alex"
 fn claim_words(option: &ClaimOption) -> String {
     let who = if option.contributor == "You" { "you" } else { option.contributor.as_str() };
     let how_sure = match option.confidence {
@@ -70,7 +70,7 @@ fn claim_words(option: &ClaimOption) -> String {
         Confidence::Estimate => ", a guess",
         Confidence::UserConfirmed => "",
     };
-    format!("{} · from {who}{how_sure}", value_words(&option.value))
+    format!("{}, from {who}{how_sure}", value_words(&option.value))
 }
 
 /// How the value that is shown came about.
@@ -239,24 +239,6 @@ impl VersionInfoDialog {
         cx.notify();
     }
 
-    /// The picker on the same surface as the text fields; its own is lighter.
-    fn date_field(&self, window: &Window, cx: &App) -> Div {
-        let t = tokens(cx);
-        let has_focus = self.released.focus_handle(cx).contains_focused(window, cx);
-        div()
-            .rounded(dp(6.0))
-            .border_1()
-            .border_color(t.border_strong)
-            .bg(t.surface)
-            .when(has_focus, |field| field.border_color(t.accent).focus_ring_style(window, cx))
-            .child(
-                DatePicker::new(&self.released)
-                    .appearance(false)
-                    .placeholder("Not known")
-                    .accessibility_label("Release date"),
-            )
-    }
-
     fn details(&self, version: &VersionInfo, cx: &mut Context<Self>) -> Option<Div> {
         let lines: Vec<String> = [
             known("Name", version.custom_name.as_ref()),
@@ -296,10 +278,13 @@ impl VersionInfoDialog {
                     .on_change(cx.listener(move |dialog, option: &usize, window, cx| {
                         dialog.choose(at, *option, window, cx);
                     }))
-                    .children(conflict.options.iter().enumerate().map(|(option, claim)| {
-                        let words = claim_words(claim);
-                        Radio::new(("claim", at * 100 + option)).label(words).min_h(dp(32.0)).items_center()
-                    }));
+                    .children(
+                        conflict
+                            .options
+                            .iter()
+                            .enumerate()
+                            .map(|(option, claim)| answer_option(("claim", at * 100 + option), claim_words(claim))),
+                    );
                 div()
                     .flex()
                     .flex_col()
@@ -329,7 +314,14 @@ impl DialogView for VersionInfoDialog {
             .loading(self.saving.is_some())
             .main_off(!ready, &tokens(cx))
             .on_click(cx.listener(|dialog, _, window, cx| dialog.save(window, cx)));
-        dialog_footer(None, [close_button("Cancel"), save])
+        let failure = self.failure.clone().filter(|_| self.version.is_some());
+        let failure = failure.map(|failure| ErrorNotice::new("information-error", failure));
+        let unchanged = self.version.is_some() && self.edit(cx).is_none();
+        answer_footer(failure, unchanged.then_some("Nothing changed yet"), [close_button("Cancel"), save], cx)
+    }
+
+    fn width(&self) -> f32 {
+        560.0
     }
 
     fn confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -360,12 +352,23 @@ impl Render for VersionInfoDialog {
                 None => body.child(SkeletonRows::new(4)),
             };
         };
+        let half = |field: FormField| div().flex_1().min_w_0().child(field);
         body.children(self.conflicts(&version, cx))
             .child(FormField::new("Name").child(text_input(&self.name, "Name")))
-            .child(FormField::new("Version number").child(text_input(&self.number, "Version number")))
-            .child(FormField::new("Release date").child(self.date_field(window, cx)))
+            .child(
+                div()
+                    .flex()
+                    .gap(dp(16.0))
+                    .child(half(FormField::new("Version number").child(text_input(&self.number, "Version number"))))
+                    .child(half(FormField::new("Release date").child(date_field(
+                        &self.released,
+                        "Release date",
+                        false,
+                        window,
+                        cx,
+                    )))),
+            )
             .child(FormField::new("Notes").child(text_area(&self.notes, "Notes")))
             .children(self.details(&version, cx))
-            .children(self.failure.clone().map(|failure| ErrorNotice::new("information-error", failure)))
     }
 }

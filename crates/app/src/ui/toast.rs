@@ -105,6 +105,11 @@ pub fn toast_info(window: &mut Window, cx: &mut App, text: impl Into<SharedStrin
     Toast { tone: Tone::Info, title: None, text: text.into(), action: None, passes: true }.show(window, cx);
 }
 
+/// News with a muted second line.
+pub fn toast_told(window: &mut Window, cx: &mut App, title: SharedString, text: SharedString) {
+    Toast { tone: Tone::Info, title: Some(title), text, action: None, passes: true }.show(window, cx);
+}
+
 /// News with a place to look at. It goes away by itself as well: that place, and
 /// Home, go on saying it.
 pub fn toast_news(window: &mut Window, cx: &mut App, title: SharedString, text: SharedString, place: Place) {

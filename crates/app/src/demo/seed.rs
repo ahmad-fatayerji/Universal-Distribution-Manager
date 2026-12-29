@@ -40,6 +40,8 @@ pub struct Item {
     pub versions: Vec<VersionInfo>,
     pub profiles: Vec<ProfileInfo>,
     pub packages: Vec<PackageInfo>,
+    /// The add-ons that are in the folder now, in their order.
+    pub applied: Vec<PackageId>,
     pub retention: RetentionPolicy,
     pub audiences: Vec<Audience>,
     pub following: Option<Following>,
@@ -333,6 +335,7 @@ fn item(spec: Spec, versions: Vec<VersionInfo>) -> Item {
         versions,
         profiles: Vec::new(),
         packages: Vec::new(),
+        applied: Vec::new(),
         retention: RetentionPolicy::LatestOnly,
         audiences: Vec::new(),
         following: None,
@@ -370,6 +373,7 @@ pub fn items(groups: &[GroupInfo]) -> Vec<Item> {
     );
     (meridian.packages, meridian.profiles) = meridian_addons();
     // Also works out the overlaps and which profile uses what.
+    meridian.apply_addons();
     meridian.refresh_addons();
     meridian.retention = RetentionPolicy::KeepLast(3);
     meridian.audiences = vec![crew.clone(), Audience::Friend { id: device(1), name: "Robin".into() }];

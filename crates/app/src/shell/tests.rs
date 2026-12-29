@@ -7,7 +7,8 @@ use udm_api::{Backend as _, JobState, PatchBase, PatchTarget};
 
 use super::{Shell, Start};
 use crate::cli::DemoState;
-use crate::nav::{Dialog, ItemTab, Panel, PatchSides, Place};
+use crate::nav::{Dialog, ItemTab, Panel, PatchSides, Place, SettingsSection};
+use crate::store::{StoreEvent, UsedInvitation};
 use crate::testing::App;
 
 fn places(app: &App, cx: &mut TestAppContext) -> Vec<Place> {
@@ -234,9 +235,37 @@ async fn a_toast_never_lies_on_the_buttons_of_a_dialog(cx: &mut TestAppContext) 
     app.backend.scan(app.meridian()).expect("started");
     app.advance(cx, 8.0);
     let below = app.top_of(cx, "Dismiss");
-    app.dialog(cx, Dialog::AddFolder { path: None });
+    app.dialog(cx, Dialog::Group { id: None });
     assert!(app.top_of(cx, "Dismiss") < app.top_of(cx, "Cancel"));
     app.press(cx, "escape");
     app.act(cx, |_, _| ());
     assert_eq!(app.top_of(cx, "Dismiss"), below);
+}
+
+#[gpui_kit::test]
+async fn who_used_an_invitation_is_told_unless_the_page_shows_it(cx: &mut TestAppContext) {
+    let app = App::open(cx, 760.0).await;
+    let used = |group: Option<&str>, offered: Option<&str>| {
+        StoreEvent::InvitationUsed(UsedInvitation {
+            by: "Robin".into(),
+            group: group.map(str::to_string),
+            offered: offered.map(str::to_string),
+        })
+    };
+    let toasts = app.toasts(cx);
+    let tell = |cx: &mut TestAppContext, event: StoreEvent| {
+        app.act(cx, |_, cx| crate::app::store(cx).update(cx, |_, cx| cx.emit(event)));
+        app.toasts(cx) - toasts
+    };
+    assert_eq!(tell(cx, used(None, Some("V1.4.1"))), 0, "Home shows what is offered");
+    app.dialog(cx, Dialog::Settings(SettingsSection::Friends));
+    assert_eq!(tell(cx, used(None, None)), 0, "the list shows it");
+    app.press(cx, "escape");
+
+    app.go(cx, folder(app.meridian()));
+    assert_eq!(tell(cx, used(None, Some("V1.4.1"))), 1);
+    let line = |cx: &mut TestAppContext| cx.read(|cx| app.shell.read(cx).last_result().map(str::to_string));
+    assert_eq!(line(cx).as_deref(), Some("Robin is your friend now"));
+    assert_eq!(tell(cx, used(Some("Friday Crew"), None)), 2);
+    assert_eq!(line(cx).as_deref(), Some("Robin is in Friday Crew now"));
 }

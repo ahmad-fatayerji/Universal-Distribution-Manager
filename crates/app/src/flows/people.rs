@@ -7,7 +7,7 @@ use std::rc::Rc;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::popover::Popover;
 use gpui_kit::*;
-use udm_api::{Audience, CollectionId, DeviceId, FollowMode, Following, Friend, GroupInfo};
+use udm_api::{Audience, CollectionId, DeviceId, FollowMode, Following, Friend, GroupInfo, Role};
 
 use crate::nav::{self, Dialog};
 use crate::panels::people::words;
@@ -41,7 +41,6 @@ impl Whom {
 
 /// The quiet "…" of a friend or a group. `folder` is the one that the page is about,
 /// if it is shared with them, and `first` are the entries only that page has.
-#[allow(dead_code)] // For the friends in the settings.
 pub fn person_menu(
     id: impl Into<SharedString>,
     whom: Whom,
@@ -69,6 +68,7 @@ pub fn more_button(id: &SharedString, about: &str) -> Button {
 
 pub fn entries(whom: &Whom, folder: Option<&(CollectionId, String)>, first: Vec<MenuItem>) -> Vec<MenuItem> {
     let mut items = first;
+    let mut leave = None;
     if let Whom::Group(group) = whom {
         let id = group.id;
         let open =
@@ -76,6 +76,10 @@ pub fn entries(whom: &Whom, folder: Option<&(CollectionId, String)>, first: Vec<
         items.push(MenuRow::new("Who is in it…", open(Dialog::Group { id: Some(id) })).into());
         if !words::below(group.my_role).is_empty() {
             items.push(MenuRow::new("Invite people…", open(Dialog::Invite { group: Some(id) })).into());
+        }
+        // Whoever is alone in it has nobody to leave it to.
+        if group.my_role != Role::Owner || group.members.len() > 1 {
+            leave = Some(MenuRow::new("Leave group…", open(Dialog::LeaveGroup(id))));
         }
     }
     if let Some((folder, name)) = folder.cloned() {
@@ -85,7 +89,12 @@ pub fn entries(whom: &Whom, folder: Option<&(CollectionId, String)>, first: Vec<
         };
         items.push(MenuRow::new("Stop sharing this folder…", ask).into());
     }
-    let Whom::Friend(friend) = whom else { return items };
+    let Whom::Friend(friend) = whom else {
+        if let Some(leave) = leave {
+            items.extend([MenuItem::Line, leave.into()]);
+        }
+        return items;
+    };
     if !items.is_empty() {
         items.push(MenuItem::Line);
     }
@@ -223,8 +232,17 @@ mod tests {
 
         let mut group = backend.groups().expect("groups").remove(0);
         group.my_role = udm_api::Role::Member;
-        assert_eq!(names(&entries(&Whom::Group(group.clone()), None, Vec::new())), ["Who is in it…"]);
+        assert_eq!(
+            names(&entries(&Whom::Group(group.clone()), None, Vec::new())),
+            ["Who is in it…", "-", "Leave group…"]
+        );
         group.my_role = udm_api::Role::Owner;
+        assert_eq!(
+            names(&entries(&Whom::Group(group.clone()), None, Vec::new())),
+            ["Who is in it…", "Invite people…", "-", "Leave group…"]
+        );
+        // The owner of an empty group cannot hand it to anybody.
+        group.members.retain(|member| member.is_me);
         assert_eq!(names(&entries(&Whom::Group(group), None, Vec::new())), ["Who is in it…", "Invite people…"]);
     }
 

@@ -92,6 +92,7 @@ impl Backend for DemoBackend {
                 versions: Vec::new(),
                 profiles: Vec::new(),
                 packages: Vec::new(),
+                applied: Vec::new(),
                 retention: s.settings.default_retention,
                 audiences: Vec::new(),
                 following: None,
@@ -772,6 +773,7 @@ impl Backend for DemoBackend {
                 versions,
                 profiles: Vec::new(),
                 packages: Vec::new(),
+                applied: Vec::new(),
                 retention: s.settings.default_retention,
                 // Receiving from somebody lets nobody receive from here.
                 audiences: Vec::new(),

@@ -10,13 +10,14 @@ use gpui_kit::*;
 use udm_api::{Error, ErrorKind, Failure, explain};
 
 use crate::backend::{Opened, Opener};
-use crate::shell::window_controls::window_controls;
-use crate::theme::{TITLE_BAR, TextRole as _, dp, tokens};
+use crate::shell::title_bar::title_bar;
+use crate::theme::{TextRole as _, dp, tokens};
 use crate::ui::{ButtonExt as _, FailureDetails, ghost_logo};
 
 /// Goes on with the app once it has opened.
 pub type Ready = Rc<dyn Fn(Opened, &mut Window, &mut App)>;
 
+const UNTOUCHED: &str = "Your folders are not affected.";
 const ASK_FOR_HELP: &str =
     "Try again. If it stays like this, save the details and show them to somebody who helps you with UDM.";
 
@@ -33,7 +34,7 @@ fn failure(error: &Error) -> Failure {
         }
         ErrorKind::Database | ErrorKind::Corrupted | ErrorKind::Malformed => {
             failure.title = explain::describe(ErrorKind::Database).0.into();
-            failure.advice = format!("Your folders are not affected. {ASK_FOR_HELP}");
+            failure.advice = format!("{UNTOUCHED} {ASK_FOR_HELP}");
         }
         ErrorKind::Internal => failure.advice = ASK_FOR_HELP.into(),
         _ => {}
@@ -172,12 +173,16 @@ impl Render for StartupScreen {
         let heading = |id: &'static str, text: SharedString| {
             div().id(id).role(Role::Heading).aria_label(text.clone()).child(text)
         };
+        // Another UDM that is open is no failure to start: that says it all.
+        let running = self.failure.kind == ErrorKind::Busy;
+        let title = if running { self.failure.title.clone() } else { "UDM could not start".into() };
+        let what = (!running).then(|| div().text_item_name().child(self.failure.title.clone()));
         let content = div()
             .flex()
             .flex_col()
             .items_start()
             .gap(dp(16.0))
-            .child(heading("startup-title", "UDM could not start".into()).aria_level(1).text_page_title())
+            .child(heading("startup-title", title.into()).aria_level(1).text_page_title())
             .child(
                 div()
                     .id("startup-failure")
@@ -186,8 +191,12 @@ impl Render for StartupScreen {
                     .flex()
                     .flex_col()
                     .gap(dp(4.0))
-                    .child(div().text_item_name().child(self.failure.title.clone()))
+                    .children(what)
                     .child(div().text_color(t.fg_muted).child(self.failure.advice.clone())),
+            )
+            // Said once, whether the advice says it already or not.
+            .children(
+                (!self.failure.advice.starts_with(UNTOUCHED)).then(|| div().text_color(t.fg_muted).child(UNTOUCHED)),
             )
             .child(
                 div()
@@ -220,15 +229,7 @@ impl Render for StartupScreen {
             .bg(t.bg)
             .text_color(t.fg)
             .text_body()
-            .child(
-                div()
-                    .flex_none()
-                    .flex()
-                    .h(dp(TITLE_BAR))
-                    .bg(t.surface_sunken)
-                    .child(div().flex_1().h_full().window_control_area(WindowControlArea::Drag))
-                    .child(window_controls(window, cx)),
-            )
+            .child(title_bar(false, window, cx))
             .child(
                 div().relative().flex_1().min_h_0().child(ghost_logo(cx)).child(
                     div()
@@ -239,7 +240,19 @@ impl Render for StartupScreen {
                         .flex()
                         .flex_col()
                         .p(dp(24.0))
-                        .child(div().w_full().max_w(dp(480.0)).m_auto().child(content)),
+                        // A folder without a tab: there is nothing to name yet.
+                        .child(
+                            div()
+                                .w_full()
+                                .max_w(dp(560.0))
+                                .m_auto()
+                                .p(dp(28.0))
+                                .rounded(px(21.0))
+                                .border_1()
+                                .border_color(t.border)
+                                .bg(t.piece)
+                                .child(content),
+                        ),
                 ),
             )
     }

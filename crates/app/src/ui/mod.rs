@@ -9,7 +9,6 @@ mod data_bar;
 mod dialog;
 mod disclosure;
 mod drop_zone;
-// For the folder, create, offer and apply pages, which are built on it next.
 pub mod folder;
 mod form;
 mod icon;
@@ -19,7 +18,6 @@ mod list;
 mod long_page;
 pub mod menu;
 pub mod page;
-// For the folder and offer pages and the dialogs about people, which are built next.
 pub mod person;
 mod reveal;
 pub mod room;
@@ -33,43 +31,38 @@ mod tile;
 mod time;
 mod toast;
 mod toggle;
-mod version;
 
-pub use brand::{Assets, ghost_logo, logo};
-// For the folder, create, offer and apply pages, which are built on it next.
-pub use brand::ghost_in_folder;
-pub use buttons::{dialog_footer, explained_footer, get_button, main_button, menu_item, neutral_button, quiet_button};
-// For the folder, create, offer and apply pages, which are built on it next.
-pub use buttons::{big, dropdown, line_button};
+pub use brand::{Assets, ghost_in_folder, ghost_logo, logo};
+pub use buttons::{
+    big, dialog_footer, dropdown, explained_footer, get_button, line_button, main_button, menu_item, neutral_button,
+    quiet_button,
+};
 pub use confirm::{ConfirmSpec, confirm};
 pub use controls::{ButtonExt, dot, key_hint, link, section_label};
 pub use data_bar::{DataBar, Segment};
 pub use dialog::{answer_footer, dialog_body, dialog_frame, dialog_part, dialog_title, hint};
 pub use disclosure::Disclosure;
 pub use drop_zone::DropZone;
-pub use form::{FormField, text_area, text_input};
+pub use form::{FormField, answer_option, date_field, text_area, text_input};
 pub use icon::{IconButton, icon};
 pub use job::{
-    JobProgressBar, cancelled_words, finished_news, job_title, moves_kept_versions, percent, phase_amounts,
-    phase_label, step_label,
+    JobProgressBar, cancelled_words, done_line, finished_news, job_title, moves_kept_versions, percent, phase_amounts,
+    progress_line, step_label, time_left, who_gets,
 };
-// For the folder, create, offer and apply pages, which are built on it next.
-pub use job::progress_line;
-pub use layout::{KeyValueList, card, page_body};
-pub use list::{OpenSelected, SelectNext, SelectPrevious, far_step, surface};
-// For the folder, create, offer and apply pages, which are built on it next.
+pub use layout::KeyValueList;
+pub use list::{OpenSelected, SelectNext, SelectPrevious, far_step};
 pub use long_page::{assume_heights, reveal_line};
 pub use reveal::{fade_ends, fade_when_more, reveal_by};
 pub use segmented::Segmented;
-pub use states::{EmptyState, ErrorNotice, FailureDetails, Notice, SkeletonRows, advice, failure_dialog};
+pub use states::{EmptyState, ErrorNotice, FailureDetails, Notice, SkeletonRows, advice, failure_dialog, sentence};
 pub use status::Tone;
 pub use tile::Tile;
 pub use time::{date_words, day_label, local_day, local_offset_seconds, time_at};
 pub use toast::{
-    place_toasts, toast_done, toast_failed, toast_failure, toast_info, toast_news, toast_open, toast_warning,
+    place_toasts, toast_done, toast_failed, toast_failure, toast_info, toast_news, toast_open, toast_told,
+    toast_warning,
 };
 pub use toggle::Toggle;
-pub use version::CHANNELS;
 
 use gpui_kit::App;
 

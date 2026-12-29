@@ -3,8 +3,7 @@
 
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::menu::DropdownMenu as _;
-use gpui_kit::component::radio::{Radio, RadioGroup};
+use gpui_kit::component::radio::RadioGroup;
 use gpui_kit::*;
 use udm_api::{BuildId, CollectionId, ErrorKind, Failure, RelationChoice, Relationship, VersionInfo};
 use udm_core::version::RelationBasis;
@@ -12,9 +11,11 @@ use udm_core::version::RelationBasis;
 use super::{DialogView, close_button};
 use crate::pages::item::date_line;
 use crate::store;
-use crate::theme::{TextRole as _, tokens};
+use crate::theme::{TextRole as _, dp, tokens};
+use crate::ui::menu::{MenuRow, menu};
 use crate::ui::{
-    ButtonExt as _, ErrorNotice, FormField, Notice, SkeletonRows, dialog_body, dialog_footer, dialog_part, menu_item,
+    ButtonExt as _, ErrorNotice, FormField, Notice, SkeletonRows, answer_footer, answer_option, dialog_body,
+    dialog_part, dropdown,
 };
 
 const CHOICES: [(RelationChoice, &str); 5] = [
@@ -71,6 +72,15 @@ fn known_sentence(subject: &VersionInfo, other: &VersionInfo) -> Option<String> 
         Relationship::Unknown => "How they relate is not known yet.".into(),
         Relationship::Same => return None,
     })
+}
+
+/// "V1.4.1, installed, released November 30, 2026"
+fn line(version: &VersionInfo, all: &[VersionInfo]) -> String {
+    let installed = if version.is_current { ", installed" } else { "" };
+    let date = date_line(version, all);
+    let mut letters = date.chars();
+    let date: String = letters.next().into_iter().flat_map(char::to_lowercase).chain(letters).collect();
+    format!("{}{installed}, {date}", version.title())
 }
 
 /// The release history is signed: a person cannot turn its order around.
@@ -154,43 +164,38 @@ impl RelateDialog {
         cx.notify();
     }
 
-    /// The version to compare with; a plain title when there is only one.
-    fn compared_with(&self, other: &VersionInfo, cx: &mut Context<Self>) -> FormField {
+    /// The version to compare with; a plain line when there is only one.
+    fn compared_with(&self, other: &VersionInfo, window: &mut Window, cx: &mut Context<Self>) -> FormField {
         let field = FormField::new("Compared with");
-        let words = |v: &VersionInfo| {
-            let installed = if v.is_current { " (installed)" } else { "" };
-            format!("{}{installed} · {}", v.title(), date_line(v, &self.versions))
-        };
-        let others: Vec<(BuildId, String)> =
-            self.versions.iter().filter(|v| v.build != self.subject).map(|v| (v.build, words(v))).collect();
+        let others: Vec<(BuildId, String)> = self
+            .versions
+            .iter()
+            .filter(|v| v.build != self.subject)
+            .map(|v| (v.build, line(v, &self.versions)))
+            .collect();
+        let chosen = line(other, &self.versions);
         if others.len() < 2 {
-            return field.child(div().text_body().child(words(other)));
+            return field.child(div().text_body().child(chosen));
         }
-        let (dialog, chosen) = (cx.weak_entity(), other.build);
-        field.child(
-            div().child(
-                Button::new("compared-with")
-                    .w_full()
-                    .justify_between()
-                    .caption(words(other))
-                    .accessibility_label(format!("Compared with: {}", other.title()))
-                    .dropdown_caret(true)
-                    .dropdown_menu(move |mut menu, _, _| {
-                        for (build, name) in &others {
-                            let (dialog, build) = (dialog.clone(), *build);
-                            let item = menu_item(name.clone()).checked(build == chosen);
-                            menu = menu.item(item.on_click(move |_, _, cx| {
-                                let _ = dialog.update(cx, |dialog, cx| {
-                                    dialog.other = Some(build);
-                                    dialog.failure = None;
-                                    cx.notify();
-                                });
-                            }));
-                        }
-                        menu
-                    }),
-            ),
-        )
+        let trigger = dropdown("compared-with", chosen, format!("Compared with: {}", other.title()), cx).w_full();
+        let (dialog, current) = (cx.weak_entity(), other.build);
+        let rows = move |_: &mut App| {
+            others
+                .iter()
+                .map(|(build, name)| {
+                    let (dialog, build) = (dialog.clone(), *build);
+                    let choose = move |_: &mut Window, cx: &mut App| {
+                        let _ = dialog.update(cx, |dialog, cx| {
+                            dialog.other = Some(build);
+                            dialog.failure = None;
+                            cx.notify();
+                        });
+                    };
+                    MenuRow::new(name.clone(), choose).chosen(build == current).into()
+                })
+                .collect()
+        };
+        field.child(menu("compared-with-menu", trigger, rows, window, cx))
     }
 
     /// Why the choice is not possible, or why it was not saved.
@@ -228,7 +233,8 @@ impl DialogView for RelateDialog {
             .loading(self.saving.is_some())
             .main_off(self.ready().is_none(), &tokens(cx))
             .on_click(cx.listener(|dialog, _, window, cx| dialog.save(window, cx)));
-        dialog_footer(None, [close_button("Cancel"), save])
+        let nothing = self.choice.is_none() && self.pair().is_some();
+        answer_footer(None, nothing.then_some("Choose one"), [close_button("Cancel"), save], cx)
     }
 
     fn confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -241,12 +247,12 @@ impl DialogView for RelateDialog {
 }
 
 impl Render for RelateDialog {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let body = dialog_body().track_focus(&self.body);
         if self.loading.is_some() {
             return body.child(SkeletonRows::new(3));
         }
-        let Some((subject, other)) = self.pair() else {
+        let Some((subject, other)) = self.pair().map(|(subject, other)| (subject.clone(), other.clone())) else {
             return match self.failure.clone() {
                 Some(failure) => {
                     let dialog = cx.weak_entity();
@@ -261,16 +267,18 @@ impl Render for RelateDialog {
                 None => body.child(div().text_body().child("There is no other version to compare with yet.")),
             };
         };
+        let (subject, other) = (&subject, &other);
         let group = RadioGroup::new("relation")
+            .gap(dp(0.0))
             .selected_index(self.choice.and_then(|choice| CHOICES.iter().position(|(c, _)| *c == choice)))
             .on_change(cx.listener(|dialog, at: &usize, _, cx| {
                 dialog.choice = CHOICES.get(*at).map(|(choice, _)| *choice);
                 dialog.failure = None;
                 cx.notify();
             }))
-            .children(CHOICES.iter().enumerate().map(|(at, (_, label))| Radio::new(("relation", at)).label(*label)));
+            .children(CHOICES.iter().enumerate().map(|(at, (_, label))| answer_option(("relation", at), *label)));
         let known = known_sentence(subject, other).filter(|_| known(subject, other) != Some(Relationship::Unknown));
-        let compared = self.compared_with(other, cx);
+        let compared = self.compared_with(other, window, cx);
         body.child(match known {
             Some(known) => compared.help(known),
             None => compared,

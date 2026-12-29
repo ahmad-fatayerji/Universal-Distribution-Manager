@@ -556,11 +556,6 @@ pub fn window_size(window: &Window) -> (f32, f32) {
     (size.width / px(1.0) / scale, size.height / px(1.0) / scale)
 }
 
-/// Room around the content of a page that is not rebuilt yet, in design pixels.
-pub fn page_padding(window: &Window) -> f32 {
-    if window_size(window).0 >= 1200.0 { 32.0 } else { 24.0 }
-}
-
 /// The type roles of the design system.
 pub trait TextRole: gpui_kit::Styled + Sized {
     fn text_display(self, size: f32, line: f32) -> Self {

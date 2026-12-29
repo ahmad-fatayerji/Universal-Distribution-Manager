@@ -110,24 +110,38 @@ impl ItemTab {
     }
 }
 
+/// What the profile dialog does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProfileForm {
+    New,
+    Rename(ProfileId),
+    Duplicate(ProfileId),
+}
+
+/// The profile the profile dialog has just made, to be shown.
+pub struct MadeProfile(pub ProfileId);
+
+impl Global for MadeProfile {}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SettingsSection {
     #[default]
     General,
     Storage,
-    Sharing,
+    /// Only there while sharing is on.
+    Friends,
     Advanced,
     About,
 }
 
 impl SettingsSection {
-    pub const ALL: [Self; 5] = [Self::General, Self::Storage, Self::Sharing, Self::Advanced, Self::About];
+    pub const ALL: [Self; 5] = [Self::General, Self::Storage, Self::Friends, Self::Advanced, Self::About];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::General => "General",
             Self::Storage => "Storage",
-            Self::Sharing => "Sharing",
+            Self::Friends => "Friends",
             Self::Advanced => "Advanced",
             Self::About => "About & updates",
         }
@@ -188,6 +202,8 @@ pub enum Dialog {
     Group {
         id: Option<GroupId>,
     },
+    /// The question whether to leave it.
+    LeaveGroup(GroupId),
     Cleanup {
         item: Option<CollectionId>,
         /// The update that had too little room. It is shown again afterwards.
@@ -195,6 +211,11 @@ pub enum Dialog {
     },
     /// The keyboard shortcuts.
     Shortcuts,
+    /// The name of a profile: a new one, or one that is renamed or copied.
+    Profile {
+        item: CollectionId,
+        form: ProfileForm,
+    },
     Settings(SettingsSection),
 }
 
@@ -334,6 +355,17 @@ pub fn open_settings(section: SettingsSection, window: &mut Window, cx: &mut App
     open_dialog(Dialog::Settings(section), window, cx);
 }
 
+// The open settings went on to another section.
+pub fn settings_show(section: SettingsSection, window: &mut Window, cx: &mut App) {
+    with_shell(window, cx, move |shell, _, _| shell.settings_show(section));
+}
+
+/// A question is about to take the place of the open dialog. If that is the
+/// settings, they come back once it is answered.
+pub fn keep_settings(window: &mut Window, cx: &mut App) {
+    with_shell(window, cx, |shell, _, _| shell.keep_settings());
+}
+
 #[cfg(test)]
 pub fn open_panel(panel: Panel, window: &mut Window, cx: &mut App) {
     with_shell(window, cx, move |shell, window, cx| shell.open_panel(panel, window, cx));
@@ -348,6 +380,11 @@ pub fn quit(window: &mut Window, cx: &mut App) {
 pub fn report(text: impl Into<SharedString>, window: &mut Window, cx: &mut App) {
     let text = text.into();
     with_shell(window, cx, move |shell, window, cx| shell.report(text, window, cx));
+}
+
+/// The same with a second, muted line.
+pub fn report_with(text: String, more: String, window: &mut Window, cx: &mut App) {
+    with_shell(window, cx, move |shell, window, cx| shell.report_with(text.into(), more.into(), window, cx));
 }
 
 #[cfg(test)]

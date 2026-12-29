@@ -22,11 +22,12 @@ pub enum Segment {
 pub struct DataBar {
     id: ElementId,
     parts: Vec<(Segment, SharedString, u64)>,
+    line: Option<SharedString>,
 }
 
 impl DataBar {
     pub fn new(id: impl Into<ElementId>) -> Self {
-        Self { id: id.into(), parts: Vec::new() }
+        Self { id: id.into(), parts: Vec::new(), line: None }
     }
 
     /// Already on this PC.
@@ -55,6 +56,12 @@ impl DataBar {
         if bytes > 0 {
             self.parts.push((segment, caption.into(), bytes));
         }
+        self
+    }
+
+    /// One sentence below the bar instead of an amount for each of its parts.
+    pub fn line(mut self, line: impl Into<SharedString>) -> Self {
+        self.line = Some(line.into());
         self
     }
 
@@ -100,25 +107,30 @@ impl RenderOnce for DataBar {
             }))
         });
 
-        let legend = div().flex().flex_wrap().gap_x(dp(16.0)).gap_y(dp(4.0)).children(self.parts.iter().map(
-            |(segment, caption, bytes)| {
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(dp(6.0))
-                    .text_support()
-                    .child(
-                        div()
-                            .flex_none()
-                            .size(dp(10.0))
-                            .rounded(px(2.0))
-                            .bg(color(*segment))
-                            .when(*segment == Segment::Free, |swatch| swatch.border_1().border_color(t.border_strong)),
-                    )
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child(format::bytes(*bytes)))
-                    .child(div().text_color(t.fg_muted).child(caption.clone()))
-            },
-        ));
+        let line = self.line.map(|line| div().text_support().text_color(t.fg_muted).child(line).into_any_element());
+        let legend = || {
+            div().flex().flex_wrap().gap_x(dp(16.0)).gap_y(dp(4.0)).children(self.parts.iter().map(
+                |(segment, caption, bytes)| {
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(dp(6.0))
+                        .text_support()
+                        .child(
+                            div()
+                                .flex_none()
+                                .size(dp(10.0))
+                                .rounded(px(2.0))
+                                .bg(color(*segment))
+                                .when(*segment == Segment::Free, |swatch| {
+                                    swatch.border_1().border_color(t.border_strong)
+                                }),
+                        )
+                        .child(div().font_weight(FontWeight::SEMIBOLD).child(format::bytes(*bytes)))
+                        .child(div().text_color(t.fg_muted).child(caption.clone()))
+                },
+            ))
+        };
 
         div()
             .id(self.id)
@@ -129,7 +141,7 @@ impl RenderOnce for DataBar {
             .w_full()
             .gap(dp(8.0))
             .child(bar)
-            .child(legend)
+            .child(line.unwrap_or_else(|| legend().into_any_element()))
     }
 }
 

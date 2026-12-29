@@ -5,7 +5,6 @@ mod files;
 mod header;
 mod keep;
 mod not_here;
-mod notice;
 mod pieces;
 mod profiles;
 #[cfg(test)]
@@ -31,11 +30,11 @@ use self::profiles::ProfilesTab;
 use self::versions::VersionsTab;
 use crate::nav::{self, ItemTab};
 use crate::store::{Loadable, Loaded, StoreEvent};
-use crate::theme::{dp, tokens};
+use crate::theme::dp;
 use crate::ui::folder::FolderSurface;
 use crate::ui::page::{Foot, PageFrame};
 use crate::ui::room::Room;
-use crate::ui::{ButtonExt as _, EmptyState, ErrorNotice, SkeletonRows, ghost_in_folder, page_body};
+use crate::ui::{ButtonExt as _, EmptyState, ErrorNotice, SkeletonRows, ghost_in_folder};
 
 /// The item with its versions, profiles and sharing. Loaded once for the page
 /// and shared by its parts; it reloads by itself when any of it changes. Behind an
@@ -51,27 +50,12 @@ struct Below {
     height: f32,
 }
 
-/// What *Add-ons* and *Files* put into the folder page: what stands in the folder,
-/// which scrolls by itself, and the foot while there is something to be done.
+/// What *Add-ons* and *Files* give the page in their `part`: what stands in the
+/// folder, which scrolls by itself, and the foot while there is something to be done.
 pub(crate) struct Part {
     pub body: AnyElement,
     pub foot: Option<Foot>,
 }
-
-/// A part of the folder page other than *Versions*. A part that has no
-/// [`Self::part`] of its own stands in the folder as the view it is, scrolled by
-/// the page.
-pub(crate) trait FolderPart: Render + Sized {
-    fn part(&mut self, _: &Room, _: &mut Window, cx: &mut Context<Self>) -> Part {
-        let scroll = ScrollHandle::new();
-        let view = cx.entity();
-        Part { body: page_body("folder-part", &scroll, view).into_any_element(), foot: None }
-    }
-}
-
-// Until the two parts are rebuilt, each as its own `impl` in its own module.
-impl FolderPart for files::FilesTab {}
-impl FolderPart for ProfilesTab {}
 
 /// What a tab shows instead of its content while its data is not there.
 fn waiting<T: Send + 'static>(id: &'static str, data: &Entity<Loaded<T>>, cx: &App) -> Option<AnyElement> {
@@ -85,22 +69,6 @@ fn waiting<T: Send + 'static>(id: &'static str, data: &Entity<Loaded<T>>, cx: &A
             Some(notice.into_any_element())
         }
     }
-}
-
-/// What a part of the folder has ready to be done, at the bottom of the folder.
-fn bottom_bar(name: String, content: Div, _: &Window, cx: &App) -> Stateful<Div> {
-    let t = tokens(cx);
-    div()
-        .id("bottom-bar")
-        .role(Role::Group)
-        .aria_label(name)
-        .flex_none()
-        .w_full()
-        .border_t_1()
-        .border_color(t.border)
-        .py(dp(8.0))
-        .px(dp(20.0))
-        .child(content)
 }
 
 /// Whether the library knows something newer about the item than its details.
@@ -371,27 +339,10 @@ impl Render for ItemPage {
                     PartView::Addons(view) => view.update(cx, |view, cx| view.part(&room, window, cx)),
                     PartView::Files(view) => view.update(cx, |view, cx| view.part(&room, window, cx)),
                 };
-                let notice = self.detail.read(cx).ready().and_then(|data| notice::notice(data, cx));
-                let bar = match (&self.addons, self.tab) {
-                    (Some((addons, _)), ItemTab::Profiles) => addons.read(cx).bar(window, cx),
-                    _ => None,
-                };
-                let tab = self.tab;
-                let body = part.body;
-                let surface = move |room: Room| {
-                    let pad = dp(room.pad);
-                    let body = div()
-                        .size_full()
-                        .flex()
-                        .flex_col()
-                        .py(dp(12.0))
-                        .children(notice.map(|notice| div().flex_none().px(pad).pb(dp(8.0)).child(notice)))
-                        .child(div().flex_1().min_h_0().child(body))
-                        .children(bar);
-                    FolderSurface::new("folder", room).part(("part", tab as usize)).whole(body)
-                };
-                let surface: Surface = Box::new(surface);
-                (surface, None, part.foot)
+                let (tab, body) = (self.tab, part.body);
+                let surface =
+                    move |room: Room| FolderSurface::new("folder", room).part(("part", tab as usize)).whole(body);
+                (Box::new(surface), None, part.foot)
             }
         };
 
