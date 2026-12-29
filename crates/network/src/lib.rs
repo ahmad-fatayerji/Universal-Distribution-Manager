@@ -19,6 +19,8 @@
 
 mod address;
 mod client;
+#[cfg(windows)]
+mod com;
 mod download;
 mod drive;
 mod host;

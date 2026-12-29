@@ -68,6 +68,8 @@ impl Node {
     /// before this call.
     pub fn start(secret: [u8; 32], settings: Settings, host: Arc<dyn Host>) -> Result<Self> {
         let failed = |e| Error::internal(format!("could not start networking: {e}"));
+        #[cfg(windows)]
+        crate::com::keep();
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .thread_name("udm-network")
             .enable_all()

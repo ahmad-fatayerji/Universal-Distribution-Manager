@@ -9426,6 +9426,7 @@ dependencies = [
  "tokio",
  "tracing",
  "udm-core",
+ "windows 0.101.0",
  "zstd",
 ]
 
