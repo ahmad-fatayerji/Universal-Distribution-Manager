@@ -14,7 +14,7 @@ use crate::nav::OfferTo;
 use crate::pages::item::date_line;
 use crate::store::Loadable;
 use crate::theme::{TextRole as _, dp, tokens};
-use crate::ui::folder::lines::version_name;
+use crate::ui::folder::lines::version_name_in_small;
 use crate::ui::folder::{FolderSurface, Lines, OFFER, Piece};
 use crate::ui::menu::{MenuItem, MenuRow, name_menu};
 use crate::ui::page::{Foot, PageFrame};
@@ -266,7 +266,7 @@ impl OfferPage {
             && !self.is_asking()
             && !self.is_off_with_friends(cx);
         let choices = if free { self.choices(cx) } else { Vec::new() };
-        let name = version_name(shown.clone(), room).min_w_0().truncate().text_color(ink);
+        let name = version_name_in_small(shown.clone(), room).min_w_0().truncate().text_color(ink);
         let name = if choices.len() > 1 {
             let page = cx.entity();
             let entries = move |_: &mut App| {

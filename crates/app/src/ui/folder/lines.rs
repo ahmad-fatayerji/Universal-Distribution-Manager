@@ -16,6 +16,8 @@ use crate::ui::room::Room;
 const LONG_NAME: usize = 18;
 /// ... and in a tight window those longer than this.
 const LONG_IN_TIGHT: usize = 14;
+/// ... and those in the smaller one of two pieces.
+const LONG_IN_SMALL: usize = 12;
 /// The text of a note and the words beside a button are no wider, ...
 const WIDEST: f32 = 330.0;
 /// ... and a note no higher.
@@ -147,8 +149,15 @@ fn note(words: SharedString) -> impl IntoElement {
 
 /// The name of a version in a piece.
 pub fn version_name(name: impl Into<SharedString>, room: &Room) -> Div {
-    let name: SharedString = name.into();
-    let longest = if room.tight() { LONG_IN_TIGHT } else { LONG_NAME };
+    sized_name(name.into(), if room.tight() { LONG_IN_TIGHT } else { LONG_NAME }, room)
+}
+
+/// The same in a piece that is smaller than the other one.
+pub fn version_name_in_small(name: impl Into<SharedString>, room: &Room) -> Div {
+    sized_name(name.into(), LONG_IN_SMALL, room)
+}
+
+fn sized_name(name: SharedString, longest: usize, room: &Room) -> Div {
     let (size, line) = match (name.chars().count() > longest, room.tight()) {
         (true, true) => (22.0, 30.0),
         (true, false) => (26.0, 34.0),

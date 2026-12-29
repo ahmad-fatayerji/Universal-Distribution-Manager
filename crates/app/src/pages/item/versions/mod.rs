@@ -23,7 +23,7 @@ use crate::store::{Loaded, StoreEvent};
 use crate::theme::{TextRole as _, dp, tokens};
 use crate::ui::page::room_below;
 use crate::ui::room::Room;
-use crate::ui::{assume_heights, icon};
+use crate::ui::{assume_heights, fade_ends, icon};
 
 /// The words above the rows.
 const LABEL: f32 = 34.0;
@@ -337,7 +337,9 @@ impl VersionsTab {
 impl Render for VersionsTab {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div().size_full().relative().when(!self.lines.is_empty(), |lines| {
-            lines.child(list(self.list.clone(), cx.processor(Self::line)).size_full()).vertical_scrollbar(&self.list)
+            let fades = fade_ends(&self.list, tokens(cx).bg, 32.0);
+            let list = list(self.list.clone(), cx.processor(Self::line)).size_full();
+            lines.child(list).child(fades).vertical_scrollbar(&self.list)
         })
     }
 }

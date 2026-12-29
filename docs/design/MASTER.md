@@ -107,7 +107,7 @@ The owner asked for their colour "in more places and also in the background logo
 
 | Role | Size / line, weight |
 | --- | --- |
-| Version name in a piece | 34 / 44, 600 Display. 28 / 36 in a tight window. 26 / 34 if it has more than 17 characters |
+| Version name in a piece | 34 / 44, 600 Display. 28 / 36 in a tight window. A long one 26 / 34, tight 22 / 30: more than 18 characters, tight 14, and 12 in the small piece of the offer page |
 | Headline of the foot | 26 / 34, 600 Display |
 | Name of the page or folder (tab), dialog title | 22 / 30, 600 Display |
 | Name of a person on the offer page | 18 / 26, 600 Display |
@@ -493,7 +493,7 @@ A launcher replaces files without asking. *Keep a copy before Steam updates…* 
 - **Order:** newest first where that is known, as the engine gives it. Versions whose order is not known and those that went separate ways come last, 10 px apart from the rest.
 - **Dates** always with their word: "Released", "Shared", "First seen". Disputed: a dot and "Release date disputed". Two versions that would read the same on one day show the time as well.
 - Under the pointer or with the focus the value makes room for *Offer…* (quiet, only while there is somebody and if the version is complete here), *Create patch* (quiet; also for a version whose files are gone, as long as its list is here, since the old side of a patch needs no more) and the one action: *Go back* only for versions known to be older, *Update* for those known to be newer, *Get it* if something must be fetched, otherwise *Switch*. *Create patch* opens the create page with this version and the installed one, in the right order.
-- The list is drawn only where it is visible: a folder can have hundreds of versions.
+- The list is drawn only where it is visible: a folder can have hundreds of versions. Its edge fades where there is more, as on Home.
 - Failed to load: the error stands in place of the list, and the folder above stays.
 
 **Details of a version** open below its row, in the same rounded shape, one at a time; the row stays marked with the bar. For the two versions in the folder they open directly below it, under the version's name: a click on the text of a piece does that. From top to bottom, only what is known:

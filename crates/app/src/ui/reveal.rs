@@ -1,6 +1,7 @@
 //! Bringing into view what has just opened, and showing that there is more
 //! below what can be seen.
 
+use gpui_kit::component::scroll::ScrollbarHandle;
 use gpui_kit::*;
 
 use crate::theme::{dp, tokens};
@@ -48,7 +49,7 @@ pub fn fade_when_more(content: impl IntoElement) -> impl IntoElement {
 
 /// Lies over something that `scroll` moves and fades its ends into `ground` where
 /// it goes on, `height` high.
-pub fn fade_ends(scroll: &ScrollHandle, ground: Hsla, height: f32) -> impl IntoElement + use<> {
+pub fn fade_ends<S: ScrollbarHandle + Clone>(scroll: &S, ground: Hsla, height: f32) -> impl IntoElement + use<S> {
     let scroll = scroll.clone();
     let paint = move |bounds: Bounds<Pixels>, (): (), window: &mut Window, _: &mut App| {
         let height = dp(height).to_pixels(window.rem_size()).min(bounds.size.height);
@@ -58,7 +59,8 @@ pub fn fade_ends(scroll: &ScrollHandle, ground: Hsla, height: f32) -> impl IntoE
             let colors = linear_gradient(180.0, linear_color_stop(from, 0.0), linear_color_stop(to, 1.0));
             window.paint_quad(fill(edge, colors));
         };
-        let (moved, all) = (-scroll.offset().y, scroll.max_offset().y);
+        let moved = -scroll.offset().y;
+        let all = scroll.content_size().height - scroll.viewport_bounds().size.height;
         if moved > px(1.0) {
             fade(bounds.top(), 1.0, 0.0);
         }
