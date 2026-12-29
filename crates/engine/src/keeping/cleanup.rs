@@ -90,7 +90,9 @@ pub(super) fn unwanted(engine: &Inner, item: &ItemRecord) -> Result<Vec<BuildId>
 /// update that has not finished.
 fn originals_are_unused(engine: &Inner, item: &ItemRecord) -> Result<bool> {
     let installation = &item.installation;
-    Ok(installation.base_build == installation.applied_build && engine.db.checkpoints(item.id())?.is_empty())
+    let gave = installation.applied_build.map(|applied| items::given_build(engine, item, applied));
+    let hidden = installation.base_build != installation.applied_build || installation.base_build != gave;
+    Ok(!hidden && engine.db.checkpoints(item.id())?.is_empty())
 }
 
 /// `is_idle` tells whether no update of an item is running.

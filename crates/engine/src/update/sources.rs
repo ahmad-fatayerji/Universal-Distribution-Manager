@@ -10,13 +10,14 @@ use udm_core::{
     BlobRef, BlobSink, BlobSource, CollectionId, ContentHash, DeviceId, Error, ErrorKind, Manifest, OpContext, RelPath,
     Result, UpdatePlan, chunk_reader,
 };
+use udm_manifest::FolderBlobs;
 use udm_patch::PatchFile;
 use udm_platform::SafeRoot;
 use udm_storage::{ChunkStore, OwnerSink, chunk_set};
 
 use crate::jobs::JobContext;
 use crate::target::Target;
-use crate::{Inner, sharing};
+use crate::{Inner, keeping, sharing};
 
 pub(super) fn is_reachable(peers: &[PeerRef]) -> bool {
     peers.iter().any(|peer| peer.presence != Presence::Offline)
@@ -33,6 +34,8 @@ pub(super) struct Needs {
     /// Originals that the folder has as whole files, but cut differently, as
     /// `(path in the base version, path in the folder)`.
     pub originals_in_folder: Vec<(RelPath, RelPath)>,
+    /// Blocks of originals that other files of the folder have.
+    pub originals_among_files: Vec<BlobRef>,
     /// The version stays the same, so originals that nobody has were lost
     /// before and must not hold the update back.
     originals_optional: bool,
@@ -48,9 +51,10 @@ impl Needs {
             originals_from_patch: Vec::new(),
             originals_remote: Vec::new(),
             originals_in_folder: Vec::new(),
+            originals_among_files: Vec::new(),
             originals_optional: current == Some(target.base.build_id()),
         };
-        let has_add_ons = target.base.build_id() != target.applied.build_id();
+        let has_add_ons = target.base.build_id() != target.composed.build_id();
         if needs.remote.is_empty() && !has_add_ons {
             return Ok(needs);
         }
@@ -67,17 +71,15 @@ impl Needs {
     }
 
     fn originals(&mut self, store: &ChunkStore, target: &Target, managed: &Manifest) -> Result<()> {
-        // What the folder has now and loses is saved by the history of the
-        // update; what it will have need not be stored.
-        let mut here = chunk_set(&target.applied);
-        here.extend(chunk_set(managed));
-        let missing = store.missing_blobs(&target.base, &here)?;
+        // All of them, whatever the folder holds now: what is in another file
+        // today may be written over tomorrow.
+        let missing = store.missing(keeping::original_blocks(&target.base, &target.composed))?;
         if missing.is_empty() {
             return Ok(());
         }
         let mut wanted: HashSet<ContentHash> = missing.iter().map(|blob| blob.hash).collect();
         let files: HashMap<ContentHash, &RelPath> = managed.files.iter().map(|file| (file.hash, &file.path)).collect();
-        for original in &target.base.files {
+        for original in keeping::hidden_originals(&target.base, &target.composed) {
             if let Some(path) = files.get(&original.hash)
                 && original.chunks.iter().any(|chunk| wanted.contains(&chunk.hash))
             {
@@ -87,7 +89,12 @@ impl Needs {
                 }
             }
         }
+        let here = chunk_set(managed);
         for blob in missing.into_iter().filter(|blob| wanted.contains(&blob.hash)) {
+            if here.contains(&blob.hash) {
+                self.originals_among_files.push(blob);
+                continue;
+            }
             match target.patch.as_deref() {
                 Some(patch) if patch.contains(&blob) => self.originals_from_patch.push(blob),
                 _ => self.originals_remote.push(blob),
@@ -108,11 +115,24 @@ impl Needs {
 
 /// Stores the originals that are on this computer: from the patch and from
 /// files of the folder that are cut differently.
-pub(super) fn save_local_originals(needs: &Needs, target: &Target, sink: &OwnerSink, ctx: &OpContext) -> Result<()> {
+pub(super) fn save_local_originals(
+    needs: &Needs,
+    target: &Target,
+    managed: &Arc<Manifest>,
+    sink: &OwnerSink,
+    ctx: &OpContext,
+) -> Result<()> {
     if let Some(patch) = &target.patch {
         for blob in &needs.originals_from_patch {
             ctx.check()?;
             sink.put(blob, &patch.read(blob)?)?;
+        }
+    }
+    if !needs.originals_among_files.is_empty() {
+        let files = FolderBlobs::new(&target.root, managed.clone())?;
+        for blob in &needs.originals_among_files {
+            ctx.check()?;
+            sink.put(blob, &files.read(blob)?)?;
         }
     }
     if needs.originals_in_folder.is_empty() {

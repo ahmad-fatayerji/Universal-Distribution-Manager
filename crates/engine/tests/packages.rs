@@ -4,6 +4,7 @@
 mod updates_support;
 
 use std::fs;
+use std::path::Path;
 
 use udm_api::{Backend, ImportPackage, ItemStatus, PackageFit, PackageSource, ProfileInfo, UpdateSource};
 use udm_core::testkit::{Tree, random_bytes};
@@ -296,6 +297,86 @@ fn what_an_add_on_brought_never_becomes_part_of_the_game() {
     t.wait_status(id, &ItemStatus::Ready);
 }
 
+/// A version in which another file has the same content as the program, and an
+/// add-on that replaces the program.
+fn twins(t: &TestEngine) -> (Tree, CollectionId, ProfileId) {
+    let one = version(1).file("twin.dat", random_bytes(201, 12_000));
+    let id = item(t, &one);
+    let patched = Tree::new().file("app.exe", random_bytes(900, 12_000));
+    let package = import(t, id, "Program", PackageSource::Folder(t.folder("overlay", &patched)));
+    let with = t.engine.create_profile(id, "Modded", &[package]).unwrap();
+    (one, id, with)
+}
+
+#[test]
+fn an_original_is_whole_without_anything_else_that_is_in_the_folder() {
+    let t = TestEngine::new();
+    let (one, id, with) = twins(&t);
+    assert_eq!(one.0["app.exe"], one.0["twin.dat"], "test setup");
+    switch(&t, id, Some(with));
+    fs::write(t.path("App").join("twin.dat"), "written over by the program").unwrap();
+    // Nothing about the setting or a clean-up takes it away.
+    t.engine.set_retention(id, udm_api::RetentionPolicy::ListOnly).unwrap();
+    t.engine.preview_cleanup(None).unwrap();
+    t.done(t.engine.clean_up(None).unwrap());
+
+    let off = preview(&t, UpdateSource::Profile { item: id, profile: None });
+    assert_eq!((off.download_bytes, off.unavailable_bytes, off.not_restored.count), (0, 0, 0));
+    install(&t, &off);
+    assert_folder(&t.path("App"), &one.clone().file("twin.dat", b"written over by the program".to_vec()));
+}
+
+/// The files that hold the stored blocks.
+fn packs(folder: &Path, found: &mut Vec<std::path::PathBuf>) {
+    for entry in fs::read_dir(folder).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            packs(&path, found);
+        } else if path.extension().is_some_and(|ending| ending == "udmpack") {
+            found.push(path);
+        }
+    }
+}
+
+#[test]
+fn switching_off_works_for_all_other_files_when_an_original_is_damaged() {
+    let t = TestEngine::new();
+    let id = item(&t, &version(1));
+    let package = import(&t, id, "Extra", PackageSource::Folder(t.folder("overlay", &overlay())));
+    let with = t.engine.create_profile(id, "Modded", &[package]).unwrap();
+    switch(&t, id, Some(with));
+    let mut files = Vec::new();
+    packs(t.temp.path(), &mut files);
+    assert!(!files.is_empty());
+    for file in files {
+        let length = fs::metadata(&file).unwrap().len();
+        fs::write(&file, vec![0; usize::try_from(length).unwrap()]).unwrap();
+    }
+
+    // Reading it shows the damage; from then on it is known to be gone.
+    let off = preview(&t, UpdateSource::Profile { item: id, profile: None });
+    let job = t.engine.install(request(&off, false, udm_api::ConflictChoice::Stop)).unwrap();
+    failure(t.finish(job));
+    assert_folder(&t.path("App"), &modded(version(1)));
+
+    let off = preview(&t, UpdateSource::Profile { item: id, profile: None });
+    let left: Vec<_> = off.not_restored.examples.iter().map(ToString::to_string).collect();
+    assert_eq!(left, ["app.exe"]);
+    assert_eq!((off.not_restored.count, off.unavailable_bytes, off.removed.count), (1, 0, 1));
+    assert!(off.can_install(false));
+    install(&t, &off);
+    let kept = version(1).file("app.exe", overlay().0["app.exe"].clone());
+    assert_folder(&t.path("App"), &kept);
+    assert_eq!(t.item(id).active_profile, None);
+    t.wait_status(id, &ItemStatus::ChangedLocally);
+
+    // Once the launcher has put it back, all is as recorded.
+    version(1).write_to(&t.path("App"));
+    t.done(t.engine.scan(id).unwrap());
+    t.wait_status(id, &ItemStatus::Ready);
+    assert_eq!(t.item(id).version.unwrap().build, build(&version(1)));
+}
+
 /// The game with files that it writes itself.
 fn played() -> Tree {
     version(1).file("users/save.dat", b"level 1".to_vec()).file("users/settings.lua", b"volume=5".to_vec())
@@ -344,6 +425,7 @@ fn switching_leaves_alone_what_the_game_wrote_in_its_own_folder() {
     fs::write(folder.join("users/save.dat"), "level 1").unwrap();
     fs::write(folder.join("users/settings.lua"), "volume=5").unwrap();
     fs::remove_file(folder.join("users/log.txt")).unwrap();
+    t.done(t.engine.check_files(id).unwrap());
     t.wait_status(id, &ItemStatus::Ready);
 }
 

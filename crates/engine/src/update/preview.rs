@@ -114,14 +114,14 @@ pub(super) fn compute(engine: &Arc<Inner>, source: &UpdateSource, job: &JobConte
         target.only_switch(&managed)?;
     }
 
-    let recorded = target.item.as_ref().map(|item| &item.installation);
+    let recorded = target.item.as_ref().and_then(|item| item.installation.base_build);
     let to = target.base.build_id();
-    let from = recorded.and_then(|r| r.base_build).unwrap_or_else(|| match (&installed, &target.patch) {
+    let from = recorded.unwrap_or_else(|| match (&installed, &target.patch) {
         (Some(installed), Some(patch)) if installed.build_id() == patch.header().base => patch.header().base,
         _ => managed.build_id(),
     });
     // A new or empty folder holds no version that could be named.
-    let from_label = match recorded.and_then(|r| r.base_build) {
+    let from_label = match recorded {
         None if found.files.is_empty() => None,
         _ => Some(label(engine, &target, from, &[])?),
     };
@@ -134,7 +134,7 @@ pub(super) fn compute(engine: &Arc<Inner>, source: &UpdateSource, job: &JobConte
     // again: undoing the former and applying the latter are asked for as such.
     // A folder that happens to hold another version than the recorded one is
     // still to be recorded, with the files that its add-ons hide.
-    let is_there = match recorded.and_then(|r| r.base_build) {
+    let is_there = match recorded {
         Some(installed) => installed == to,
         None => managed.build_id() == applied,
     };
@@ -145,17 +145,24 @@ pub(super) fn compute(engine: &Arc<Inner>, source: &UpdateSource, job: &JobConte
         refuse_protected(engine, &target, installed.as_deref(), &managed)?;
     }
 
-    let plan = plan(&target, &managed)?;
+    let reachable = is_reachable(&target.peers);
+    let mut plan = self::plan(&target, &managed)?;
+    let mut needs = Needs::of(engine, &target, &managed, &plan)?;
+    let mut not_restored = Vec::new();
+    // Turning add-ons off has to work, also when an original is lost.
+    if switches && !reachable && !needs.remote.is_empty() {
+        not_restored = target.leave_as_found(&managed, &needs.remote)?;
+        plan = self::plan(&target, &managed)?;
+        needs = Needs::of(engine, &target, &managed, &plan)?;
+    }
     let room = room(engine, &target, installed.as_deref(), &managed, &plan)?;
     job.ctx.check()?;
 
-    let reachable = is_reachable(&target.peers);
-    let needs = Needs::of(engine, &target, &managed, &plan)?;
     if target.patch.is_some() && !reachable && !needs.remote.is_empty() {
         let message = "this patch was made for a different version and does not contain everything yours needs";
         return Err(Error::new(ErrorKind::IncompatibleBase, message));
     }
-    let previous = recorded.and_then(|r| r.base_build).filter(|previous| *previous != to);
+    let previous = recorded.filter(|previous| *previous != to);
     let history = disk::history(engine, &target, &managed, previous)?;
     drop(permit);
     let downloads = needs.downloads(reachable);
@@ -200,6 +207,11 @@ pub(super) fn compute(engine: &Arc<Inner>, source: &UpdateSource, job: &JobConte
         modified,
         removed: change_list(changes.removed.iter(), old),
         moved,
+        not_restored: ChangeList {
+            count: not_restored.len() as u64,
+            bytes: not_restored.iter().map(|(_, size)| size).sum(),
+            examples: not_restored.into_iter().map(|(path, _)| path).take(EXAMPLES).collect(),
+        },
         dropped_packages: dropped.collect::<Result<_>>()?,
         conflicts: conflicts.collect(),
         blocked_by: room.blocked_by,
@@ -282,6 +294,7 @@ fn nothing(source: &UpdateSource, target: &Target, from: Option<VersionLabel>, t
         modified: ChangeList::default(),
         removed: ChangeList::default(),
         moved: ChangeList::default(),
+        not_restored: ChangeList::default(),
         dropped_packages: Vec::new(),
         conflicts: Vec::new(),
         blocked_by: Vec::new(),

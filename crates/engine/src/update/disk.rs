@@ -36,6 +36,7 @@ pub(super) fn history(
         transaction: TransactionId::new(),
         new_base: &target.base,
         new_applied: &target.applied,
+        new_gave: &target.composed,
         keep_previous: true,
     };
     let extra = keeping::extra_space(engine, &change)?;

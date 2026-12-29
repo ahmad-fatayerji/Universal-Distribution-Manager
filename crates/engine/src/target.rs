@@ -8,8 +8,8 @@ use std::sync::Arc;
 use udm_api::{PeerRef, UpdateSource};
 use udm_core::version::describe;
 use udm_core::{
-    BuildId, ChunkingParams, CollectionId, ContentHash, Error, ErrorKind, FileEntry, Manifest, PackageId, ProfileId,
-    RelPath, Result, VersionClaim,
+    BlobRef, BuildId, ChunkingParams, CollectionId, ContentHash, Error, ErrorKind, FileEntry, Manifest, PackageId,
+    ProfileId, RelPath, Result, VersionClaim,
 };
 use udm_patch::PatchFile;
 
@@ -73,6 +73,27 @@ impl Target {
         let files = switched(&gave, &self.composed, managed)?;
         self.files = if files.build_id() == self.applied.build_id() { self.applied.clone() } else { Arc::new(files) };
         Ok(())
+    }
+
+    /// Leaves as the folder has them the files that need one of the blocks in
+    /// `missing`, which are nowhere to be had, so that all other files can still
+    /// be switched. Returns them with the size they would have had.
+    pub(crate) fn leave_as_found(&mut self, managed: &Manifest, missing: &[BlobRef]) -> Result<Vec<(RelPath, u64)>> {
+        let missing: HashSet<ContentHash> = missing.iter().map(|blob| blob.hash).collect();
+        let mut left = Vec::new();
+        let mut files = Vec::with_capacity(self.files.files.len());
+        for file in &self.files.files {
+            let found = managed.file(&file.path);
+            let changes = found.is_none_or(|found| found.hash != file.hash);
+            if changes && file.chunks.iter().any(|chunk| missing.contains(&chunk.hash)) {
+                left.push((file.path.clone(), file.size));
+                files.extend(found.cloned());
+            } else {
+                files.push(file.clone());
+            }
+        }
+        self.files = Arc::new(Manifest::new(self.files.chunking, files, self.files.empty_dirs.clone())?);
+        Ok(left)
     }
 }
 

@@ -441,13 +441,14 @@ impl Update<'_> {
                     transaction,
                     new_base: &target.base,
                     new_applied: &target.files,
+                    new_gave: &target.composed,
                     keep_previous: request.keep_previous,
                 };
                 keeping::history_sink(engine, &change)?
             }
             None => None,
         };
-        sources::save_local_originals(needs, target, &landing(), &job.ctx)?;
+        sources::save_local_originals(needs, target, &folder.managed, &landing(), &job.ctx)?;
         job.step(2);
         intent.stage = Stage::Applying;
         let create = !target.root.is_dir();

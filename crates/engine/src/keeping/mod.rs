@@ -13,7 +13,9 @@
 //! versions that removes ([`cleanup`]).
 //!
 //! The installed version, pinned versions, add-ons and the original files behind
-//! enabled add-ons are never removed here.
+//! enabled add-ons are never removed here. Those originals are stored whole, also
+//! where another file in the folder has the same content: a program may write
+//! over that one at any time, and switching the add-on off must still work.
 //!
 //! With a safety copy ([`copy`]) the installed version is held in full as well,
 //! and the one that it replaced stays whatever the policy says.
@@ -30,8 +32,8 @@ use std::sync::Arc;
 
 use udm_api::Event;
 use udm_core::{
-    BlobRef, BlobSink, BlobSource, BuildId, CollectionId, ContentHash, Error, ErrorKind, Manifest, OpContext, Result,
-    TransactionId,
+    BlobRef, BlobSink, BlobSource, BuildId, CollectionId, ContentHash, Error, ErrorKind, FileEntry, Manifest,
+    OpContext, Result, TransactionId,
 };
 use udm_manifest::FolderBlobs;
 use udm_storage::retention::{Candidate, RetentionPolicy, cost_order, decide};
@@ -116,6 +118,8 @@ pub(crate) struct Change<'a> {
     pub new_base: &'a Manifest,
     /// What the files will be.
     pub new_applied: &'a Manifest,
+    /// The new version with what its add-ons give.
+    pub new_gave: &'a Manifest,
     /// The installed version is to be kept.
     pub keep_previous: bool,
 }
@@ -123,6 +127,19 @@ pub(crate) struct Change<'a> {
 fn blocks(manifest: &Manifest) -> impl Iterator<Item = BlobRef> {
     let chunks = manifest.files.iter().flat_map(|file| &file.chunks);
     chunks.map(|chunk| BlobRef { hash: chunk.hash, len: chunk.len })
+}
+
+/// The files of `base` that add-ons, which `gave` this, replace or remove.
+pub(crate) fn hidden_originals<'a>(base: &'a Manifest, gave: &'a Manifest) -> impl Iterator<Item = &'a FileEntry> {
+    base.files.iter().filter(|original| gave.file(&original.path).is_none_or(|file| file.hash != original.hash))
+}
+
+/// Every block of [`hidden_originals`], each once.
+pub(crate) fn original_blocks(base: &Manifest, gave: &Manifest) -> Vec<BlobRef> {
+    let mut seen = HashSet::new();
+    let chunks = hidden_originals(base, gave).flat_map(|file| &file.chunks);
+    let blocks = chunks.map(|chunk| BlobRef { hash: chunk.hash, len: chunk.len });
+    blocks.filter(|blob| seen.insert(blob.hash)).collect()
 }
 
 /// The kept versions with their file lists, one at a time: all together could
@@ -179,9 +196,7 @@ fn needed(engine: &Inner, change: &Change) -> Result<Needed> {
     let folder = InFolder::new(change.new_applied);
     let mut needed = Needed::default();
     let new_base = change.new_base.build_id();
-    if new_base != change.new_applied.build_id() {
-        needed.always.extend(folder.lacks(change.new_base));
-    }
+    needed.always.extend(original_blocks(change.new_base, change.new_gave));
     let previous = change.item.installation.base_build.filter(|build| *build != new_base);
     for kept in kept_lists(engine, change.item)? {
         let (kept, list) = kept?;
@@ -309,10 +324,13 @@ pub(crate) fn settle(
         }
     }
     let originals = Owner::ProfileOriginals(id);
-    if current == applied.build_id() {
+    let mut needed = match items::given(engine, &item)? {
+        Some(gave) => original_blocks(&base, &gave),
+        None => Vec::new(),
+    };
+    if needed.is_empty() {
         store.release_owner(originals)?;
     } else {
-        let mut needed: Vec<BlobRef> = folder.lacks(&base).collect();
         let missing: HashSet<BlobRef> = store.missing(needed.clone())?.into_iter().collect();
         needed.retain(|blob| !missing.contains(blob));
         store.set_owner_blobs(originals, &needed)?;

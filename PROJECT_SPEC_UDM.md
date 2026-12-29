@@ -558,7 +558,8 @@ The user reviews which files are included before anything is captured. Only the 
 Profile management is composition on top of the versioning, storage, planning and transaction components: **base version + enabled packages = an ordinary target version**. There is no second patching engine.
 
 - Enabling, disabling and switching use the normal plan, preview and recoverable transaction (section 7). Nothing changes on disk before the user applies the change.
-- Original files that a package replaces or removes are captured in the chunk store before the commit, even with *Latest only*, so returning to the original files works offline. Cleanup never removes them while the active profile still replaces or removes those files.
+- Original files that a package replaces or removes are captured in the chunk store before the commit, even with *Latest only*, so returning to the original files works offline. They are stored whole, also where another file of the folder has the same content, because a program may write over that file later. Cleanup never removes them while the active profile still replaces or removes those files.
+- If an original is gone or damaged all the same and nobody offers it, switching still works for every other file. The preview names the files that cannot be put back, which stay as they are, and says how to get them again, such as with the launcher's own check of the files. Damage inside stored data shows when it is read: that attempt changes nothing, and the next preview names the file.
 - An interrupted switch can be continued or restored like any other update. Edited files are reported as conflicts, not overwritten silently.
 - Reuse all unchanged content; small add-ons switch with minimal disk writes.
 - Block switching while the associated application holds affected files open.

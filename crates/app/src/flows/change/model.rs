@@ -363,6 +363,7 @@ mod tests {
             modified: ChangeList::default(),
             removed: ChangeList::default(),
             moved: ChangeList::default(),
+            not_restored: ChangeList::default(),
             dropped_packages: Vec::new(),
             conflicts: Vec::new(),
             blocked_by: Vec::new(),

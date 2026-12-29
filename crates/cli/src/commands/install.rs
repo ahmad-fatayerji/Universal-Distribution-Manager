@@ -49,6 +49,7 @@ fn preview_json(preview: &UpdatePreview) -> Value {
         "modified": change_json(&preview.modified),
         "removed": change_json(&preview.removed),
         "moved": change_json(&preview.moved),
+        "notRestored": change_json(&preview.not_restored),
         "switchedOff": preview.dropped_packages,
         "conflicts": conflicts,
         "openPrograms": preview.blocked_by,
@@ -88,6 +89,14 @@ fn details(preview: &UpdatePreview) -> String {
     if preview.disk.kept_history > 0 {
         text += &format!("  Extra space to keep the previous version: {}\n", format::bytes(preview.disk.kept_history));
     }
+    if preview.not_restored.count > 0 {
+        let files = format::plural(preview.not_restored.count, "file", "files");
+        text +=
+            &format!("  Cannot be put back, because the original is not on this PC: {files}. They stay as they are.\n");
+        for path in &preview.not_restored.examples {
+            text += &format!("    {path}\n");
+        }
+    }
     for name in &preview.dropped_packages {
         text += &format!("  Will be switched off, because it does not fit: {name}\n");
     }
@@ -102,6 +111,14 @@ fn details(preview: &UpdatePreview) -> String {
         text += &format!("  Close this program first: {program}\n");
     }
     text
+}
+
+/// Where originals that are gone can come from.
+fn how_to_get_back(launcher: Option<&str>) -> String {
+    match launcher {
+        Some(launcher) => format!("  To get them back, let {launcher} check the files of the game."),
+        None => "  To get them back, repair or reinstall the program.".into(),
+    }
 }
 
 fn summary_json(summary: &InstallSummary) -> Value {
@@ -129,6 +146,11 @@ fn run(session: &Session, source: UpdateSource, choices: &InstallChoices) -> Res
         return Ok(report(false, "The folder already holds this. Nothing to do.".into(), Value::Null, exit::DONE));
     }
     session.say(details(&preview).trim_end());
+    if preview.not_restored.count > 0
+        && let UpdateSource::Profile { item, .. } = preview.source
+    {
+        session.say(&how_to_get_back(session.backend.item(item)?.item.origin.as_deref()));
+    }
 
     let stopped_by_conflicts = !preview.conflicts.is_empty() && matches!(choices.conflicts, Conflicts::Stop);
     let keep_previous = !choices.discard_previous && (choices.keep_previous || preview.keep_previous_default);

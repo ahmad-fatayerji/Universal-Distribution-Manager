@@ -450,11 +450,14 @@ fn continue_item(engine: &Arc<Inner>, id: CollectionId, transaction: Transaction
     let history: Option<Arc<dyn BlobSink>> = match (&pending, &lists) {
         _ if !journal.needs_history => None,
         (Some(pending), Some((base, applied))) => {
+            let build = items::given_build(engine, &item, pending.intent.applied);
+            let gave = items::manifest(engine, &item, build)?.unwrap_or_else(|| applied.clone());
             let change = keeping::Change {
                 item: &item,
                 transaction,
                 new_base: base,
                 new_applied: applied,
+                new_gave: &gave,
                 keep_previous: pending.intent.keep_previous,
             };
             keeping::history_sink(engine, &change)?
