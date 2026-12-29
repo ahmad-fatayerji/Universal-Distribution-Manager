@@ -2,7 +2,6 @@
 
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use udm_core::{Error, ErrorKind, Result};
 use windows::Win32::System::Com::{
@@ -12,30 +11,23 @@ use windows::Win32::System::Com::{
 use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
 use windows::core::{Interface, PCWSTR};
 
-/// One at a time: where many threads make shortcuts at the same moment, the
-/// shell of Windows 11 fails inside `SetPath` and takes the program with it.
-static SHELL: Mutex<()> = Mutex::new(());
-
 /// The shell needs COM on the thread that asks it.
-struct Com {
-    entered: bool,
-    _turn: MutexGuard<'static, ()>,
-}
+struct Com(bool);
 
 impl Com {
     fn enter() -> Self {
-        // It guards no data that a panic could leave half done.
-        let turn = SHELL.lock().unwrap_or_else(PoisonError::into_inner);
+        // Or COM goes down after each shortcut, and with it the program if another
+        // thread is making one: the shell of Windows 11 aborts when COM refuses it.
+        udm_platform::keep_com();
         // SAFETY: paired with the uninitialisation below when it succeeded; a
         // thread that already uses COM in another way is left as it is.
-        let entered = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok();
-        Self { entered, _turn: turn }
+        Self(unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok())
     }
 }
 
 impl Drop for Com {
     fn drop(&mut self) {
-        if self.entered {
+        if self.0 {
             // SAFETY: initialised by `enter` on this thread.
             unsafe { CoUninitialize() };
         }
@@ -88,4 +80,24 @@ pub fn target(link: &Path) -> Option<PathBuf> {
         Ok(PathBuf::from(String::from_utf16_lossy(&path[..length])))
     };
     read().ok().filter(|path| !path.as_os_str().is_empty())
+}
+
+#[cfg(test)]
+mod tests {
+    use windows::Win32::System::Com::{APTTYPE, APTTYPEQUALIFIER, CoGetApartmentType};
+
+    use super::*;
+
+    /// Another thread may be making a shortcut too.
+    #[test]
+    fn whoever_has_made_a_shortcut_does_not_take_com_down() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let (link, to) = (folder.path().join("UDM.lnk"), folder.path().join("udm.exe"));
+        std::fs::write(&to, "a program").expect("written");
+        write(&link, &to).expect("made");
+        assert_eq!(target(&link), Some(to));
+        let (mut kind, mut how) = (APTTYPE::default(), APTTYPEQUALIFIER::default());
+        // SAFETY: writes the two values. This thread has left COM again.
+        unsafe { CoGetApartmentType(&mut kind, &mut how) }.expect("COM is still up");
+    }
 }

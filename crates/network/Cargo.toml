@@ -9,6 +9,7 @@ publish.workspace = true
 
 [dependencies]
 udm-core.workspace = true
+udm-platform.workspace = true
 iroh.workspace = true
 iroh-mdns-address-lookup.workspace = true
 parking_lot.workspace = true
@@ -18,12 +19,12 @@ tokio.workspace = true
 tracing.workspace = true
 zstd.workspace = true
 
-[target.'cfg(windows)'.dependencies]
-windows = { workspace = true, features = ["Win32_System_Com"] }
-
 [dev-dependencies]
 udm-core = { workspace = true, features = ["testkit"] }
 proptest.workspace = true
+
+[target.'cfg(windows)'.dev-dependencies]
+windows = { workspace = true, features = ["Win32_System_Com"] }
 
 [lints]
 workspace = true
