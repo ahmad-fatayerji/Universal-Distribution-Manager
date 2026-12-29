@@ -17,7 +17,7 @@ use gpui_kit::*;
 use udm_api::{BuildId, CollectionId, Friend, ItemDetail, VersionInfo};
 
 use self::model::{Line, changed_range, lines, names_in_short};
-pub(crate) use self::model::{date_line, files_here, version_before};
+pub(crate) use self::model::{date_line, files_here, list_here, version_before};
 use super::{Below, Detail, ItemPage, waiting};
 use crate::store::{Loaded, StoreEvent};
 use crate::theme::{TextRole as _, dp, tokens};

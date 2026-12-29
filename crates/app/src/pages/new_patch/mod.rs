@@ -25,7 +25,7 @@ use self::picker::Open;
 use crate::flows::pick::{Pick, pick};
 use crate::flows::request::JobRequest;
 use crate::nav::{self, Dialog, OfferTo, PatchSides, Place};
-use crate::pages::item::{files_here, version_before};
+use crate::pages::item::{files_here, list_here, version_before};
 use crate::store::{JobWatch, Loaded, StoreEvent, perform_then, run, run_in};
 
 /// Where patches are saved, unless something else is chosen.
@@ -61,6 +61,14 @@ impl Which {
         match self {
             Self::Old => Self::New,
             Self::New => Self::Old,
+        }
+    }
+
+    /// The files that are new must be here. Of the old version its list is enough.
+    fn takes(self, version: &VersionInfo) -> bool {
+        match self {
+            Self::Old => list_here(version),
+            Self::New => files_here(version),
         }
     }
 }
@@ -390,7 +398,7 @@ impl NewPatchPage {
     }
 
     fn swap(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.can_swap() {
+        if !self.can_swap(cx) {
             return;
         }
         self.untouched = false;
@@ -399,9 +407,15 @@ impl NewPatchPage {
         self.tell_place(window, cx);
     }
 
-    /// A version file describes only what is there before.
-    fn can_swap(&self) -> bool {
-        (self.old.is_some() || self.new.is_some()) && !matches!(&self.old, Some(Side { source: Source::List(_), .. }))
+    /// A version file, or a version whose files are gone, is only something to
+    /// start from.
+    fn can_swap(&self, cx: &App) -> bool {
+        match self.old.as_ref().map(|side| &side.source) {
+            Some(Source::List(_)) => false,
+            Some(Source::Version { .. }) => self.version_of(Which::Old, cx).is_none_or(|(_, old)| files_here(old)),
+            Some(Source::Folder(_)) => true,
+            None => self.new.is_some(),
+        }
     }
 
     /// Files and folders dropped on one side, or anywhere on the page. Returns
@@ -495,7 +509,7 @@ impl NewPatchPage {
             None => crate::app::store(cx).read(cx).recent().first().and_then(|&item| {
                 let folder = self.folder(item, cx)?;
                 let installed = folder.versions.iter().find(|version| version.is_current)?;
-                let two = folder.versions.iter().filter(|version| files_here(version)).count() > 1;
+                let two = folder.versions.iter().filter(|version| list_here(version)).count() > 1;
                 two.then_some((item, installed.build))
             }),
         };

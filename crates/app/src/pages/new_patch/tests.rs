@@ -435,16 +435,25 @@ async fn it_can_be_offered_instead_and_the_way_back_leads_here(cx: &mut TestAppC
 }
 
 #[gpui_kit::test]
-async fn only_versions_whose_files_are_here_can_be_chosen(cx: &mut TestAppContext) {
+async fn the_new_files_have_to_be_here_and_of_the_old_ones_only_the_list(cx: &mut TestAppContext) {
     let app = App::open(cx, 900.0).await;
     app.go(cx, both_versions(&app));
-    for (piece, file) in [(NEW, false), (OLD, true)] {
+    for (piece, is_old) in [(NEW, false), (OLD, true)] {
         app.click(cx, piece);
         let labels = app.labels(cx);
         let offers = |words: &str| labels.iter().any(|label| label.starts_with(words));
         assert!(offers("V1.3.9"), "{labels:?}");
-        assert!(!offers("December Update"), "its files are elsewhere: {labels:?}");
-        assert_eq!(offers("A version file from somebody"), file, "only the old side can be a file");
+        assert_eq!(offers("December Update"), is_old, "its files are elsewhere: {labels:?}");
+        assert_eq!(offers("A version file from somebody"), is_old, "only the old side can be a file");
+        assert!(offers("Swap old and new"));
         app.press(cx, "escape");
     }
+    // It cannot become the new side.
+    app.click(cx, OLD);
+    app.click_containing(cx, "December Update");
+    let labels = app.labels(cx);
+    let old = labels.iter().find(|label| label.starts_with("Old: ")).expect("the old side").clone();
+    assert!(old.contains("December Update, Not on this PC, and not needed"), "{labels:?}");
+    app.click(cx, &old);
+    assert!(!app.shows(cx, "Swap old and new"));
 }

@@ -15,7 +15,7 @@ mod words;
 
 pub(crate) use own_files::is_own_writing;
 pub(crate) use pieces::{Doing, is_change, is_for, verbs};
-pub(crate) use versions::{date_line, files_here, version_before};
+pub(crate) use versions::{date_line, files_here, list_here, version_before};
 #[cfg(test)]
 pub(crate) use words::order_words;
 pub(crate) use words::{day, source_words};

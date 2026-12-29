@@ -11,7 +11,7 @@ use udm_api::{Availability, BuildId, PatchBase, PatchTarget, Relationship, Updat
 
 use super::super::words::is_idle;
 use super::VersionsTab;
-use super::model::{action_label, date_line, dispute, files_here, value_words};
+use super::model::{action_label, date_line, dispute, files_here, list_here, value_words};
 use crate::nav::{self, PatchSides, Place};
 use crate::theme::{TextRole as _, dp, tokens};
 use crate::ui::room::Room;
@@ -106,7 +106,10 @@ impl VersionsTab {
             (store.is_social(), store.item(item).is_some_and(|item| is_idle(&item.status)))
         };
         let is_here = idle && files_here(version);
-        let patch = is_here.then(|| {
+        // Of what is gone, a patch to what is installed can still be made.
+        let gone = version.availability == Availability::Unavailable && list_here(version);
+        let from_it = gone && installed.is_some() && !matches!(version.relationship, Relationship::Newer(_));
+        let patch = (is_here || (idle && from_it)).then(|| {
             let sides = patch_from(item, version, installed);
             quiet_button("patch-row", None, "Create patch", cx)
                 .accessibility_label(format!("Create patch: {title}"))

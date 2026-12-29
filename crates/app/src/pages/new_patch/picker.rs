@@ -5,7 +5,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::*;
 
 use super::{Folder, NewPatchPage, Source, Which};
-use crate::pages::item::{date_line, files_here};
+use crate::pages::item::date_line;
 use crate::ui::menu::{MenuItem, MenuRow};
 
 /// A menu of a piece that is open.
@@ -23,7 +23,8 @@ pub enum Step {
     Folders,
 }
 
-/// The versions of `folder` on this PC, but for the one on the `other` side.
+/// The versions of `folder` that can stand there, but for the one on the `other`
+/// side.
 /// `named` says the folder with each, where several stand in one list.
 fn versions(
     page: &Entity<NewPatchPage>,
@@ -33,8 +34,7 @@ fn versions(
     other: Option<&Source>,
     named: bool,
 ) -> Vec<MenuItem> {
-    let here = folder.versions.iter().filter(|version| files_here(version));
-    let rows = here.filter_map(|version| {
+    let rows = folder.versions.iter().filter(|version| which.takes(version)).filter_map(|version| {
         let source = Source::Version { item: folder.id, build: version.build };
         if other == Some(&source) {
             return None;
@@ -77,7 +77,7 @@ impl NewPatchPage {
             let page = page.clone();
             move |window: &mut Window, cx: &mut App| page.update(cx, |page, cx| act(page, which, window, cx))
         };
-        if elsewhere.clone().any(|folder| folder.versions.iter().any(files_here)) {
+        if elsewhere.clone().any(|folder| folder.versions.iter().any(|version| which.takes(version))) {
             let name = if own.is_some() { "From another folder in UDM…" } else { "From a folder in UDM…" };
             let further = act(|page, which, _, cx| {
                 page.open = Some(Open { which, step: Step::Folders });
@@ -91,7 +91,7 @@ impl NewPatchPage {
             let list = act(|page, which, window, cx| page.browse(which, true, window, cx));
             items.push(MenuRow::new("A version file from somebody…", list).glyph(IconName::FileText).into());
         }
-        if this.can_swap() {
+        if this.can_swap(cx) {
             items.push(MenuItem::Line);
             let swap = act(|page, _, window, cx| page.swap(window, cx));
             items.push(MenuRow::new("Swap old and new", swap).glyph(IconName::ArrowLeftRight).into());

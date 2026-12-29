@@ -172,9 +172,15 @@ pub fn date_line(version: &VersionInfo, all: &[VersionInfo]) -> String {
     format!("{} {day}{}", date.kind.label(), time.unwrap_or_default())
 }
 
-/// Whether a patch can be made from or to it: its files are on this PC.
+/// Whether its files are on this PC, as for a patch that makes this version.
 pub fn files_here(version: &VersionInfo) -> bool {
     version.is_current || matches!(version.availability, Availability::Installed | Availability::Offline)
+}
+
+/// Whether a patch can start from it. The list of its files is enough for that,
+/// and it is on this PC if the version was compared with the folder.
+pub fn list_here(version: &VersionInfo) -> bool {
+    files_here(version) || version.download_bytes.is_some()
 }
 
 /// When a version was released, where that is more than a guess and nobody
@@ -184,10 +190,10 @@ fn released(version: &VersionInfo) -> Option<i64> {
     dispute(version).is_none().then(|| date.value.to_unix())
 }
 
-/// The version before the installed one that is still on this PC: the only older
-/// one, or the last one released of those whose release date is certain.
+/// The version before the installed one, for a patch from it: the only older one,
+/// or the last one released of those whose release date is certain.
 pub fn version_before(versions: &[VersionInfo]) -> Option<&VersionInfo> {
-    let older = |v: &&VersionInfo| matches!(v.relationship, Relationship::Older(_)) && !v.is_current && files_here(v);
+    let older = |v: &&VersionInfo| matches!(v.relationship, Relationship::Older(_)) && !v.is_current && list_here(v);
     let mut all = versions.iter().filter(older);
     match (all.next(), all.next()) {
         (only, None) => only,
@@ -392,7 +398,10 @@ mod tests {
         let before = |versions: &[VersionInfo]| version_before(versions).map(|version| version.build.0[0]);
         let here = Availability::Offline;
         assert_eq!(before(&[older(1, None, here)]), Some(1), "there is only one");
-        assert_eq!(before(&[older(1, None, Availability::NeedsDownload)]), None, "its files are not here");
+        let gone = older(1, None, Availability::Unavailable);
+        let listed = VersionInfo { download_bytes: Some(5), ..gone.clone() };
+        assert_eq!(before(&[gone]), None, "nobody knows what was in it");
+        assert_eq!(before(&[listed]), Some(1), "a patch can start from its list");
         assert_eq!(before(&[older(1, Some(3), here), older(2, Some(9), here), older(3, None, here)]), Some(2));
         assert_eq!(before(&[older(1, None, here), older(2, None, here)]), None, "nothing says which");
     }
