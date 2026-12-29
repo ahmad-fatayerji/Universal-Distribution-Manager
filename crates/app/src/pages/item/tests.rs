@@ -313,14 +313,14 @@ async fn how_many_versions_stay_is_chosen_in_the_menu(cx: &mut TestAppContext) {
     assert_ne!(kept(&app), RetentionPolicy::KeepAll);
     app.click(cx, "More actions");
     app.click(cx, "Keep previous versions");
-    app.click(cx, "All of them");
+    app.click_containing(cx, "All of them, ");
     assert_eq!(kept(&app), RetentionPolicy::KeepAll, "nothing can be lost by keeping more");
 
     // Keeping fewer can cost V1.3.9, so it is asked, and Enter does not agree.
     let fewer = |cx: &mut TestAppContext| {
         app.click(cx, "More actions");
         app.click(cx, "Keep previous versions");
-        app.click(cx, "Only the installed one");
+        app.click_containing(cx, "Only the installed one, ");
     };
     fewer(cx);
     app.press(cx, "enter");
@@ -328,6 +328,29 @@ async fn how_many_versions_stay_is_chosen_in_the_menu(cx: &mut TestAppContext) {
     fewer(cx);
     app.click(cx, "Keep fewer");
     assert_eq!(kept(&app), RetentionPolicy::LatestOnly);
+}
+
+#[gpui_kit::test]
+async fn one_person_is_followed_from_the_menu_with_the_keyboard_as_well(cx: &mut TestAppContext) {
+    let (app, id) = open_sized(cx, 0, ItemTab::Versions, 1000.0).await;
+    let mode = |app: &App| app.backend.item(id).expect("item").following.map(|following| following.mode);
+    app.click(cx, "More actions");
+    app.click(cx, "New versions from friends");
+    app.click(cx, "Back from New versions from friends");
+    assert!(app.shows(cx, "Open in Explorer"), "the entries before are back");
+    app.click(cx, "New versions from friends");
+    app.click(cx, "Alex");
+    app.press(cx, "left");
+    app.click(cx, "Alex");
+    // What replaces files without asking is asked about, and Enter does not agree.
+    app.click(cx, "Install them automatically…");
+    app.press(cx, "enter");
+    assert_ne!(mode(&app), Some(udm_api::FollowMode::Install));
+    app.click(cx, "More actions");
+    app.click(cx, "New versions from friends");
+    app.click(cx, "Alex");
+    app.click(cx, "Only show them");
+    assert!(!app.shows(cx, "Alex"), "a choice closes the menu");
 }
 
 #[gpui_kit::test]

@@ -161,7 +161,7 @@ impl VersionsTab {
         let data = self.data(cx);
         let versions = data.iter().flat_map(|data| &data.versions);
         let names = names_in_short(versions.filter(|version| self.shown().any(|build| build == version.build)));
-        let (hover, ring) = (t.row_hover(), t.focus_ring_inside());
+        let (hover, ring) = (t.hover, t.focus_ring_inside());
         div()
             .id("other-versions")
             .role(Role::Button)

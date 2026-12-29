@@ -163,7 +163,7 @@ impl VersionsTab {
                 )
             });
 
-        let (hover, ring) = (t.row_hover(), t.focus_ring_inside());
+        let (hover, ring) = (t.hover, t.focus_ring_inside());
         let line = div()
             .id(("version", key(build)))
             .role(Role::ListItem)

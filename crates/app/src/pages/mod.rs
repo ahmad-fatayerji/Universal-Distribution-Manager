@@ -9,4 +9,5 @@ pub mod friends;
 pub mod home;
 pub mod item;
 pub mod new_patch;
+pub mod offer;
 pub mod retention;

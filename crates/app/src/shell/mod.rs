@@ -232,6 +232,13 @@ impl Shell {
         self.arrived(window, cx);
     }
 
+    /// Goes on from a page that has done what it was for.
+    pub fn finish(&mut self, place: Place, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_dialogs(window, cx);
+        self.pages.finish(place, window, cx);
+        self.arrived(window, cx);
+    }
+
     /// At Home, the folder of the page left goes back into its row.
     fn come_home(&mut self, from: Option<CollectionId>, cx: &mut Context<Self>) {
         if let Some(View::Home(home)) = self.pages.view() {
@@ -307,6 +314,7 @@ impl Shell {
             Some(View::Home(home)) => home.update(cx, |home, cx| home.focus(window, cx)),
             Some(View::NewPatch(page)) => page.update(cx, |page, cx| page.focus(window, cx)),
             Some(View::ApplyPatch(page)) => page.update(cx, |page, cx| page.focus(window, cx)),
+            Some(View::Offer(page)) => page.update(cx, |page, cx| page.focus(window, cx)),
             _ => self.page_focus.focus(window, cx),
         }
     }
@@ -616,6 +624,9 @@ impl Render for Shell {
                 AnyView::from(folder.clone()).cached(StyleRefinement::default().size_full()).into_any_element()
             }
             View::NewPatch(page) => {
+                AnyView::from(page.clone()).cached(StyleRefinement::default().size_full()).into_any_element()
+            }
+            View::Offer(page) => {
                 AnyView::from(page.clone()).cached(StyleRefinement::default().size_full()).into_any_element()
             }
             View::ApplyPatch(page) => {

@@ -62,8 +62,7 @@ pub enum Place {
 }
 
 /// Whom the offer page is about.
-#[allow(dead_code)] // For the offer page, which is built next.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum OfferTo {
     Friend(DeviceId),
     Group(GroupId),
@@ -307,6 +306,12 @@ pub fn apply_patch(file: Option<PathBuf>, window: &mut Window, cx: &mut App) {
 /// The page before this one, or Home.
 pub fn back(window: &mut Window, cx: &mut App) {
     with_shell(window, cx, |shell, window, cx| shell.back(window, cx));
+}
+
+/// The page has done what it was for: goes to `place`, and the way back does not
+/// lead here again.
+pub fn finish(place: Place, window: &mut Window, cx: &mut App) {
+    with_shell(window, cx, move |shell, window, cx| shell.finish(place, window, cx));
 }
 
 /// The same kind of page for another folder, without lengthening the way back.

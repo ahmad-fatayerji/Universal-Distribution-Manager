@@ -9,6 +9,7 @@ use crate::pages::apply_patch::ApplyPatchPage;
 use crate::pages::home::HomePage;
 use crate::pages::item::ItemPage;
 use crate::pages::new_patch::NewPatchPage;
+use crate::pages::offer::OfferPage;
 use crate::panels::{ActivityPanel, PeoplePanel};
 
 /// How far back the way is remembered.
@@ -20,8 +21,8 @@ const KEPT: usize = 16;
 pub enum View {
     Home(Entity<HomePage>),
     Folder(Entity<ItemPage>),
-    /// Also in the place of the offer page, until that is built.
     NewPatch(Entity<NewPatchPage>),
+    Offer(Entity<OfferPage>),
     ApplyPatch(Entity<ApplyPatchPage>),
     Friends(Entity<PeoplePanel>),
     Activity(Entity<ActivityPanel>),
@@ -33,6 +34,7 @@ impl View {
             Self::Home(view) => view.clone().into(),
             Self::Folder(view) => view.clone().into(),
             Self::NewPatch(view) => view.clone().into(),
+            Self::Offer(view) => view.clone().into(),
             Self::ApplyPatch(view) => view.clone().into(),
             Self::Friends(view) => view.clone().into(),
             Self::Activity(view) => view.clone().into(),
@@ -49,6 +51,7 @@ impl View {
     pub fn job(&self, cx: &App) -> Option<JobId> {
         match self {
             Self::NewPatch(page) => page.read(cx).job(cx),
+            Self::Offer(page) => page.read(cx).job(cx),
             Self::ApplyPatch(page) => page.read(cx).job(cx),
             _ => None,
         }
@@ -70,7 +73,9 @@ impl View {
             Place::Home => Self::Home(cx.new(|cx| HomePage::new(window, cx))),
             Place::Folder { id, tab } => Self::Folder(cx.new(|cx| ItemPage::new(*id, *tab, window, cx))),
             Place::NewPatch(sides) => Self::NewPatch(cx.new(|cx| NewPatchPage::new(sides.clone(), window, cx))),
-            Place::Offer { .. } => Self::NewPatch(cx.new(|cx| NewPatchPage::new(PatchSides::default(), window, cx))),
+            Place::Offer { item, build, to } => {
+                Self::Offer(cx.new(|cx| OfferPage::new(*item, *build, *to, window, cx)))
+            }
             Place::ApplyPatch { file, folder } => {
                 Self::ApplyPatch(cx.new(|cx| ApplyPatchPage::new(file.clone(), folder.clone(), window, cx)))
             }
@@ -200,6 +205,17 @@ impl Pages {
     /// Goes to a place in the stead of the one shown.
     pub fn replace(&mut self, place: Place, window: &mut Window, cx: &mut App) {
         self.leave(None, cx);
+        self.show(place, true, window, cx);
+    }
+
+    /// Goes to a place from a page that has done what it was for. Earlier visits of
+    /// that place are what the way back began with.
+    pub fn finish(&mut self, place: Place, window: &mut Window, cx: &mut App) {
+        self.leave(None, cx);
+        let key = Key::of(&place);
+        if let Some(at) = self.back.iter().rposition(|earlier| Key::of(earlier) == key) {
+            self.back.truncate(at);
+        }
         self.show(place, true, window, cx);
     }
 

@@ -2,8 +2,8 @@
 //! words and buttons below it. The page keeps a [`crate::store::JobWatch`], so that
 //! no toast says the same, and reads the job from the store.
 
-use gpui_kit::App;
 use gpui_kit::component::button::Button;
+use gpui_kit::{App, SharedString};
 use udm_api::{JobInfo, JobState, Phase};
 
 use super::run::cancel_warning;
@@ -73,8 +73,9 @@ pub fn cancel_button(job: &JobInfo, cx: &App) -> Button {
 }
 
 /// The foot of a page while its job runs.
-pub fn foot(headline: &'static str, job: &JobInfo, cx: &App) -> Foot {
-    let foot = Foot::new(if is_paused(job) { "Paused" } else { headline }).line(words(job), cx);
+pub fn foot(headline: impl Into<SharedString>, job: &JobInfo, cx: &App) -> Foot {
+    let headline = if is_paused(job) { "Paused".into() } else { headline.into() };
+    let foot = Foot::new(headline).line(words(job), cx);
     let foot = match pause_button(job) {
         Some(pause) => foot.button(pause),
         None => foot,

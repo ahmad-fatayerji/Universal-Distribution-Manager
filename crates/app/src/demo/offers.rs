@@ -258,7 +258,7 @@ impl State {
         Ok(())
     }
 
-    /// Robin is one version behind, Alex has the same one.
+    /// Robin is one version behind and Sam two, Alex has the same one.
     pub(super) fn friend_versions(&self, item: CollectionId) -> Vec<FriendVersion> {
         let Ok(at) = self.index(item) else { return Vec::new() };
         let item = &self.items[at];
@@ -266,7 +266,7 @@ impl State {
             return Vec::new();
         }
         let Some(mine) = item.current() else { return Vec::new() };
-        let older = item.versions.iter().find(|version| version.title.as_deref() == Some("V1.4.0"));
+        let named = |title: &str| item.versions.iter().find(|version| version.title.as_deref() == Some(title));
         let entry = |who: u8, version: &VersionInfo, download_bytes| FriendVersion {
             who: seed::peer(who),
             version: version.label(),
@@ -274,7 +274,8 @@ impl State {
             download_bytes: Some(download_bytes),
         };
         let mut found = vec![entry(2, mine, 0)];
-        found.extend(older.map(|older| entry(1, older, 2 * GB + 100 * MB)));
+        found.extend(named("V1.4.0").map(|older| entry(1, older, 2 * GB + 100 * MB)));
+        found.extend(named("V1.3.9").map(|oldest| entry(3, oldest, 3 * GB + 600 * MB)));
         found
     }
 

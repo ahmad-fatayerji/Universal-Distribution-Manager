@@ -25,7 +25,7 @@ fn the_samples_hold_an_offer_from_robin_and_one_with_mixed_answers() {
     assert!(!offers[0].is_answered());
 
     let theirs = backend.friend_versions(meridian(&backend)).unwrap();
-    assert_eq!(theirs.len(), 2);
+    assert_eq!(theirs.len(), 3);
     assert!(DemoBackend::manual(DemoState::Empty).incoming_offers().unwrap().is_empty());
 }
 

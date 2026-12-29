@@ -104,7 +104,7 @@ fn named(version: &VersionInfo, room: &Room, page: &WeakEntity<ItemPage>, cx: &A
     let name = version_name(title.clone(), room).w_full().truncate().when(unknown, |name| name.text_color(t.fg_muted));
     let page = page.clone();
     let id = if version.is_current { "details-installed" } else { "details-next" };
-    let (hover, ring) = (t.row_hover(), t.focus_ring_inside());
+    let (hover, ring) = (t.hover, t.focus_ring_inside());
     // Not a button of the kit, which would give the name no width to fill.
     div()
         .id(id)
@@ -264,7 +264,7 @@ impl ItemPage {
         if other.kind != JobKind::CreatePatch {
             return Some(line.into_any_element());
         }
-        let hover = tokens(cx).row_hover();
+        let hover = tokens(cx).hover;
         let ring = tokens(cx).focus_ring_inside();
         let line = line
             .role(Role::Button)

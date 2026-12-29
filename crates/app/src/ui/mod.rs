@@ -66,7 +66,7 @@ pub use list::{OpenSelected, SelectNext, SelectPrevious, far_step, surface};
 #[allow(unused_imports)]
 pub use list::Row;
 pub use long_page::{assume_heights, reveal_line};
-pub use reveal::{fade_when_more, reveal_by};
+pub use reveal::{fade_ends, fade_when_more, reveal_by};
 pub use segmented::Segmented;
 pub use states::{EmptyState, ErrorNotice, FailureDetails, Notice, SkeletonRows, advice, failure_dialog};
 pub use status::Tone;

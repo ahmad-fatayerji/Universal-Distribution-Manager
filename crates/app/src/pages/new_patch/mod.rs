@@ -18,7 +18,8 @@ use udm_api::{
     Preset, Relationship, VersionInfo,
 };
 
-use self::model::{file_name, file_title, free_file, free_path, with_extension};
+pub(crate) use self::model::{file_name, free_path};
+use self::model::{file_title, free_file, with_extension};
 use self::picker::Open;
 use crate::flows::pick::{Pick, pick};
 use crate::flows::request::JobRequest;

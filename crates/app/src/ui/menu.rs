@@ -14,14 +14,17 @@ use gpui_kit::*;
 
 use crate::theme::{TextRole as _, dp, tokens};
 use crate::ui::room::Room;
-use crate::ui::{OpenSelected, SelectNext, SelectPrevious, far_step, icon, text_input};
+use crate::ui::{OpenSelected, SelectNext, SelectPrevious, fade_ends, far_step, icon, text_input};
 
 /// Choices from which a search field appears.
 const SEARCHED: usize = 9;
+/// How high a row is in a menu of things to do.
+const LOW: f32 = 40.0;
 /// What a menu leaves of the window's height: its own padding and 12 on each side.
 const AROUND: f32 = 40.0;
 
 type Act = Rc<dyn Fn(&mut Window, &mut App)>;
+type Entries = Rc<dyn Fn(&mut App) -> Vec<MenuItem>>;
 
 #[derive(Clone)]
 pub struct MenuRow {
@@ -32,11 +35,26 @@ pub struct MenuRow {
     off: bool,
     chosen: bool,
     act: Act,
+    leads: Option<Entries>,
 }
 
 impl MenuRow {
     pub fn new(name: impl Into<SharedString>, act: impl Fn(&mut Window, &mut App) + 'static) -> Self {
-        Self { glyph: None, name: name.into(), second: None, value: None, off: false, chosen: false, act: Rc::new(act) }
+        Self {
+            glyph: None,
+            name: name.into(),
+            second: None,
+            value: None,
+            off: false,
+            chosen: false,
+            act: Rc::new(act),
+            leads: None,
+        }
+    }
+
+    /// Leads to more entries, which take the place of these.
+    pub fn leading(name: impl Into<SharedString>, entries: impl Fn(&mut App) -> Vec<MenuItem> + 'static) -> Self {
+        Self { leads: Some(Rc::new(entries)), ..Self::new(name, |_, _| {}) }
     }
 
     #[cfg(test)]
@@ -94,6 +112,10 @@ impl From<MenuRow> for MenuItem {
 /// The open menu.
 struct MenuView {
     items: Vec<MenuItem>,
+    /// The rows that led to these entries, with what stood beside them.
+    from: Vec<(SharedString, Vec<MenuItem>)>,
+    /// Things to do in low rows, not one of several to choose.
+    commands: bool,
     search: Option<Entity<InputState>>,
     cursor: usize,
     /// The keyboard has been used, so the cursor is shown.
@@ -138,6 +160,11 @@ impl MenuView {
         cx.notify();
     }
 
+    fn marked_leads(&self, cx: &App) -> bool {
+        let marked = self.rows(cx).get(self.cursor).copied().filter(|_| self.keyboard);
+        marked.is_some_and(|at| matches!(&self.items[at], MenuItem::Row(row) if row.leads.is_some()))
+    }
+
     /// Enter: the row that the cursor is seen on.
     fn choose_marked(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.rows(cx).get(self.cursor) {
@@ -151,9 +178,52 @@ impl MenuView {
         if row.off {
             return;
         }
+        if let Some(entries) = row.leads.clone() {
+            let name = row.name.clone();
+            let items = entries(cx);
+            self.from.push((name, std::mem::replace(&mut self.items, items)));
+            return self.begin_again(cx);
+        }
         let act = row.act.clone();
         self.popover.update(cx, |popover, cx| popover.dismiss(window, cx));
         act(window, cx);
+    }
+
+    /// The entries that led to these.
+    fn go_back(&mut self, cx: &mut Context<Self>) {
+        if let Some((_, items)) = self.from.pop() {
+            self.items = items;
+            self.begin_again(cx);
+        }
+    }
+
+    fn begin_again(&mut self, cx: &mut Context<Self>) {
+        self.cursor = first(&self.items);
+        self.scroll.scroll_to_item(0);
+        cx.notify();
+    }
+
+    fn back_row(&self, name: SharedString, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = tokens(cx);
+        div()
+            .id("menu-back")
+            .role(Role::MenuItem)
+            .aria_label(format!("Back from {name}"))
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(dp(12.0))
+            .h(dp(LOW))
+            .mb(dp(4.0))
+            .px(dp(14.0))
+            .rounded(px(10.0))
+            .text_color(t.fg_muted)
+            .cursor_pointer()
+            .hover(move |s| s.bg(t.hover))
+            .on_click(cx.listener(|menu, _, _, cx| menu.go_back(cx)))
+            .child(icon(IconName::ArrowLeft, 16.0, t.fg_muted))
+            .child(div().truncate().child(name))
+            .test_support()
     }
 
     fn row(&self, at: usize, row: &MenuRow, chosen_by_key: bool, cx: &mut Context<Self>) -> AnyElement {
@@ -175,7 +245,11 @@ impl MenuView {
             .flex_none()
             .items_center()
             .gap(dp(12.0))
-            .min_h(dp(if row.second.is_some() { 56.0 } else { 52.0 }))
+            .min_h(dp(match row.second {
+                Some(_) => 56.0,
+                None if self.commands => LOW,
+                None => 52.0,
+            }))
             .px(dp(14.0))
             .rounded(px(10.0))
             .text_color(ink)
@@ -201,6 +275,7 @@ impl MenuView {
             .children(
                 row.value.clone().map(|value| div().flex_none().text_support().text_color(t.fg_muted).child(value)),
             )
+            .children(row.leads.is_some().then(|| icon(IconName::ChevronRight, 14.0, t.fg_muted)))
             .test_support()
             .into_any_element()
     }
@@ -221,6 +296,7 @@ impl Render for MenuView {
             })
             .collect();
         let many = self.search.is_some();
+        let above = if !self.from.is_empty() { LOW + 4.0 } else { 0.0 };
         div()
             .id("menu")
             .role(Role::Menu)
@@ -234,25 +310,47 @@ impl Render for MenuView {
             .on_action(cx.listener(|menu, _: &SelectPrevious, _, cx| menu.step(-1, cx)))
             .on_action(cx.listener(|menu, _: &SelectNext, _, cx| menu.step(1, cx)))
             .on_action(cx.listener(|menu, _: &OpenSelected, window, cx| menu.choose_marked(window, cx)))
-            .on_key_down(cx.listener(|menu, event: &KeyDownEvent, _, cx| {
+            .on_key_down(cx.listener(|menu, event: &KeyDownEvent, window, cx| {
+                let key = event.keystroke.key.as_str();
                 if let Some(step) = far_step(event) {
                     cx.stop_propagation();
                     menu.step(step, cx);
+                } else if key == "left" && !menu.from.is_empty() {
+                    cx.stop_propagation();
+                    menu.go_back(cx);
+                } else if key == "right" && menu.marked_leads(cx) {
+                    cx.stop_propagation();
+                    menu.choose_marked(window, cx);
                 }
             }))
+            .children(self.from.last().map(|(name, _)| self.back_row(name.clone(), cx)))
             .children(self.search.as_ref().map(|search| div().pb(dp(8.0)).child(text_input(search, "Search"))))
             .child(
                 div()
-                    .id("menu-rows")
-                    .flex()
-                    .flex_col()
-                    .max_h(dp(if many { 320.0 } else { height - AROUND }))
-                    .overflow_y_scroll()
-                    .track_scroll(&self.scroll)
-                    .children(lines),
+                    .relative()
+                    .child(
+                        div()
+                            .id("menu-rows")
+                            .flex()
+                            .flex_col()
+                            .max_h(dp(if many { 320.0 } else { height - AROUND - above }))
+                            .overflow_y_scroll()
+                            .track_scroll(&self.scroll)
+                            .children(lines),
+                    )
+                    .child(fade_ends(&self.scroll, t.surface_raised, 32.0)),
             )
             .test_support()
     }
+}
+
+/// Where the keyboard begins: at the one that holds now.
+fn first(items: &[MenuItem]) -> usize {
+    let rows = items.iter().filter_map(|item| match item {
+        MenuItem::Row(row) if !row.off => Some(row.chosen),
+        _ => None,
+    });
+    rows.enumerate().find(|(_, chosen)| *chosen).map_or(0, |(at, _)| at)
 }
 
 /// What a menu keeps while its trigger is on screen.
@@ -268,7 +366,19 @@ pub fn menu(
     window: &mut Window,
     cx: &mut App,
 ) -> Popover {
-    popover(id.into(), entries, |_, _, _| {}, window, cx).trigger(trigger)
+    popover(id.into(), false, entries, |_, _, _| {}, window, cx).trigger(trigger)
+}
+
+/// The same for many things to do with something: its rows are lower, and nobody
+/// has to search for one.
+pub fn commands(
+    id: impl Into<ElementId>,
+    trigger: Button,
+    entries: impl Fn(&mut App) -> Vec<MenuItem> + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) -> Popover {
+    popover(id.into(), true, entries, |_, _, _| {}, window, cx).trigger(trigger)
 }
 
 /// What a menu opens below that is no button itself, such as the name in a piece
@@ -304,11 +414,12 @@ pub fn menu_below(
     window: &mut Window,
     cx: &mut App,
 ) -> Popover {
-    popover(id.into(), entries, changed, window, cx).trigger(Below(what.into_any_element())).open(open)
+    popover(id.into(), false, entries, changed, window, cx).trigger(Below(what.into_any_element())).open(open)
 }
 
 fn popover(
     id: ElementId,
+    commands: bool,
     entries: impl Fn(&mut App) -> Vec<MenuItem> + 'static,
     changed: impl Fn(bool, &mut Window, &mut App) + 'static,
     window: &mut Window,
@@ -339,8 +450,8 @@ fn popover(
                 let popover = cx.entity();
                 let items = entries(cx);
                 let choices = items.iter().filter(|item| matches!(item, MenuItem::Row(_))).count();
-                let search =
-                    (choices >= SEARCHED).then(|| cx.new(|cx| InputState::new(window, cx).placeholder("Search")));
+                let search = (choices >= SEARCHED && !commands)
+                    .then(|| cx.new(|cx| InputState::new(window, cx).placeholder("Search")));
                 let focus = handle.clone();
                 let view = cx.new(|cx| {
                     let subscription = search.as_ref().map(|search| {
@@ -355,14 +466,11 @@ fn popover(
                             }
                         })
                     });
-                    // The keyboard begins at the one that holds now.
-                    let rows = items.iter().filter_map(|item| match item {
-                        MenuItem::Row(row) if !row.off => Some(row.chosen),
-                        _ => None,
-                    });
-                    let cursor = rows.enumerate().find(|(_, chosen)| *chosen).map_or(0, |(at, _)| at);
+                    let cursor = first(&items);
                     MenuView {
                         items,
+                        from: Vec::new(),
+                        commands,
                         search: search.clone(),
                         cursor,
                         keyboard: false,

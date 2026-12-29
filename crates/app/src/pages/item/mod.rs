@@ -13,7 +13,7 @@ mod versions;
 mod words;
 
 pub(crate) use versions::{date_line, files_here, version_before};
-pub(crate) use words::source_words;
+pub(crate) use words::{day, source_words};
 
 use std::sync::Arc;
 

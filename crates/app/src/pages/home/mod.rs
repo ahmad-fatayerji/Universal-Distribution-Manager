@@ -24,8 +24,8 @@ use crate::theme::{TextRole as _, dp, tokens};
 use crate::ui::folder::travel::{self, Homecoming, Rows};
 use crate::ui::room::{LIMIT, Room};
 use crate::ui::{
-    self, ErrorNotice, IconButton, OpenSelected, SelectNext, SelectPrevious, far_step, ghost_logo, main_button,
-    neutral_button, quiet_button, text_input,
+    self, ErrorNotice, IconButton, OpenSelected, SelectNext, SelectPrevious, fade_ends, far_step, ghost_logo,
+    main_button, neutral_button, quiet_button, text_input,
 };
 
 /// From this many folders on a magnifier is there; `Ctrl+F` works always.
@@ -492,24 +492,7 @@ impl HomePage {
         .track_scroll(&self.scroll)
         .size_full();
         let scroll = self.scroll.0.borrow().base_handle.clone();
-        let more = scroll.clone();
-        let background = tokens(cx).bg;
-        // While there is more below, the lower edge of the list fades.
-        let fade = canvas(
-            |_, _, _| {},
-            move |bounds, (), window, _| {
-                if more.max_offset().y + more.offset().y > px(1.0) {
-                    let edge = dp(32.0).to_pixels(window.rem_size());
-                    let edge = Bounds::new(point(bounds.left(), bounds.bottom() - edge), size(bounds.size.width, edge));
-                    let gradient = linear_gradient(
-                        180.0,
-                        linear_color_stop(background.opacity(0.0), 0.0),
-                        linear_color_stop(background, 1.0),
-                    );
-                    window.paint_quad(fill(edge, gradient));
-                }
-            },
-        );
-        div().relative().size_full().child(list).child(fade.absolute().inset_0()).child(Scrollbar::vertical(&scroll))
+        let fades = fade_ends(&scroll, tokens(cx).bg, 32.0);
+        div().relative().size_full().child(list).child(fades).child(Scrollbar::vertical(&scroll))
     }
 }

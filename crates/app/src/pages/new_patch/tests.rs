@@ -353,3 +353,14 @@ async fn whoever_has_the_old_version_is_one_click_away(cx: &mut TestAppContext) 
         None => assert!(fits.is_empty(), "{} fit and nobody was offered it", fits.len()),
     }
 }
+
+#[gpui_kit::test]
+async fn it_can_be_offered_instead_and_the_way_back_leads_here(cx: &mut TestAppContext) {
+    let app = App::open(cx, 900.0).await;
+    app.go(cx, both_versions(&app));
+    app.click(cx, "Offer to a friend…");
+    let (item, build) = app.version("V1.4.1");
+    assert_eq!(app.place(cx), Place::Offer { item, build: Some(build), to: None });
+    app.press(cx, "alt-left");
+    assert!(app.shows(cx, OLD) && app.shows(cx, NEW));
+}

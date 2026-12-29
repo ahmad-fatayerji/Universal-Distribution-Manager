@@ -46,6 +46,29 @@ pub fn fade_when_more(content: impl IntoElement) -> impl IntoElement {
     })
 }
 
+/// Lies over something that `scroll` moves and fades its ends into `ground` where
+/// it goes on, `height` high.
+pub fn fade_ends(scroll: &ScrollHandle, ground: Hsla, height: f32) -> impl IntoElement + use<> {
+    let scroll = scroll.clone();
+    let paint = move |bounds: Bounds<Pixels>, (): (), window: &mut Window, _: &mut App| {
+        let height = dp(height).to_pixels(window.rem_size()).min(bounds.size.height);
+        let mut fade = |top: Pixels, from: f32, to: f32| {
+            let edge = Bounds::new(point(bounds.left(), top), size(bounds.size.width, height));
+            let (from, to) = (ground.opacity(from), ground.opacity(to));
+            let colors = linear_gradient(180.0, linear_color_stop(from, 0.0), linear_color_stop(to, 1.0));
+            window.paint_quad(fill(edge, colors));
+        };
+        let (moved, all) = (-scroll.offset().y, scroll.max_offset().y);
+        if moved > px(1.0) {
+            fade(bounds.top(), 1.0, 0.0);
+        }
+        if all - moved > px(1.0) {
+            fade(bounds.bottom() - height, 0.0, 1.0);
+        }
+    };
+    canvas(|_, _, _| {}, paint).absolute().inset_0()
+}
+
 /// Calls `paint` with the bounds of the content and of what can be seen, in every
 /// frame in which the end of the content is hidden.
 fn when_more(
