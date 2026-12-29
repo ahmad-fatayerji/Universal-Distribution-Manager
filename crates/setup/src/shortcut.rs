@@ -95,7 +95,8 @@ mod tests {
         let (link, to) = (folder.path().join("UDM.lnk"), folder.path().join("udm.exe"));
         std::fs::write(&to, "a program").expect("written");
         write(&link, &to).expect("made");
-        assert_eq!(target(&link), Some(to));
+        // The shell writes a short name in the path (`RUNNER~1`) out.
+        assert!(target(&link).is_some_and(|read| crate::entries::same(&read, &to)));
         let (mut kind, mut how) = (APTTYPE::default(), APTTYPEQUALIFIER::default());
         // SAFETY: writes the two values. This thread has left COM again.
         unsafe { CoGetApartmentType(&mut kind, &mut how) }.expect("COM is still up");
