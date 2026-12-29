@@ -490,10 +490,11 @@ UDM can only capture what it replaces itself. A folder that a launcher or anothe
 Per item, off by default: **Keep a copy so that I can go back after another program changes it** (naming the program where it is known, such as Steam). With it, UDM stores all of the installed version once, and after that only what changed whenever another state is recorded. With add-ons, these are the base version's original files.
 
 - Before turning it on, say the most it can take and the free space of the drive that holds it. Refuse, with the numbers, if it does not fit. A later copy that does not fit leaves the older state as it is and says so.
-- The copy is made in the background by a task that can be paused and cancelled, runs at low priority, goes on after a restart, takes every block by its content, and waits while the launcher is updating the folder.
+- The copy is made in the background by a task that can be paused and cancelled, runs at low priority, goes on after a restart, takes every block by its content, and waits while the launcher is updating the folder or a running game holds a file.
 - Only what can really be restored is called available offline. Files replaced while the copy is made are not promised; what was complete before stays.
-- The version before the installed one stays while the option is on; the retention policy decides about the others.
+- The version that the installed one replaced stays while the option is on; the retention policy decides about the others.
 - A state that nobody recorded before the next update is not copied.
+- While a drive is not connected the copy says so and goes on by itself later.
 - Turning it off removes nothing at once; *Free up space* names the copy and removes it.
 
 Without the option nothing changes.
