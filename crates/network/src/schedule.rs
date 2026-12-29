@@ -80,6 +80,8 @@ struct PeerState {
     answered: usize,
     /// Not reachable at the moment, or not used any more.
     away: bool,
+    /// It said that it has something that was still needed.
+    useful: bool,
 }
 
 pub(crate) struct Schedule {
@@ -176,8 +178,8 @@ impl Schedule {
     }
 
     /// Records an answer that covers `covered` blobs, those in `asked` with one
-    /// bit each.
-    pub(crate) fn offer(&mut self, peer: usize, asked: &[u32], covered: usize, bitmap: &[u8]) {
+    /// bit each. Returns whether the peer has something, if that is news.
+    pub(crate) fn offer(&mut self, peer: usize, asked: &[u32], covered: usize, bitmap: &[u8]) -> bool {
         let bit = 1u64 << peer;
         let mut first = usize::MAX;
         for (i, &index) in asked.iter().enumerate() {
@@ -195,6 +197,7 @@ impl Schedule {
         state.sole_cursor = state.sole_cursor.min(first);
         state.answered += covered;
         state.away = false;
+        first != usize::MAX && !std::mem::replace(&mut state.useful, true)
     }
 
     /// Nobody waits for the answers of a peer that is away. When it is back it
@@ -469,6 +472,22 @@ mod tests {
         schedule.ask_again(0);
         answer(&mut schedule, 0, |_| true);
         assert_eq!(take(&mut schedule, 0, 100), [3]);
+    }
+
+    #[test]
+    fn a_peer_is_welcomed_once() {
+        let mut schedule = schedule(16, 2);
+        let mut offer = |peer, bits: u8| {
+            let (asked, covered) = schedule.ask(peer, 4);
+            schedule.offer(peer, &asked, covered, &[bits])
+        };
+        assert!(!offer(0, 0), "it has nothing");
+        assert!(offer(0, 0b10));
+        assert!(!offer(0, 0b1111), "claiming more and more is no news");
+        assert!(offer(1, 1), "another one is");
+        schedule.away(0);
+        let (asked, covered) = schedule.ask(0, 4);
+        assert!(!schedule.offer(0, &asked, covered, &[1]), "nor is coming back");
     }
 
     #[test]
