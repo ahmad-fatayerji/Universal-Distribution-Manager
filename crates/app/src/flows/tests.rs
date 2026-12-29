@@ -216,7 +216,7 @@ async fn an_install_that_is_refused_can_be_tried_again(cx: &mut TestAppContext) 
 async fn a_found_game_is_chosen_named_and_added_with_the_keyboard(cx: &mut TestAppContext) {
     let app = App::open(cx, 900.0).await;
     app.dialog(cx, Dialog::AddFolder { path: None });
-    app.click(cx, "Games found on this PC");
+    app.click(cx, "Games found on this PC…");
     // The list has the focus; the one that is added already is passed over.
     app.press(cx, "down");
     app.press(cx, "down");
@@ -251,7 +251,7 @@ async fn a_dropped_folder_is_named_and_can_be_taken_back(cx: &mut TestAppContext
     let app = App::open(cx, 900.0).await;
     app.dialog(cx, Dialog::AddFolder { path: None });
     assert!(app.is_disabled(cx, "Add"));
-    app.drop_on(cx, "Drop a folder or a file here", &["D:/Games/Tidewater"]);
+    app.drop_on(cx, "Choose a folder…", &["D:/Games/Tidewater"]);
     assert!(app.shows(cx, "Name"));
     assert!(!app.is_disabled(cx, "Add"));
     app.click(cx, "Choose something else");

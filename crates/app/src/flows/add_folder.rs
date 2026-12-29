@@ -4,6 +4,8 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+use gpui_kit::TestSupportExt as _;
+use gpui_kit::assets::IconName;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{InputEvent, InputState};
@@ -18,10 +20,12 @@ use super::parts::{muted, show_folder};
 use super::pick::{Pick, pick};
 use super::run::{Expected, JobRun, RunEvent};
 use crate::dialogs::{DialogView, close_button};
+use crate::nav::{self, Dialog};
 use crate::store::{perform, run_in};
 use crate::theme::{TextRole as _, dp, tokens};
+use crate::ui::room::Room;
 use crate::ui::{
-    ButtonExt as _, DropZone, ErrorNotice, FormField, IconButton, advice, answer_footer, dialog_body, link, text_input,
+    ButtonExt as _, ErrorNotice, FormField, IconButton, Tile, advice, answer_footer, dialog_body, text_input,
 };
 
 enum Stage {
@@ -229,28 +233,10 @@ impl AddFolderDialog {
         self._picking = Some(pick(what, None, window, cx, |dialog, path, window, cx| dialog.choose(path, window, cx)));
     }
 
-    /// Where to drop it, or what was chosen.
-    fn target(&self, cx: &mut Context<Self>) -> AnyElement {
+    /// The ways in, or what was chosen.
+    fn target(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(path) = &self.path else {
-            let dialog = cx.entity();
-            return DropZone::new("add-drop", "Drop a folder or a file here", move |paths, window, cx| {
-                if let Some(path) = paths.into_iter().next() {
-                    dialog.update(cx, |dialog, cx| dialog.choose(path, window, cx));
-                }
-            })
-            .action(
-                Button::new("add-choose-folder")
-                    .caption("Choose folder")
-                    .track_focus(&self.choose)
-                    .on_click(cx.listener(|dialog, _, window, cx| dialog.browse(Pick::Folder, window, cx))),
-            )
-            .action(
-                Button::new("add-choose-file")
-                    .ghost()
-                    .caption("Choose a file")
-                    .on_click(cx.listener(|dialog, _, window, cx| dialog.browse(Pick::AnyFile, window, cx))),
-            )
-            .into_any_element();
+            return self.ways(window, cx);
         };
         let text: SharedString = path.display().to_string().into();
         div()
@@ -270,14 +256,10 @@ impl AddFolderDialog {
                     .text_color(tokens(cx).fg_muted)
                     .child(text),
             )
-            .child(
-                IconButton::new("add-unchoose", gpui_kit::assets::IconName::X, "Choose something else")
-                    .small()
-                    .on_click({
-                        let dialog = cx.entity();
-                        move |_, window, cx| dialog.update(cx, |dialog, cx| dialog.unchoose(window, cx))
-                    }),
-            )
+            .child(IconButton::new("add-unchoose", IconName::X, "Choose something else").small().on_click({
+                let dialog = cx.entity();
+                move |_, window, cx| dialog.update(cx, |dialog, cx| dialog.unchoose(window, cx))
+            }))
             .into_any_element()
     }
 
@@ -309,24 +291,130 @@ impl AddFolderDialog {
         })
     }
 
-    /// The games that launchers know of, one click away.
-    fn games(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let games = self.games.clone().filter(|_| self.path.is_none())?;
-        if self.show_games {
-            return Some(games.into_any_element());
+    /// Every way to get a folder into the library.
+    fn ways(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        if let Some(games) = self.games.clone().filter(|_| self.show_games) {
+            return games.into_any_element();
         }
+        let room = Room::of(window);
         let dialog = cx.entity();
+        let folder = Way::new("add-choose-folder", IconName::Folder, "Choose a folder…")
+            .line("Or drop it on the window")
+            .focus(&self.choose);
+        let mut rows = vec![
+            folder.row(&room, browser(&dialog, false), cx),
+            Way::new("add-choose-file", IconName::File, "Choose a file…").row(&room, browser(&dialog, true), cx),
+        ];
+        if self.games.is_some() {
+            let dialog = dialog.clone();
+            let open = move |window: &mut Window, cx: &mut App| {
+                dialog.update(cx, |dialog, cx| {
+                    dialog.show_games = true;
+                    if let Some(games) = &dialog.games {
+                        games.read(cx).focus_handle(cx).focus(window, cx);
+                    }
+                    cx.notify();
+                })
+            };
+            let way = Way::new("add-games", IconName::Gamepad2, "Games found on this PC…");
+            rows.push(way.row(&room, open, cx));
+        }
+        rows.extend(offered(&room, cx));
+        let paste =
+            |window: &mut Window, cx: &mut App| nav::open_dialog(Dialog::AcceptInvitation { text: None }, window, cx);
+        let way = Way::new("add-paste", IconName::ClipboardPaste, "Paste invitation")
+            .line("From a friend, copied from a chat");
+        rows.push(way.row(&room, paste, cx));
+        div().flex().flex_col().gap(dp(2.0)).children(rows).into_any_element()
+    }
+}
+
+/// Opens the system's dialog for a folder, or for any file.
+fn browser(dialog: &Entity<AddFolderDialog>, file: bool) -> impl Fn(&mut Window, &mut App) + 'static {
+    let dialog = dialog.clone();
+    move |window, cx| {
+        let what = if file { Pick::AnyFile } else { Pick::Folder };
+        dialog.update(cx, |dialog, cx| dialog.browse(what, window, cx));
+    }
+}
+
+/// The folders others offer that are not in the library, and so have no row on
+/// Home.
+fn offered(room: &Room, cx: &App) -> Vec<AnyElement> {
+    let store = crate::app::store(cx);
+    let store = store.read(cx);
+    let offers = store.shared_items();
+    offers
+        .iter()
+        .filter(|offer| store.item(offer.collection).is_none())
+        .map(|offer| {
+            let id = offer.collection;
+            let from = crate::panels::people::audience_names(&offer.via);
+            // With several, none of them is known to be the one that counts.
+            let line = match offer.versions.as_slice() {
+                [one] => format!("{}, {from} offers it", one.label().title()),
+                _ => format!("{from} offers it"),
+            };
+            let get = move |window: &mut Window, cx: &mut App| {
+                nav::open_dialog(Dialog::LinkItem { collection: id }, window, cx)
+            };
+            Way::new(SharedString::from(format!("add-offer-{id}")), IconName::Users, offer.name.clone())
+                .line(line)
+                .row(room, get, cx)
+        })
+        .collect()
+}
+
+/// One row: a tile, what it does and perhaps a line about it.
+struct Way {
+    id: ElementId,
+    glyph: IconName,
+    name: SharedString,
+    line: Option<SharedString>,
+    focus: Option<FocusHandle>,
+}
+
+impl Way {
+    fn new(id: impl Into<ElementId>, glyph: IconName, name: impl Into<SharedString>) -> Self {
+        Self { id: id.into(), glyph, name: name.into(), line: None, focus: None }
+    }
+
+    fn line(mut self, line: impl Into<SharedString>) -> Self {
+        self.line = Some(line.into());
+        self
+    }
+
+    fn focus(mut self, focus: &FocusHandle) -> Self {
+        self.focus = Some(focus.clone().tab_stop(true));
+        self
+    }
+
+    fn row(self, room: &Room, act: impl Fn(&mut Window, &mut App) + 'static, cx: &App) -> AnyElement {
         let t = tokens(cx);
-        let open = link("add-games", "Games found on this PC", &t, move |_, window, cx| {
-            dialog.update(cx, |dialog, cx| {
-                dialog.show_games = true;
-                if let Some(games) = &dialog.games {
-                    games.read(cx).focus_handle(cx).focus(window, cx);
-                }
-                cx.notify();
-            })
-        });
-        Some(div().flex().text_support().child(open).into_any_element())
+        let (hover, ring) = (t.piece_hover, t.focus_ring_inside());
+        let row =
+            div()
+                .id(self.id)
+                .role(Role::Button)
+                .aria_label(self.name.clone())
+                .flex()
+                .items_center()
+                .gap(dp(16.0))
+                .min_h(dp(room.row))
+                .px(dp(8.0))
+                .rounded(px(10.0))
+                .cursor_pointer()
+                .hover(move |row| row.bg(hover))
+                .focus_visible(move |row| row.shadow(ring))
+                .on_click(move |_, window, cx| act(window, cx))
+                .child(Tile::new(self.glyph, room))
+                .child(div().flex_1().min_w_0().child(div().truncate().text_item_name().child(self.name)).children(
+                    self.line.map(|line| div().truncate().text_support().text_color(t.fg_muted).child(line)),
+                ));
+        match self.focus {
+            Some(focus) => row.track_focus(&focus).test_support().track_focus(&focus).into_any_element(),
+            None => row.focusable().tab_stop(true).test_support().into_any_element(),
+        }
     }
 }
 
@@ -432,7 +520,7 @@ impl DialogView for AddFolderDialog {
 }
 
 impl Render for AddFolderDialog {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if let Stage::Scanning { run, .. } = &self.stage {
             return dialog_body().child(run.clone()).into_any_element();
         }
@@ -445,9 +533,8 @@ impl Render for AddFolderDialog {
                     dialog.choose(path.clone(), window, cx);
                 }
             }))
-            .child(self.target(cx))
+            .child(self.target(window, cx))
             .when(self.path.is_some(), |body| body.children(self.chosen(cx)))
-            .children(self.games(cx))
             .into_any_element()
     }
 }
