@@ -14,9 +14,9 @@ use udm_core::{CollectionId, Manifest, RelPath, Result};
 use udm_integrations::{FolderWatcher, WatchEvent};
 
 use super::memory::OnDisk;
-use super::{ItemRecord, applied, content_changed, lookup, needs_recovery, notes, records, scan};
-use crate::Inner;
+use super::{ItemRecord, applied, changes, content_changed, lookup, needs_recovery, notes, records, scan};
 use crate::jobs::{self, Task};
+use crate::{Inner, keeping};
 
 /// Starts watching every item and compares each with what was installed.
 pub(crate) fn start(engine: &Arc<Inner>) -> Result<()> {
@@ -164,7 +164,29 @@ pub(super) fn note(engine: &Inner, item: &ItemRecord, found: &Manifest) -> Resul
         scan::recut(engine, item, &installed, found)?;
         set_on_disk(engine, item, OnDisk::Installed);
     } else {
+        let installation = &item.installation;
+        // What differs can change while the folder stays changed.
+        let mut news = false;
+        if let Some(applied) = installation.applied_build {
+            let differs = changes::between(&installed, found, &own);
+            news = notes::differs(engine, installation.id, applied).as_ref() != Some(&differs);
+            notes::set_differs(engine, installation.id, Some((applied, differs)));
+        }
+        let before = on_disk(engine, item);
         set_on_disk(engine, item, OnDisk::Changed(Some(found.build_id())));
+        if news && before == on_disk(engine, item) {
+            engine.emit(Event::ItemChanged(item.id()));
+        }
+    }
+    Ok(())
+}
+
+/// After add-ons were switched in a folder in which other files had changed:
+/// those are as they were, so the folder still is not what is recorded. `now` is
+/// what it holds.
+pub(crate) fn still_changed(engine: &Inner, id: CollectionId, now: &Manifest) -> Result<()> {
+    if let Some(item) = lookup(engine, id)? {
+        note(engine, &item, now)?;
     }
     Ok(())
 }
@@ -175,10 +197,17 @@ pub(super) fn set_on_disk(engine: &Inner, item: &ItemRecord, now: OnDisk) {
         return;
     }
     engine.items.with(item.id(), |memory| memory.on_disk = Some(now));
+    if now == OnDisk::Installed {
+        notes::set_differs(engine, item.installation.id, None);
+    }
     if let Some(applied) = item.installation.applied_build {
         notes::set_changed(engine, item.installation.id, applied, now != OnDisk::Installed);
     }
     content_changed(engine, item.id());
+    if now == OnDisk::Installed {
+        // A safety copy may have stopped at what was different.
+        keeping::copy::recorded(engine, item.id());
+    }
 }
 
 /// What the folder holds as far as is known, at first from the last run.

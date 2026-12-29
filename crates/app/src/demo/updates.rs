@@ -91,6 +91,7 @@ impl State {
             modified: ChangeList::default(),
             removed: ChangeList::default(),
             moved: ChangeList::default(),
+            not_restored: ChangeList::default(),
             dropped_packages: Vec::new(),
             conflicts: Vec::new(),
             blocked_by: blocked_by.into_iter().map(Into::into).collect(),

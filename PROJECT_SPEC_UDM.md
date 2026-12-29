@@ -253,6 +253,8 @@ For arbitrary projects, the sender-created collection identity plus recipient co
 
 Each collection defines tracked relative paths and exclusions. Exclusions cover appropriate local configuration, logs, caches, personal data and saves. Never send absolute paths, account credentials or private configuration merely because they are present in an installation.
 
+Many programs write settings, saves and logs into their own folder. When a folder differs from its installed version, say what differs, whether the launcher says that it has updated the program since, and suggest a few patterns to leave out for what the program seems to write for itself. Never suggest leaving out programs or libraries, and never apply a suggestion by itself.
+
 Excluded files never affect the BuildId. Changing the exclusions changes which files are tracked and can therefore change it. Make excluded files visible to the user and distinguish them from tracked files. Preview newly added, changed, removed and conflicting tracked files. Do not infer that differently sourced editions, executables or protected components are interchangeable. Reject incompatible targets or require a compatible authorized release; never attempt to modify licensing or security mechanisms.
 
 ### 4.4 Version information
@@ -487,6 +489,22 @@ The publisher need not send a reverse patch or have old bytes. The recipient alr
 
 When returning to V1, also preserve required V2-only data if the user intends to switch back later. An offline availability indicator must account for all target chunks/dependencies, not just the presence of a manifest.
 
+UDM can only capture what it replaces itself. A folder that a launcher or another program updates in place has already lost the old files when UDM learns of it, so keeping a previous or pinned version does not cover that case.
+
+#### Safety copy
+
+Per item, off by default: **Keep a copy so that I can go back after another program changes it** (naming the program where it is known, such as Steam). With it, UDM stores all of the installed version once, and after that only what changed whenever another state is recorded. With add-ons, these are the base version's original files.
+
+- Before turning it on, say the most it can take and the free space of the drive that holds it. Refuse, with the numbers, if it does not fit. A later copy that does not fit leaves the older state as it is and says so.
+- The copy is made in the background by a task that can be paused and cancelled, runs at low priority, goes on after a restart, takes every block by its content, and waits while the launcher is updating the folder or a running game holds a file.
+- Only what can really be restored is called available offline. Files replaced while the copy is made are not promised; what was complete before stays.
+- The version that the installed one replaced stays while the option is on; the retention policy decides about the others.
+- A state that nobody recorded before the next update is not copied.
+- While a drive is not connected the copy says so and goes on by itself later.
+- Turning it off removes nothing at once; *Free up space* names the copy and removes it.
+
+Without the option nothing changes.
+
 ### 8.3 Content-addressable storage
 
 - Use strong content hashes to identify immutable cached chunks.
@@ -506,7 +524,7 @@ Preserve metadata separately from bulk data. Delete exported/downloaded patch pa
 
 A publisher describes a release with a signed release record: version number and name, release date with its confidence, publication date, predecessors, publisher, channel, notes and BuildId. Predecessor links, not dates or publication order, establish order. The publisher confirms them. A record may have no known predecessor or, after a merge, several; histories may diverge and a collection may have several publishers.
 
-Keep version information independently of content: a build stays in the history after its old bytes are removed. A file list or release record is no promise that the version can be recovered; show availability from the data that is actually on this device or offered by reachable peers.
+Keep version information independently of content: a build stays in the history after its old bytes are removed. A version is called available offline only if every block is in the installed files or held in storage by something that lasts; data that cleanup or an unfinished download may drop does not count. A file list or release record is no promise that the version can be recovered; show availability from the data that is actually on this device or offered by reachable peers.
 
 For each version in the history the user can see its information, correct or annotate it, state how it relates to another, switch to it in either direction, keep or stop keeping it, and use it as the base of an offline patch.
 
@@ -546,7 +564,8 @@ The user reviews which files are included before anything is captured. Only the 
 Profile management is composition on top of the versioning, storage, planning and transaction components: **base version + enabled packages = an ordinary target version**. There is no second patching engine.
 
 - Enabling, disabling and switching use the normal plan, preview and recoverable transaction (section 7). Nothing changes on disk before the user applies the change.
-- Original files that a package replaces or removes are captured in the chunk store before the commit, even with *Latest only*, so returning to the original files works offline. Cleanup never removes them while the active profile still replaces or removes those files.
+- Original files that a package replaces or removes are captured in the chunk store before the commit, even with *Latest only*, so returning to the original files works offline. They are stored whole, also where another file of the folder has the same content, because a program may write over that file later. Cleanup never removes them while the active profile still replaces or removes those files.
+- If an original is gone or damaged all the same and nobody offers it, switching still works for every other file. The preview names the files that cannot be put back, which stay as they are, and says how to get them again, such as with the launcher's own check of the files. Damage inside stored data shows when it is read: that attempt changes nothing, and the next preview names the file.
 - An interrupted switch can be continued or restored like any other update. Edited files are reported as conflicts, not overwritten silently.
 - Reuse all unchanged content; small add-ons switch with minimal disk writes.
 - Block switching while the associated application holds affected files open.
@@ -557,6 +576,8 @@ Profile management is composition on top of the versioning, storage, planning an
 The installed base version and the active profile are recorded separately. When the base changes, check the enabled packages against the new base. Compatible ones stay enabled. The others, whatever the reason they cannot be applied, are switched off, remain stored, and are named in the preview and afterwards; they do not block the update. Never apply an old modification blindly.
 
 If another program, such as a launcher, updates the folder while a profile is active, files that came from packages must not silently become part of the recorded base version.
+
+What an add-on brought never becomes part of the base, also when its program has written over it since, such as its own settings file: when the folder is recorded as a new version, a file that only the add-on brought is left out of the version and a file that it replaced keeps the original there. The folder no longer counts as changed for such files. They stay as they are while the add-on stays on. Switching it off, or anything else that would replace or remove them, names them as changed and offers to keep copies. Making an add-on from the folder's current changes includes them.
 
 Matching and sharing always use the base version: a folder with an active profile still counts as having its base version, and only base files are offered to others.
 
@@ -929,6 +950,7 @@ Security-sensitive implementation details must be reviewed and tested before pro
 - [ ] Local capture of necessary rollback data before commit.
 - [ ] Offline V1 → V2 → V1 → V2 switching for retained versions.
 - [ ] Chunk store, reference accounting and safe garbage collection.
+- [ ] Optional safety copy of the installed version, to go back after another program updated the folder.
 - [ ] Version history with status labels, attributed relationships and contradiction refusal.
 - [ ] Persistent add-on packages with added, replaced and removed files, imported from a folder, a modified copy or an exported file without a duplicate installation.
 - [ ] Profiles composed into ordinary targets through the existing planner and transactions, with original-state recovery.

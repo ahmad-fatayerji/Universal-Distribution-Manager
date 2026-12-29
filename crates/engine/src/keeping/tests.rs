@@ -84,7 +84,14 @@ pub(crate) fn switch(t: &TestEngine, id: CollectionId, how: Switch) -> JobState 
             state: Vec::new(),
             updated: now_unix(),
         })?;
-        let change = Change { item: &item, transaction, new_base: &base, new_applied: &applied, keep_previous };
+        let change = Change {
+            item: &item,
+            transaction,
+            new_base: &base,
+            new_applied: &applied,
+            new_gave: &applied,
+            keep_previous,
+        };
         let store = engine.store()?;
         if let Some(originals) = originals {
             // Those that neither the folder nor the store has.
@@ -181,6 +188,7 @@ fn a_kept_version_returns_without_a_download_and_costs_only_what_differs() {
         transaction: TransactionId::new(),
         new_base: &base,
         new_applied: &base,
+        new_gave: &base,
         keep_previous: true,
     };
     let expected = extra_space(t.inner(), &change).unwrap();

@@ -82,12 +82,12 @@ fn set(settings: &mut Settings, key: &str, value: &str) -> udm_core::Result<()> 
             }
         }
         "app-channel" => {
-            settings.app_channel = match lower {
+            settings.app_channel = Some(match lower {
                 "stable" => Channel::Stable,
                 "development" => Channel::Development,
                 "nightly" => Channel::Nightly,
                 _ => return Err(wrong("stable, development or nightly")),
-            }
+            })
         }
         "notify-versions" => settings.notify_versions = switch(lower)?,
         "preset" => {
@@ -129,7 +129,7 @@ fn show(settings: &Settings) -> Result<Report, Failed> {
         ("relays", on(settings.use_relays)),
         ("relay", settings.custom_relay.clone().unwrap_or_else(|| "none".to_owned())),
         ("app-updates", lower(&settings.app_updates)),
-        ("app-channel", lower(&settings.app_channel)),
+        ("app-channel", settings.app_channel.map_or_else(|| "automatic".to_owned(), |channel| lower(&channel))),
         ("notify-versions", on(settings.notify_versions)),
         ("preset", preset.to_owned()),
         ("block-kib", settings.block_kib.to_string()),

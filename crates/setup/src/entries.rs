@@ -2,12 +2,15 @@
 //! it: the entry under installed apps, the shortcuts, the start at sign-in and
 //! the file types. Everything read here may have been written by anybody.
 
+use std::ffi::OsString;
 use std::fs;
-use std::os::windows::ffi::OsStrExt as _;
+use std::os::windows::ffi::{OsStrExt as _, OsStringExt as _};
 use std::path::{Path, PathBuf};
 
 use semver::Version;
 use udm_core::{Error, ErrorKind, Result};
+use windows::Win32::Storage::FileSystem::GetLongPathNameW;
+use windows::core::PCWSTR;
 
 use crate::places::Places;
 use crate::registry::{self, DEFAULT};
@@ -57,8 +60,34 @@ pub struct Found {
     pub version: Option<Version>,
 }
 
+/// `path` with the full names of its folders. Windows also knows most of them by
+/// a short one, as in `C:\PROGRA~1`, and writes the full one into shortcuts. What
+/// does not exist yet stays as it is.
+pub fn long(path: &Path) -> PathBuf {
+    if !path.as_os_str().to_string_lossy().contains('~') {
+        return path.to_owned();
+    }
+    let found = path.ancestors().find_map(|known| Some((known, long_name(known)?)));
+    match found {
+        // Joining nothing would add a separator to the end.
+        Some((known, full)) if known == path => full,
+        Some((known, full)) => full.join(path.strip_prefix(known).expect("an ancestor is a prefix")),
+        None => path.to_owned(),
+    }
+}
+
+/// As Windows has it on the disk, if it is there.
+fn long_name(path: &Path) -> Option<PathBuf> {
+    let name: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    // The longest path there can be, so asking once is enough.
+    let mut full = vec![0; 1 << 15];
+    // SAFETY: the name is zero-terminated, and the buffer is passed with its size.
+    let length = unsafe { GetLongPathNameW(PCWSTR(name.as_ptr()), Some(&mut full)) } as usize;
+    (1..full.len()).contains(&length).then(|| OsString::from_wide(&full[..length]).into())
+}
+
 fn parts(path: &Path) -> Vec<String> {
-    path.components().map(|part| part.as_os_str().to_string_lossy().to_lowercase()).collect()
+    long(path).components().map(|part| part.as_os_str().to_string_lossy().to_lowercase()).collect()
 }
 
 /// Whether two paths name the same folder, as Windows compares them.

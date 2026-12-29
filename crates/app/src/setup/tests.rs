@@ -364,9 +364,10 @@ fn the_command_line_of_a_setup() {
     let of = |arguments: &[&str]| parse(&arguments.iter().map(Into::into).collect::<Vec<_>>());
     assert_eq!(of(&[]), Arguments::default());
     assert_eq!(of(&["/s"]), Arguments { silent: true, ..Arguments::default() });
-    assert_eq!(of(&["--uninstall", "/S"]), Arguments { uninstall: true, silent: true, from: None });
+    assert_eq!(of(&["--uninstall", "/S"]), Arguments { uninstall: true, silent: true, ..Arguments::default() });
+    assert!(of(&["--uninstall", "/S", "--delete-data"]).delete_data);
     let copy = of(&["--uninstall", "--from", "D:/x"]);
-    assert_eq!(copy, Arguments { uninstall: true, silent: false, from: Some("D:/x".into()) });
+    assert_eq!(copy, Arguments { uninstall: true, from: Some("D:/x".into()), ..Arguments::default() });
     // A file that is opened is not an order to uninstall.
     assert!(!of(&["D:/--uninstall"]).uninstall);
 }

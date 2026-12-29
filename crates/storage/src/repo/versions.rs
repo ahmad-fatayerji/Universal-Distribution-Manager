@@ -381,11 +381,13 @@ impl Database {
         })
     }
 
-    /// Stops keeping a version and releases the chunks kept for it. The
-    /// version stays in the history.
+    /// Stops keeping a version and releases the chunks kept for it, also if it
+    /// was the safety copy. The version stays in the history.
     pub fn forget_kept_version(&self, collection: CollectionId, build: BuildId) -> Result<()> {
         self.write(|tx| {
             let query = "DELETE FROM kept WHERE collection = ?1 AND build = ?2";
+            execute(tx, query, params![collection.0.as_bytes(), build.0])?;
+            let query = "UPDATE collections SET copied = NULL WHERE id = ?1 AND copied = ?2";
             execute(tx, query, params![collection.0.as_bytes(), build.0])?;
             crate::store::delete_owner(tx, crate::Owner::Version { collection, build })
         })

@@ -95,7 +95,20 @@ pub trait Backend: Send + Sync + 'static {
     /// the user frees up space after [`Self::preview_cleanup`] has named it.
     /// Pinned versions stay.
     fn set_retention(&self, id: CollectionId, policy: RetentionPolicy) -> Result<()>;
+    /// Keeps a version whatever the retention setting says, or lets the setting
+    /// decide again. A pinned version is kept when this app replaces it. When
+    /// another program replaces files, it is only kept if the item has a safety
+    /// copy; a version of which files were lost that way is no longer shown as
+    /// pinned.
     fn set_version_pinned(&self, id: CollectionId, build: BuildId, pinned: bool) -> Result<()>;
+    /// What turning on the safety copy of an item would take now.
+    fn keep_copy_needs(&self, id: CollectionId) -> Result<CopyNeeds>;
+    /// "Keep a copy so that I can go back after another program changes it".
+    /// Off at the start. On: everything of the installed version is stored, in
+    /// a task in the background, and again whenever another state is recorded.
+    /// [`ErrorKind::InsufficientSpace`] if it does not fit. Turning it off
+    /// removes nothing; *Free up space* does.
+    fn set_keep_copy(&self, id: CollectionId, keep: bool) -> Result<()>;
     /// Deletes the kept files of one version, pinned or not. Its description
     /// stays in the history. Fails with [`ErrorKind::Busy`] for the installed
     /// version. Completes with [`JobOutcome::CleanedUp`].

@@ -6,6 +6,7 @@
 //! restart and is not in the database in `notes`.
 
 pub(crate) mod add;
+mod changes;
 mod memory;
 pub(crate) mod notes;
 pub(crate) mod observe;
@@ -19,7 +20,9 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use udm_api::{Event, FollowMode, Following, ItemDetail, ItemStatus, LibraryItem, RetentionPolicy};
+use udm_api::{
+    ChangeList, Event, FollowMode, Following, ItemDetail, ItemStatus, LibraryItem, LocalChanges, RetentionPolicy,
+};
 use udm_core::scope::ScopeMatcher;
 use udm_core::{BuildId, CollectionId, Error, ErrorKind, Manifest, RelPath, Result};
 use udm_storage::retention::RetentionPolicy as StoredRetention;
@@ -27,7 +30,7 @@ use udm_storage::{Collection, Installation, StoreUsage};
 
 pub(crate) use memory::{OnDisk, State};
 
-use crate::{Inner, jobs, packages, sharing, update, versions};
+use crate::{Inner, jobs, keeping, packages, sharing, update, versions};
 
 const PAGE: u32 = 500;
 
@@ -129,13 +132,15 @@ pub(crate) fn description_changed(engine: &Inner, id: CollectionId) {
 
 /// An item goes on under the id of a shared collection. Call right after the
 /// database changed, still holding the folder.
-pub(crate) fn identity_changed(engine: &Inner, old: CollectionId, new: CollectionId) {
+pub(crate) fn identity_changed(engine: &Arc<Inner>, old: CollectionId, new: CollectionId) {
     engine.items.rename(old, new);
     engine.jobs.collection_renamed(old, new);
     engine.items.forget_usage();
     engine.versions.forget_item(old);
     update::item_changed(engine, old);
     content_changed(engine, new);
+    keeping::copy::stop(engine, old);
+    keeping::copy::recorded(engine, new);
     engine.emit(Event::LibraryChanged);
 }
 
@@ -184,6 +189,29 @@ pub(crate) fn scanned(engine: &Inner, item: &ItemRecord, build: BuildId) -> Opti
 /// `None` until the first scan has finished.
 pub(crate) fn applied(engine: &Inner, item: &ItemRecord) -> Result<Option<Arc<Manifest>>> {
     stored(engine, item, item.installation.applied_build)
+}
+
+/// What the add-ons gave: [`applied`], except where their program had changed a
+/// file of theirs when the folder was last recorded.
+pub(crate) fn given(engine: &Inner, item: &ItemRecord) -> Result<Option<Arc<Manifest>>> {
+    let Some(applied) = item.installation.applied_build else { return Ok(None) };
+    match manifest(engine, item, given_build(engine, item, applied))? {
+        Some(gave) => Ok(Some(gave)),
+        None => stored(engine, item, Some(applied)),
+    }
+}
+
+/// The build of [`given`] for what is recorded as `applied`.
+pub(crate) fn given_build(engine: &Inner, item: &ItemRecord, applied: BuildId) -> BuildId {
+    notes::gave(engine, item.installation.id, applied).unwrap_or(applied)
+}
+
+/// Keeps what the add-ons `gave` for what is about to be recorded as `applied`.
+pub(crate) fn remember_given(engine: &Inner, item: &ItemRecord, applied: &Manifest, gave: &Manifest) -> Result<()> {
+    if gave.build_id() != applied.build_id() {
+        engine.db.put_manifest(gave)?;
+    }
+    notes::set_gave(engine, item.installation.id, applied.build_id(), gave.build_id())
 }
 
 /// The installed version without add-ons.
@@ -250,13 +278,15 @@ pub(crate) fn needs_recovery(engine: &Inner, item: &ItemRecord) -> bool {
 }
 
 /// The same for everybody else. Looking takes the folder for a moment, because
-/// it must not get in the way of an update that is just starting.
+/// it must not get in the way of an update that is just starting. Quiet work
+/// makes room for it, or an update that waits would not be shown as long as a
+/// large folder is read.
 pub(crate) fn waits_for_decision(engine: &Arc<Inner>, item: &ItemRecord) -> bool {
     if let Some(known) = engine.items.with(item.id(), |memory| memory.interrupted) {
         return known;
     }
-    // In use: it will be asked again when that has ended.
-    let Some(_hold) = jobs::hold(engine, item.root()) else { return false };
+    // Used by a job: it will be asked again when that has ended.
+    let Some(_hold) = jobs::take_over(engine, item.root()) else { return false };
     needs_recovery(engine, item)
 }
 
@@ -362,6 +392,7 @@ pub(crate) fn detail(engine: &Arc<Inner>, id: CollectionId) -> Result<ItemDetail
     Ok(ItemDetail {
         item: summary(engine, &item, &usage(engine))?,
         retention: retention_to_api(item.collection.retention),
+        copy: keeping::copy::state(engine, &item)?,
         versions: versions::list(engine, id)?,
         profiles: packages::profiles(engine, id)?,
         shared_with: sharing::audiences(engine, id)?,
@@ -370,7 +401,29 @@ pub(crate) fn detail(engine: &Arc<Inner>, id: CollectionId) -> Result<ItemDetail
             mode: if following.install { FollowMode::Install } else { FollowMode::Notify },
         }),
         last_checked: item.installation.last_check,
+        changes: local_changes(engine, &item),
     })
+}
+
+/// What the last comparison found, while the folder still counts as changed.
+fn local_changes(engine: &Inner, item: &ItemRecord) -> Option<LocalChanges> {
+    let applied = item.installation.applied_build?;
+    if observe::on_disk(engine, item) == OnDisk::Installed {
+        return None;
+    }
+    let found = notes::differs(engine, item.installation.id, applied)?;
+    Some(LocalChanges {
+        files: ChangeList { count: found.files, bytes: found.bytes, examples: found.examples },
+        leave_out: found.leave_out,
+        updated_by: changes::updated_by(engine, item),
+    })
+}
+
+/// Notes what the launcher has installed, as the version `base` is recorded.
+pub(crate) fn note_launcher(engine: &Inner, item: &ItemRecord, base: BuildId, afresh: bool) {
+    if let Some(number) = changes::launcher_build(engine, item) {
+        notes::set_launcher(engine, item.installation.id, base, number, afresh);
+    }
 }
 
 pub(crate) fn retention_to_api(policy: StoredRetention) -> RetentionPolicy {

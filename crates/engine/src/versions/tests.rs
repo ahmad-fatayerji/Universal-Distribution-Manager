@@ -5,8 +5,11 @@ use udm_api::{
 };
 use udm_core::testkit::{TEST_CHUNKING, Tree, random_bytes};
 use udm_core::version::{Field, MetadataSource, RelationBasis, VersionFact};
-use udm_core::{BuildId, CalendarDate, CollectionId, Confidence, DeviceId, ErrorKind, VersionClaim};
-use udm_storage::{Device, VersionEvent};
+use udm_core::{
+    BlobRef, BlobSink, BlobSource, BuildId, CalendarDate, CollectionId, Confidence, DeviceId, ErrorKind, TransactionId,
+    VersionClaim,
+};
+use udm_storage::{Device, Owner, VersionEvent};
 
 use crate::testing::{TestEngine, wait_for};
 
@@ -198,8 +201,7 @@ fn a_shared_item_without_a_folder_has_versions_and_kept_ones_are_available() {
     let (id, builds) = item(&t, &[1, 2]);
     // Version 1 as keeping would leave it: listed as kept, pinned.
     t.inner().db.keep_version(id, builds[0], true).unwrap();
-    let kept = version(&t, id, builds[0]);
-    assert!(kept.pinned);
+    assert!(!version(&t, id, builds[0]).pinned, "a pin does not keep files that are gone");
     // Only the file that both versions share is still on this computer.
     wait_for("the comparison", || (version(&t, id, builds[0]).availability == Availability::Unavailable).then_some(()));
 
@@ -322,4 +324,42 @@ fn what_can_be_offered_does_not_depend_on_what_is_remembered() {
         done.store(true, std::sync::atomic::Ordering::Relaxed);
         assert!(all.iter().all(|offered| *offered == [builds[0]]));
     });
+}
+
+#[test]
+fn what_can_be_collected_at_any_moment_is_not_shown_as_available() {
+    let t = TestEngine::new();
+    let (id, builds) = item(&t, &[1]);
+    let offered = tree(2);
+    let other = offer(&t, id, &offered, &[friend(&t, "Alex", 1, false)]);
+    let store = t.inner().store().unwrap().clone();
+    let blobs = offered.blobs(TEST_CHUNKING);
+    let chunks: Vec<BlobRef> = offered
+        .manifest(TEST_CHUNKING)
+        .files
+        .iter()
+        .flat_map(|file| &file.chunks)
+        .map(|chunk| BlobRef { hash: chunk.hash, len: chunk.len })
+        .collect();
+    let availability = || {
+        t.inner().versions.forget();
+        version(&t, id, other).availability
+    };
+    // Stored for nobody, as between a version being dropped and the next
+    // collection.
+    for chunk in &chunks {
+        store.put(chunk, &blobs.read(chunk).unwrap()).unwrap();
+    }
+    store.flush().unwrap();
+    assert_eq!(version(&t, id, other).download_bytes, Some(0));
+    assert_eq!(availability(), Availability::Unavailable);
+    // Held by a download that may be given up.
+    let transaction = TransactionId::new();
+    store.add_owner_blobs(Owner::Transaction(transaction), &chunks).unwrap();
+    assert_eq!(availability(), Availability::Unavailable);
+    // Kept for another item, which knows nothing of this one.
+    store.add_owner_blobs(Owner::Version { collection: CollectionId::new(), build: other }, &chunks).unwrap();
+    assert_eq!(availability(), Availability::Unavailable);
+    store.add_owner_blobs(Owner::Version { collection: id, build: builds[0] }, &chunks).unwrap();
+    assert_eq!(availability(), Availability::Offline);
 }

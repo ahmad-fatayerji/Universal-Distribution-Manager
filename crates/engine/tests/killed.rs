@@ -4,12 +4,13 @@
 
 mod updates_support;
 
+use std::collections::BTreeSet;
 use std::io::{BufRead, BufReader};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-use udm_api::{Availability, Backend, PackageSource, RecoveryAction, RetentionPolicy, UpdateSource};
+use udm_api::{Availability, Backend, CopyState, PackageSource, RecoveryAction, RetentionPolicy, UpdateSource};
 use udm_core::CollectionId;
 use udm_core::testkit::{Tree, random_bytes};
 use udm_engine::testing::{TestEngine, assert_folder, wait_for};
@@ -48,17 +49,40 @@ fn recorded(t: &TestEngine, id: CollectionId) -> Tree {
     tree
 }
 
-/// Goes from version to version and switches the add-on on and off, until it is
-/// killed.
-#[test]
-#[ignore = "started by the other test, which kills it"]
-fn the_app_that_is_killed() {
-    let Some(folder) = std::env::var_os(FOLDER).map(PathBuf::from) else { return };
+/// The app on the data of the other test, in the process that will be killed.
+fn at_work() -> Option<(TestEngine, PathBuf)> {
+    let folder = std::env::var_os(FOLDER).map(PathBuf::from)?;
     let t = TestEngine::with(|config| {
         config.background = false;
         config.data_dir = folder.join("data");
         config.cache_dir = folder.join("cache");
     });
+    Some((t, folder))
+}
+
+/// Starts a test in a process of its own, kills it soon after it says that it
+/// has started, and gives what it said by then.
+fn kill(test: &str, data: &Path, within: u32) -> Vec<String> {
+    let mut app = Command::new(std::env::current_exe().unwrap())
+        .args(["--ignored", "--exact", test, "--nocapture"])
+        .env(FOLDER, data)
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut lines = BufReader::new(app.stdout.take().unwrap()).lines().map_while(Result::ok);
+    assert!(lines.any(|line| line.contains(STARTED)), "it did not start");
+    std::thread::sleep(Duration::from_micros(chance(within).into()));
+    app.kill().unwrap();
+    app.wait().unwrap();
+    lines.collect()
+}
+
+/// Goes from version to version and switches the add-on on and off, until it is
+/// killed.
+#[test]
+#[ignore = "started by the other test, which kills it"]
+fn the_app_that_is_killed() {
+    let Some((t, _)) = at_work() else { return };
     let id = t.engine.library().unwrap()[0].id;
     let profile = t.engine.profiles(id).unwrap()[0].id;
     println!("{STARTED}");
@@ -88,18 +112,7 @@ fn killing_the_app_leaves_one_version_whole_and_all_others_within_reach() {
     let mut interrupted = 0;
     for round in 0..12 {
         t.engine.close();
-        let mut app = Command::new(std::env::current_exe().unwrap())
-            .args(["--ignored", "--exact", "the_app_that_is_killed", "--nocapture"])
-            .env(FOLDER, t.temp.path())
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let output = BufReader::new(app.stdout.take().unwrap());
-        assert!(output.lines().map_while(Result::ok).any(|line| line.contains(STARTED)), "it did not start");
-        std::thread::sleep(Duration::from_micros(chance(400_000).into()));
-        app.kill().unwrap();
-        app.wait().unwrap();
-
+        kill("the_app_that_is_killed", t.temp.path(), 400_000);
         t.reopen();
         wait_for("what the start found to do", || {
             t.engine.jobs().unwrap().iter().all(|job| !job.state.is_active()).then_some(())
@@ -129,5 +142,93 @@ fn killing_the_app_leaves_one_version_whole_and_all_others_within_reach() {
             install(&t, &shown);
         }
         assert_folder(&t.path("App"), &large(number));
+    }
+}
+
+/// What a launcher does. What is being read at that moment goes a little later.
+fn replace(folder: &Path, new: &Tree) {
+    wait_for("the folder to be empty", || {
+        let removed = std::fs::remove_dir_all(folder);
+        (removed.is_ok() || !folder.exists()).then_some(())
+    });
+    std::fs::create_dir_all(folder).unwrap();
+    new.write_to(folder);
+}
+
+const SAFE: &str = "safe: ";
+const GIVEN_UP: &str = "given up";
+
+/// Another program brings one version after the other, and each is copied, until
+/// all of this is killed. Now and then the copy is given up and made again.
+#[test]
+#[ignore = "started by the other test, which kills it"]
+fn the_app_that_is_killed_while_it_copies() {
+    let Some((t, folder)) = at_work() else { return };
+    let id = t.engine.library().unwrap()[0].id;
+    let folder = folder.join("folders/App");
+    println!("{STARTED}");
+    for number in (1..=VERSIONS).cycle().skip(chance(VERSIONS as u32) as usize) {
+        replace(&folder, &large(number));
+        t.done(t.engine.scan(id).unwrap());
+        // Not always to the end.
+        if chance(4) == 0 {
+            continue;
+        }
+        wait_for("the copy", || {
+            let CopyState::Complete(version) = t.engine.item(id).unwrap().copy else { return None };
+            (version.build == build(&large(number))).then_some(())
+        });
+        println!("{SAFE}{number}");
+        if chance(4) == 0 {
+            println!("{GIVEN_UP}");
+            t.engine.set_keep_copy(id, false).unwrap();
+            t.engine.preview_cleanup(Some(id)).unwrap();
+            t.done(t.engine.clean_up(Some(id)).unwrap());
+            t.engine.set_keep_copy(id, true).unwrap();
+        }
+    }
+}
+
+#[test]
+fn killing_the_app_costs_no_version_that_a_safety_copy_had_in_full() {
+    let mut t = TestEngine::new();
+    let folder = t.folder("App", &large(1));
+    let id = t.add(&folder);
+    t.engine.set_retention(id, RetentionPolicy::KeepAll).unwrap();
+    t.engine.set_keep_copy(id, true).unwrap();
+    let (mut safe, mut finished) = (BTreeSet::new(), 0);
+    for round in 0..12 {
+        t.engine.close();
+        for line in kill("the_app_that_is_killed_while_it_copies", t.temp.path(), 1_500_000) {
+            if let Some(number) = line.strip_prefix(SAFE) {
+                safe.insert(number.parse::<u64>().unwrap());
+                finished += 1;
+            } else if line == GIVEN_UP {
+                // From then on the others rely on the folder again.
+                safe.clear();
+            }
+        }
+        t.reopen();
+        // It may have been off at that moment.
+        t.engine.set_keep_copy(id, true).unwrap();
+        // Another program does the worst before anybody looks.
+        let other = Tree::new().file("app.exe", random_bytes(5_000 + round, 9_000));
+        replace(&folder, &other);
+        t.done(t.engine.scan(id).unwrap());
+        wait_for("the copy", || {
+            let CopyState::Complete(version) = t.engine.item(id).unwrap().copy else { return None };
+            (version.build == build(&other)).then_some(())
+        });
+        let versions = t.engine.versions(id).unwrap();
+        for number in &safe {
+            let shown = versions.iter().find(|version| version.build == build(&large(*number))).unwrap();
+            assert_eq!(shown.availability, Availability::Offline, "round {round}: version {number} of {safe:?}");
+        }
+    }
+    println!("{finished} copies were finished in 12 rounds");
+    assert!(finished > 0);
+    for number in safe {
+        install(&t, &preview(&t, UpdateSource::Version { item: id, build: build(&large(number)) }));
+        assert_folder(&folder, &large(number));
     }
 }

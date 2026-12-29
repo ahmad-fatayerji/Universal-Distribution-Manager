@@ -3,10 +3,17 @@
 //! ```text
 //! udm-release-sign keygen <private-key-file>
 //! udm-release-sign public-key
+//! udm-release-sign check
 //! udm-release-sign pack <folder> <bundle>
 //! udm-release-sign sign <bundle> --version <semver> --out <folder>
-//!                  [--channel stable|beta|nightly] [--notes <file>] [--minimum <semver>]
+//!                  [--channel stable|beta] [--notes <file>] [--minimum <semver>]
+//! udm-release-sign verify <release file>
 //! ```
+//!
+//! `UDM_RELEASE_PUBLIC_KEY` holds the public keys that installations trust.
+//! `check` fails unless the private key fits one of them, and signs nothing.
+//! `verify` prints the channel and version of a signed description that one of
+//! them accepts.
 //!
 //! The private key is 64 hexadecimal digits, read from the environment variable
 //! `UDM_RELEASE_PRIVATE_KEY` or from the file named by
@@ -20,10 +27,11 @@ use std::process::ExitCode;
 use ed25519_dalek::SigningKey;
 use semver::Version;
 use udm_core::{ContentHash, Error, Result};
-use udm_updater::{Channel, ReleaseManifest, digest_file, pack, sign_manifest};
+use udm_updater::{Channel, ReleaseKeys, ReleaseManifest, digest_file, open_release, pack, seal_release};
 
 const KEY_VARIABLE: &str = "UDM_RELEASE_PRIVATE_KEY";
 const KEY_FILE_VARIABLE: &str = "UDM_RELEASE_PRIVATE_KEY_FILE";
+const PUBLIC_KEY_VARIABLE: &str = "UDM_RELEASE_PUBLIC_KEY";
 
 fn private_key() -> Result<SigningKey> {
     let text = match std::env::var(KEY_VARIABLE) {
@@ -53,6 +61,26 @@ fn keygen(path: &Path) -> Result<()> {
     Ok(())
 }
 
+/// The keys exactly as a build with this variable has them.
+fn trusted_keys() -> Result<ReleaseKeys> {
+    let keys = std::env::var(PUBLIC_KEY_VARIABLE).unwrap_or_default();
+    ReleaseKeys::parse(&keys).map_err(|_| Error::malformed(format!("{PUBLIC_KEY_VARIABLE} holds no valid key")))
+}
+
+fn check() -> Result<()> {
+    if trusted_keys()?.trusts(&private_key()?) {
+        return Ok(());
+    }
+    Err(Error::malformed(format!("the private key fits no public key in {PUBLIC_KEY_VARIABLE}")))
+}
+
+fn verify(file: &Path) -> Result<()> {
+    let bytes = fs::read(file).map_err(Error::io("could not read", file))?;
+    let manifest = open_release(&trusted_keys()?, &bytes)?.manifest;
+    println!("{} {}", manifest.channel.name(), manifest.version);
+    Ok(())
+}
+
 fn sign(bundle: &Path, options: &[String]) -> Result<()> {
     let (mut version, mut out, mut notes, mut minimum) = (None, None, String::new(), None);
     let mut channel = Channel::Stable;
@@ -65,10 +93,10 @@ fn sign(bundle: &Path, options: &[String]) -> Result<()> {
             "--out" => out = Some(PathBuf::from(value)),
             "--notes" => notes = fs::read_to_string(value).map_err(Error::io("could not read the notes", value))?,
             "--channel" => {
-                channel = [Channel::Stable, Channel::Beta, Channel::Nightly]
+                channel = [Channel::Stable, Channel::Beta]
                     .into_iter()
                     .find(|c| c.name() == value)
-                    .ok_or_else(|| Error::malformed("the channel is stable, beta or nightly"))?;
+                    .ok_or_else(|| Error::malformed("the channel is stable or beta"))?;
             }
             other => return Err(Error::malformed(format!("unknown option {other}"))),
         }
@@ -78,13 +106,10 @@ fn sign(bundle: &Path, options: &[String]) -> Result<()> {
     };
     let mut manifest = ReleaseManifest::new(version, channel, notes, digest_file(bundle)?);
     manifest.minimum_version = minimum;
-    let (bytes, signature) = sign_manifest(&manifest, &private_key()?)?;
+    let sealed = seal_release(&manifest, &private_key()?)?;
     fs::create_dir_all(&out).map_err(Error::io("could not create", &out))?;
-    for (name, content) in [(channel.manifest_name(), bytes), (channel.signature_name(), signature.into_bytes())] {
-        let path = out.join(name);
-        fs::write(&path, content).map_err(Error::io("could not write", &path))?;
-    }
-    Ok(())
+    let path = out.join(channel.file_name());
+    fs::write(&path, sealed).map_err(Error::io("could not write", &path))
 }
 
 fn run(arguments: &[String]) -> Result<()> {
@@ -94,13 +119,17 @@ fn run(arguments: &[String]) -> Result<()> {
             println!("{}", public_key(&private_key()?));
             Ok(())
         }
+        ["check"] => check(),
         ["pack", folder, bundle] => {
             let count = pack(Path::new(folder), Path::new(bundle))?;
             println!("packed {count} files");
             Ok(())
         }
         ["sign", bundle, ..] => sign(Path::new(bundle), &arguments[2..]),
-        _ => Err(Error::malformed("usage: udm-release-sign keygen|public-key|pack|sign (see docs/RELEASING.md)")),
+        ["verify", file] => verify(Path::new(file)),
+        _ => Err(Error::malformed(
+            "usage: udm-release-sign keygen|public-key|check|pack|sign|verify (see docs/RELEASING.md)",
+        )),
     }
 }
 

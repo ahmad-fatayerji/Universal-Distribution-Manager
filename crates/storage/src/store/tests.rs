@@ -27,7 +27,7 @@ pub(super) struct Fixture {
 }
 
 impl Fixture {
-    fn new() -> Self {
+    pub fn new() -> Self {
         Self::with_packs(pack::TARGET)
     }
 
@@ -231,7 +231,8 @@ fn collection_keeps_owned_and_new_chunks_and_compacts_packs() {
     let fresh = put(&*fixture.store, &random_bytes(101, 30_000));
     assert_eq!(fixture.collect().freed_bytes, 0);
 
-    let would_free = |released: &[Owner]| fixture.store.collectable_bytes(released, &OpContext::detached()).unwrap();
+    let would_free =
+        |released: &[Owner]| fixture.store.collectable_bytes(released, &[], &OpContext::detached()).unwrap();
     assert_eq!((would_free(&[]), would_free(&[old])), (Some(0), Some(300_000)));
     // Too little of the pack to be worth copying the rest.
     assert_eq!(would_free(&[Owner::Cache, Owner::Transaction(TransactionId::new())]), Some(0));
@@ -532,10 +533,10 @@ fn usage_says_what_each_thing_takes_and_what_removing_it_frees() {
     assert_eq!((of.packages[0].package, of.packages[0].stored_bytes), (package.id, 4_000));
     assert_eq!(of.profile_bytes, 8_000);
 
-    assert_eq!(store.freed_by_releasing(&[version(1)]).unwrap(), 1_000);
-    assert_eq!(store.freed_by_releasing(&[version(1), version(2)]).unwrap(), 3_000);
+    assert_eq!(store.freed_by_releasing(&[version(1)], &[]).unwrap(), 1_000);
+    assert_eq!(store.freed_by_releasing(&[version(1), version(2)], &[]).unwrap(), 3_000);
     let everything = [version(1), version(2), Owner::ProfileOriginals(collection), Owner::Package(package.id), work];
-    assert_eq!(store.freed_by_releasing(&everything).unwrap(), 19_000);
+    assert_eq!(store.freed_by_releasing(&everything, &[]).unwrap(), 19_000);
     everything.iter().for_each(|owner| store.release_owner(*owner).unwrap());
     // The add-on's content was split into chunks of its own.
     assert_eq!(fixture.collect().freed_bytes, 19_000 + pack::HEADER);

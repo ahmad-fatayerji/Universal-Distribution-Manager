@@ -216,6 +216,7 @@ fn a_patch_updates_a_folder_outside_the_library_and_registers_nothing() {
     assert_folder(&folder, &two.clone().file("own.txt", "kept"));
     assert!(t.engine.library().unwrap().is_empty());
     assert!(t.engine.interrupted_updates().unwrap().is_empty());
+    assert!(!folder.join(".udm").exists(), "nothing of the app stays behind");
 }
 
 #[test]

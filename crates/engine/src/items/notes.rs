@@ -1,6 +1,8 @@
 //! What has to be known about a folder at the next start and is not in the
 //! database: whether it differed from the installed version when it was last
-//! compared, and which files beside that version are the user's own.
+//! compared and how, which files beside that version are the user's own, what
+//! the add-ons gave where their program has changed a file of theirs since, and
+//! which build the launcher had when the version was recorded.
 //!
 //! Files of the user's own that lay in the folder when a version was installed
 //! are not a change of that version. Each folder has one small file. It is
@@ -19,6 +21,9 @@ use crate::{Inner, files};
 /// More own files than this are not remembered; the folder then counts as
 /// changed.
 const MAX_OWN_FILES: usize = 100_000;
+/// Only the installed state and the one being recorded matter; a few more cover
+/// updates that did not finish.
+const MAX_GIVEN: usize = 8;
 const MAX_BYTES: u64 = 64 * 1024 * 1024;
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -29,6 +34,23 @@ struct Notes {
     /// For the installed version and, while an update is being recorded, also
     /// for the next one.
     beside: Vec<Beside>,
+    /// Applied builds that hold changes a program made to files of add-ons, each
+    /// with what those add-ons gave.
+    gave: Vec<(BuildId, BuildId)>,
+    /// What the last comparison found different from this applied build.
+    differs: Option<(BuildId, Changes)>,
+    /// The launcher's build number when this base version was recorded.
+    launcher: Option<(BuildId, u64)>,
+}
+
+/// Files that are not as recorded.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct Changes {
+    pub files: u64,
+    pub bytes: u64,
+    pub examples: Vec<RelPath>,
+    /// Patterns that would leave out what the program writes for itself.
+    pub leave_out: Vec<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -79,6 +101,61 @@ pub(crate) fn own_files(engine: &Inner, installation: InstallationId, applied: B
         .into_iter()
         .find(|beside| beside.applied == applied)
         .map_or_else(HashSet::new, |beside| beside.files.into_iter().collect())
+}
+
+/// What the add-ons gave for this applied build, if it is something else.
+pub(super) fn gave(engine: &Inner, installation: InstallationId, applied: BuildId) -> Option<BuildId> {
+    read(engine, installation).gave.into_iter().find(|(build, _)| *build == applied).map(|(_, gave)| gave)
+}
+
+/// Call before `applied` is recorded.
+pub(super) fn set_gave(engine: &Inner, installation: InstallationId, applied: BuildId, gave: BuildId) -> Result<()> {
+    let mut notes = read(engine, installation);
+    let before = notes.gave.len();
+    notes.gave.retain(|(build, _)| *build != applied);
+    if gave == applied && notes.gave.len() == before {
+        return Ok(());
+    }
+    if gave != applied {
+        notes.gave.push((applied, gave));
+        let excess = notes.gave.len().saturating_sub(MAX_GIVEN);
+        notes.gave.drain(..excess);
+    }
+    write(engine, installation, &notes)
+}
+
+/// What the last comparison with `applied` found different.
+pub(super) fn differs(engine: &Inner, installation: InstallationId, applied: BuildId) -> Option<Changes> {
+    read(engine, installation).differs.filter(|(build, _)| *build == applied).map(|(_, changes)| changes)
+}
+
+pub(super) fn set_differs(engine: &Inner, installation: InstallationId, differs: Option<(BuildId, Changes)>) {
+    let mut notes = read(engine, installation);
+    if notes.differs == differs {
+        return;
+    }
+    notes.differs = differs;
+    if let Err(error) = write(engine, installation, &notes) {
+        tracing::warn!(%error, "what differs in a folder is not remembered");
+    }
+}
+
+pub(super) fn launcher(engine: &Inner, installation: InstallationId, base: BuildId) -> Option<u64> {
+    read(engine, installation).launcher.filter(|(build, _)| *build == base).map(|(_, number)| number)
+}
+
+/// Notes the launcher's build for `base`. Unless it is to be `afresh`, what is
+/// known about that version stays: other add-ons do not record it anew.
+pub(super) fn set_launcher(engine: &Inner, installation: InstallationId, base: BuildId, number: u64, afresh: bool) {
+    let mut notes = read(engine, installation);
+    let known = notes.launcher.filter(|(build, _)| *build == base);
+    if known.is_some_and(|(_, was)| !afresh || was == number) {
+        return;
+    }
+    notes.launcher = Some((base, number));
+    if let Err(error) = write(engine, installation, &notes) {
+        tracing::warn!(%error, "the launcher's build of a folder is not remembered");
+    }
 }
 
 /// Whether the folder differed from `applied` when it was last compared.

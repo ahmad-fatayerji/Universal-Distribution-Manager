@@ -15,7 +15,7 @@ use udm_platform::FileStamp;
 use udm_storage::VersionEvent;
 
 use super::memory::OnDisk;
-use super::record::{Cause, NewState, base_from_scan, record_state};
+use super::record::{Cause, NewState, base_from_scan, record_state, still_given};
 use super::{ItemRecord, applied, base, check_usable, find, notes, observe, paths};
 use crate::jobs::{self, JobContext, JobSpec, Step};
 use crate::{Inner, keeping, now_unix, sharing, update};
@@ -135,6 +135,7 @@ fn record_within(
         // The user's own files beside a version do not make it another one.
         if observe::holds(installed, &found, &own) {
             recut(engine, item, installed, &found)?;
+            super::note_launcher(engine, item, build, true);
             let now = now_unix();
             engine.db.batch(|| {
                 engine.db.record_version(id, build, VersionEvent::Scanned, now)?;
@@ -145,10 +146,14 @@ fn record_within(
             return Ok(Recorded { changed: false, build });
         }
     }
+    let mut gave = found.clone();
     let base_manifest = match (profile, &installed) {
-        (Some(_), Some(installed)) => match base(engine, item)? {
-            Some(previous) => Arc::new(base_from_scan(&found, installed, &previous, scope)?),
-            None => found.clone(),
+        (Some(_), Some(_)) => match (base(engine, item)?, super::given(engine, item)?) {
+            (Some(previous), Some(before)) => {
+                gave = Arc::new(still_given(&found, &before, &previous)?);
+                Arc::new(base_from_scan(&found, &before, &previous, scope)?)
+            }
+            _ => found.clone(),
         },
         _ => found.clone(),
     };
@@ -163,6 +168,7 @@ fn record_within(
     drop(disk);
     job.ctx.check()?;
     let changed = installation.base_build != Some(build);
+    super::remember_given(engine, item, &found, &gave)?;
     let state = NewState { base: base_manifest, profile, applied: found };
     record_state(engine, id, &state, Cause::Scanned { claims }, in_batch)?;
     Ok(Recorded { changed, build })
@@ -238,8 +244,11 @@ pub(crate) fn check_files(engine: &Arc<Inner>, id: CollectionId) -> Result<JobId
             observe::set_on_disk(engine, &item, OnDisk::Installed);
         } else {
             observe::set_on_disk(engine, &item, OnDisk::Changed(None));
-            // A comparison after this job finds out what exactly is there.
-            engine.items.with(id, |memory| memory.stale = true);
+            // What exactly is there; this reads only what the check found
+            // different or what has changed since the last scan.
+            if let Err(error) = read_folder(engine, &item, &job.ctx) {
+                tracing::warn!(%error, "what differs in the folder is not known");
+            }
         }
         Ok(JobOutcome::Checked(CheckReport {
             checked_files: found.checked_files,

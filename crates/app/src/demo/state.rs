@@ -1,6 +1,6 @@
 //! The sample world: what it holds at the start and the lookups on it.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use udm_api::*;
@@ -33,6 +33,8 @@ pub struct State {
     pub(super) app_update: AppUpdateStatus,
     /// Left over from earlier work, until a cleanup.
     pub(super) temporary_bytes: u64,
+    /// Items with a safety copy.
+    pub(super) copies: HashSet<CollectionId>,
     /// Orders jobs started within the same instant, and numbers them.
     pub(super) clock: i64,
     /// Seconds of work until a followed friend offers something new.
@@ -78,10 +80,12 @@ impl State {
             settings: Settings { sharing_enabled: !empty, ..Settings::default() },
             app_update: AppUpdateStatus {
                 current: env!("CARGO_PKG_VERSION").into(),
+                early: false,
                 last_checked: Some(NOW - 3 * DAY),
                 state: AppUpdateState::UpToDate,
             },
             temporary_bytes: if empty { 0 } else { 620 * MB },
+            copies: HashSet::new(),
             clock: 0,
             offer_in: None,
             share_breaks: true,
@@ -327,6 +331,14 @@ impl State {
             active_job: job.map(|j| j.info.id),
             shared_with: item.audiences.len() as u32,
             ..item.info.clone()
+        }
+    }
+
+    /// A copy of the sample is complete as soon as it is asked for.
+    pub(super) fn copy_state(&self, item: &Item) -> CopyState {
+        match item.info.version.clone().filter(|_| self.copies.contains(&item.info.id)) {
+            Some(version) => CopyState::Complete(version),
+            None => CopyState::Off,
         }
     }
 

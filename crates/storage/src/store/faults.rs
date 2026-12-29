@@ -11,6 +11,7 @@ use udm_core::{BlobRef, BlobSink, BlobSource, ErrorKind, OpContext, TransactionI
 
 use super::tests::{Fixture, SMALL_PACK, put};
 use super::*;
+use crate::SafetyCopy;
 use crate::repo::rows;
 
 type Watcher = Box<dyn FnMut(&'static str) -> Result<()> + Send>;
@@ -24,8 +25,13 @@ pub(super) struct Probe {
 }
 
 impl Probe {
+    /// The watcher is taken out while it runs, so that what it does to the
+    /// store is not watched and cannot wait for itself.
     pub fn reached(&self, place: &'static str) -> Result<()> {
-        self.watcher.lock().as_mut().map_or(Ok(()), |watch| watch(place))
+        let Some(mut watch) = self.watcher.lock().take() else { return Ok(()) };
+        let result = watch(place);
+        self.watcher.lock().get_or_insert(watch);
+        result
     }
 
     pub fn saved(&self, pack: u32, length: u64) {
@@ -290,6 +296,7 @@ fn a_cut_or_vanished_pack_costs_only_what_was_in_it() {
 fn a_store_that_is_gone_for_good_can_be_started_over() {
     let fixture = Fixture::with_packs(SMALL_PACK);
     let data = random_bytes(1, 3_000);
+    let copied = fixture.copied_item();
     let old = put(&*fixture.store, &data);
     fixture.store.set_owner_blobs(Owner::Cache, &[old]).unwrap();
     let fresh = fixture.dir.path().join("fresh");
@@ -304,6 +311,8 @@ fn a_store_that_is_gone_for_good_can_be_started_over() {
     let store = ChunkStore::start_over(&fresh, &db).unwrap();
     assert_eq!(store.folder(), fresh);
     assert!(!store.contains(&old) && store.usage().unwrap() == StoreUsage::default());
+    let copy = SafetyCopy { keep: true, ..SafetyCopy::default() };
+    assert_eq!(db.safety_copy(copied).unwrap(), copy, "it is wanted, and to be made again");
     store.put(&old, &data).unwrap();
     store.set_owner_blobs(Owner::Cache, &[old]).unwrap();
     drop(store);
@@ -378,4 +387,26 @@ fn everything_at_once(count: usize) {
     assert_eq!(rounds.into_inner(), 6 * count as u64);
     fixture.collect();
     assert_eq!(store.total_bytes().unwrap(), 0, "nothing is owned any more");
+}
+
+#[test]
+fn what_a_collection_moves_is_not_taken_for_lost() {
+    let fixture = Fixture::with_packs(SMALL_PACK);
+    let store = &fixture.store;
+    let kept = put(&**store, &random_bytes(1, 3_000));
+    store.set_owner_blobs(Owner::Cache, &[kept]).unwrap();
+
+    // What copying a chunk does, between the two looks of `missing`.
+    let (db, folder) = (fixture.db.clone(), store.folder());
+    let mut moved = false;
+    store.probe.watch(move |place| {
+        if place == "packs listed" && !std::mem::replace(&mut moved, true) {
+            let (pack, length) = *pack::list(&folder).unwrap().last().unwrap();
+            let file = OpenOptions::new().write(true).open(pack::path(&folder, pack)).unwrap();
+            file.set_len(length + 4_000).unwrap();
+            db.write(|tx| execute(tx, "UPDATE blobs SET start = ?1", [length as i64])).unwrap();
+        }
+        Ok(())
+    });
+    assert_eq!(store.missing(vec![kept]).unwrap(), []);
 }

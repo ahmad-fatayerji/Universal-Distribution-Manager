@@ -97,6 +97,19 @@ impl Drop for Runs {
     }
 }
 
+/// The other name Windows has for `path`, where the drive keeps such names.
+fn short(path: &Path) -> Option<PathBuf> {
+    use std::os::windows::ffi::{OsStrExt as _, OsStringExt as _};
+    let name: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+    let mut found = [0; 1024];
+    // SAFETY: the name is zero-terminated, and the buffer is passed with its size.
+    let length = unsafe {
+        windows::Win32::Storage::FileSystem::GetShortPathNameW(windows::core::PCWSTR(name.as_ptr()), Some(&mut found))
+    } as usize;
+    let found: PathBuf = std::ffi::OsString::from_wide(&found[..length]).into();
+    (length > 0 && found != path).then_some(found)
+}
+
 /// `link` leads to `folder`.
 fn junction(link: &Path, folder: &Path) {
     let made = command("cmd").args(["/C", "mklink", "/J"]).arg(link).arg(folder).output().expect("made");
@@ -148,6 +161,45 @@ fn a_fresh_installation_writes_what_windows_needs() {
 }
 
 #[test]
+fn the_short_name_of_a_folder_means_the_same_one() {
+    let world = World::new();
+    let parent = world.root().join("A folder with a long name");
+    fs::create_dir(&parent).expect("made");
+    let Some(other) = short(&parent) else {
+        eprintln!("this drive keeps no short names");
+        return;
+    };
+    let (long, short) = (parent.join("UDM"), other.join("UDM"));
+    // Empty keys may stay: other programs keep theirs there as well.
+    let snapshot = || {
+        let mut all = world.snapshot();
+        all.retain(|name, _| !name.starts_with("registry ") || name.contains('['));
+        all
+    };
+    let before = snapshot();
+    for (installed, removed) in [(&short, &long), (&long, &short), (&short, &short)] {
+        put(&world, "1.0.0", &Choices { folder: installed.clone(), ..everything(&world) });
+        assert_eq!(value(&world, UNINSTALL, "InstallLocation").as_deref(), long.to_str());
+        assert_eq!(shortcut::target(&link(&world.places.desktop)), Some(long.join(APP)));
+        for folder in [&long, &short] {
+            assert_eq!(
+                current_choices(&world.places, folder),
+                Choices { folder: folder.clone(), ..everything(&world) }
+            );
+        }
+        uninstall(&world.places, removed, false, &OpContext::detached()).expect("removed");
+        assert_eq!(snapshot(), before);
+    }
+
+    // UDM's own data is recognised as well.
+    let data = &world.places.data[0].with_file_name("UDM and its data");
+    fs::create_dir_all(data).expect("made");
+    let places = Places { data: [data.clone(), data.clone()], ..world.places.clone() };
+    let inside = self::short(data).expect("as before").join("Programs");
+    assert_eq!(choose_folder(&places, &inside).expect_err("refused").kind(), ErrorKind::NotPossible);
+}
+
+#[test]
 fn every_option_can_be_chosen_and_taken_back() {
     let world = World::new();
     put(&world, "1.0.0", &everything(&world));
@@ -183,6 +235,17 @@ fn what_is_installed_is_told_apart() {
     // Files without an entry in Windows are an installation of unknown version.
     registry::remove_tree(&world.places.uninstall_key()).expect("removed");
     assert_eq!(detect(&world.places, &setup).state, State::Unknown);
+}
+
+#[test]
+fn early_versions_are_told_apart_by_their_number() {
+    let world = World::new();
+    put(&world, "0.1.0-beta.9", &defaults(&world));
+    for (setup, state) in [("0.1.0-beta.10", State::Older), ("0.1.0", State::Older), ("0.1.0-beta.2", State::Newer)] {
+        assert_eq!(detect(&world.places, &version(setup)).state, state, "{setup}");
+    }
+    put(&world, "0.1.0", &defaults(&world));
+    assert_eq!(detect(&world.places, &version("0.1.0-beta.10")).state, State::Newer);
 }
 
 #[test]
@@ -368,7 +431,12 @@ fn a_program_that_runs_is_never_touched() {
         assert_eq!(remove(&world, true).expect_err("open").kind(), ErrorKind::Busy, "{name}");
         assert_eq!(world.snapshot(), before, "{name}");
         drop(runs);
-        assert_eq!(busy(&world.places, folder, false), None, "{name}");
+        // Windows and virus scanners may hold the file a moment longer.
+        let until = Instant::now() + Duration::from_secs(10);
+        while busy(&world.places, folder, false).is_some() {
+            assert!(Instant::now() < until, "{name}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
     }
 }
 
@@ -838,22 +906,26 @@ fn a_folder_without_udm_is_not_emptied() {
     let error = uninstall(&world.places, &folder, false, &OpContext::detached()).expect_err("refused");
     assert_eq!(error.kind(), ErrorKind::NotFound);
     assert!(folder.join(HELPERS[0]).exists());
-    assert_eq!(silent_uninstall(&world.places, &folder, Duration::ZERO, &OpContext::detached()), Exit::BadFolder);
+    let exit = silent_uninstall(&world.places, &folder, true, Duration::ZERO, &OpContext::detached());
+    assert_eq!(exit, Exit::BadFolder);
 }
 
 #[test]
-fn silent_uninstall_keeps_the_data() {
+fn silent_uninstall_keeps_the_data_unless_told() {
     let world = World::new();
     put(&world, "1.0.0", &defaults(&world));
     with_data(&world);
     let open = hold(&world.places.program.join(APP));
     let ctx = OpContext::detached();
-    let exit = silent_uninstall(&world.places, &world.places.program, Duration::from_millis(100), &ctx);
+    let exit = silent_uninstall(&world.places, &world.places.program, false, Duration::from_millis(100), &ctx);
     assert_eq!(exit, Exit::StillOpen);
     drop(open);
-    assert_eq!(silent_uninstall(&world.places, &world.places.program, Duration::ZERO, &ctx), Exit::Done);
+    assert_eq!(silent_uninstall(&world.places, &world.places.program, false, Duration::ZERO, &ctx), Exit::Done);
     assert!(!world.places.program.exists());
     assert!(world.places.data.iter().all(|data| data.exists()));
+    put(&world, "1.0.0", &defaults(&world));
+    assert_eq!(silent_uninstall(&world.places, &world.places.program, true, Duration::ZERO, &ctx), Exit::Done);
+    assert!(world.places.data.iter().all(|data| !data.exists()));
 }
 
 #[test]

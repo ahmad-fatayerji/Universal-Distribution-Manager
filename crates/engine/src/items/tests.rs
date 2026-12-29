@@ -10,7 +10,7 @@ use udm_core::{BuildId, CollectionId, DeviceId, ErrorKind, Manifest, OpContext, 
 use udm_manifest::{CacheEntry, ScanCache, ScanOptions};
 use udm_storage::{Device, VersionEvent};
 
-use super::record::{Cause, NewState, base_from_scan, record_state};
+use super::record::{Cause, NewState, base_from_scan, record_state, still_given};
 use super::{add, find, notes, observe, scan};
 use crate::jobs::{self, JobSpec};
 use crate::keeping::tests::{Switch, switch};
@@ -311,7 +311,19 @@ fn a_folder_with_an_interrupted_update_waits_for_the_user() {
     fs::write(transaction.join("record"), "damaged").unwrap();
     assert!(udm_transactions::interrupted(&folder).map_or(true, |found| found.is_some()), "test setup");
     t.inner().items.with(id, |memory| memory.interrupted = None);
+    // Also while the folder is being read in the background.
+    let held = crate::jobs::hold(t.inner(), &folder).expect("free");
+    let reading = std::thread::spawn(move || {
+        let ctx = held.context();
+        crate::testing::wait_for("being asked to stop", || ctx.check().is_err().then_some(()));
+    });
     assert_eq!(t.item(id).status, ItemStatus::NeedsRecovery);
+    reading.join().unwrap();
+    // A safety copy waits with it.
+    t.engine.set_keep_copy(id, true).unwrap();
+    let why = udm_api::CopyBehind::NotMade;
+    assert_eq!(t.engine.item(id).unwrap().copy, udm_api::CopyState::Behind { complete: None, why });
+    assert!(t.engine.jobs().unwrap().iter().all(|job| job.kind != udm_api::JobKind::KeepCopy));
     let JobState::Failed(failure) = t.finish(t.engine.scan(id).unwrap()) else { panic!() };
     assert_eq!(failure.kind, ErrorKind::RecoveryRequired);
     // Nobody can finish or undo it, so there is nothing to wait for.
@@ -382,10 +394,26 @@ fn a_folder_changed_under_add_ons_keeps_their_originals_in_the_base() {
         Tree::new().file("replaced", "original").file("removed", "gone later").file("kept", "2").file("new", "n");
     assert_eq!(result, manifest(&expected));
 
-    // Where the folder no longer has the add-on's content, the folder counts.
-    let found = Tree::new().file("replaced", "patched by launcher").file("removed", "back").file("kept", "1");
+    // What a program wrote over the add-on's files is not the version's either.
+    // A file that an add-on removed and that is back is.
+    let found = Tree::new()
+        .file("replaced", "patched since")
+        .file("added", "its own settings")
+        .file("removed", "back")
+        .file("kept", "1");
     let result = base_from_scan(&manifest(&found), &manifest(&applied), &manifest(&base), &scope).unwrap();
-    assert_eq!(result, manifest(&found));
+    let expected = Tree::new().file("replaced", "original").file("removed", "back").file("kept", "1");
+    assert_eq!(result, manifest(&expected));
+
+    // What the add-ons still stand for: what they gave where the program changed
+    // it, not where the original is back or the file is gone.
+    let given = still_given(&manifest(&found), &manifest(&applied), &manifest(&base)).unwrap();
+    let expected =
+        Tree::new().file("replaced", "modded").file("added", "mod").file("removed", "back").file("kept", "1");
+    assert_eq!(given, manifest(&expected));
+    let found = Tree::new().file("replaced", "original").file("kept", "1");
+    let given = still_given(&manifest(&found), &manifest(&applied), &manifest(&base)).unwrap();
+    assert_eq!(given, manifest(&found));
 }
 
 #[test]
@@ -706,4 +734,50 @@ fn what_an_update_wrote_is_not_read_again() {
     assert!(read_files(&t).0 <= same);
     fs::write(folder.join("game.exe"), "VERSION 2").unwrap();
     assert_ne!(read_files(&t).1.build_id(), found.build_id());
+}
+
+#[test]
+fn what_differs_and_whether_steam_updated_the_program_is_told() {
+    let t = TestEngine::new();
+    let apps = t.path("Library").join("steamapps");
+    let folder = apps.join("common").join("Game");
+    fs::create_dir_all(&folder).unwrap();
+    let steam_has = |build: u32| {
+        let text = format!(
+            "\"AppState\" {{ \"appid\" \"10\" \"name\" \"The Game\" \"installdir\" \"Game\" \
+             \"StateFlags\" \"4\" \"buildid\" \"{build}\" }}"
+        );
+        fs::write(apps.join("appmanifest_10.acf"), text).unwrap();
+    };
+    steam_has(100);
+    game().file("users/save.dat", "1").file("users/settings.lua", "1").write_to(&folder);
+    let id = t.add(&folder);
+    let changes = || t.engine.item(id).unwrap().changes;
+    let compare = || observe::compare(t.inner(), id).unwrap();
+    assert!(changes().is_none());
+
+    fs::write(folder.join("users/save.dat"), "22").unwrap();
+    fs::write(folder.join("users/settings.lua"), "333").unwrap();
+    compare();
+    let told = changes().unwrap();
+    assert_eq!((told.files.count, told.files.bytes, told.updated_by), (2, 5, None));
+    assert_eq!(
+        told.files.examples.iter().map(RelPath::as_str).collect::<Vec<_>>(),
+        ["users/save.dat", "users/settings.lua"]
+    );
+    assert_eq!(told.leave_out, ["users/**"]);
+    assert!(t.engine.item(id).unwrap().item.status == ItemStatus::ChangedLocally, "nothing is left out by itself");
+
+    steam_has(101);
+    assert_eq!(changes().unwrap().updated_by.as_deref(), Some("Steam"));
+    // Recorded as a new version, nothing differs and Steam's build is this one.
+    scanned(&t, id);
+    assert!(changes().is_none());
+    fs::write(folder.join("users/save.dat"), "4444").unwrap();
+    compare();
+    assert_eq!(changes().unwrap().updated_by, None);
+    // As it was again.
+    fs::write(folder.join("users/save.dat"), "22").unwrap();
+    compare();
+    assert!(changes().is_none());
 }

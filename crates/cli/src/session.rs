@@ -1,14 +1,16 @@
 //! The engine as a command uses it: waiting for tasks, with progress and Ctrl+C.
 
+use std::cell::RefCell;
 use std::io::{IsTerminal, Write};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use udm_api::{Backend, JobId, JobInfo, JobOutcome, JobState, LiveProgress, Phase, format};
+use udm_api::{Backend, JobId, JobInfo, JobKind, JobOutcome, JobState, LiveProgress, Phase, format};
+use udm_core::CollectionId;
 
 use crate::report::{Failed, tell, write_line};
 
-const POLL: Duration = Duration::from_millis(20);
+pub const POLL: Duration = Duration::from_millis(20);
 const REDRAW: Duration = Duration::from_millis(200);
 
 pub struct Session {
@@ -16,6 +18,8 @@ pub struct Session {
     json: bool,
     /// Progress is drawn only where somebody watches.
     terminal: bool,
+    /// Items of which this command recorded what the folder holds now.
+    recorded: RefCell<Vec<CollectionId>>,
 }
 
 fn phase_words(phase: Phase) -> &'static str {
@@ -28,7 +32,7 @@ fn phase_words(phase: Phase) -> &'static str {
         Phase::Rebuilding => "Preparing files",
         Phase::Verifying => "Verifying",
         Phase::Installing => "Installing",
-        Phase::KeepingHistory => "Keeping the previous version",
+        Phase::KeepingHistory => "Keeping files",
         Phase::CleaningUp => "Cleaning up",
     }
 }
@@ -62,22 +66,61 @@ fn draw(text: &str) {
     let _ = stderr.write_all(text.as_bytes()).and_then(|()| stderr.flush());
 }
 
+/// Tasks with these change what is recorded about a folder.
+fn records(kind: JobKind) -> bool {
+    use JobKind::{Download, InstallPatch, Recovery, Scan, SwitchProfile, SwitchVersion};
+    matches!(kind, Scan | Download | InstallPatch | SwitchVersion | SwitchProfile | Recovery)
+}
+
+/// The line that shows how far a task is: when it was drawn and how wide.
+#[derive(Default)]
+pub struct ProgressLine(Option<(Instant, usize)>);
+
+impl ProgressLine {
+    pub fn show(&mut self, session: &Session, job: &JobInfo) {
+        if session.terminal
+            && let JobState::Running(live) = &job.state
+            && self.0.is_none_or(|(at, _)| at.elapsed() >= REDRAW)
+        {
+            let line = progress_line(live);
+            let width = self.0.map_or(0, |(_, width)| width);
+            draw(&format!("\r{line:<width$}"));
+            self.0 = Some((Instant::now(), line.chars().count()));
+        }
+    }
+
+    pub fn clear(&mut self) {
+        if let Some((_, width)) = self.0.take() {
+            draw(&format!("\r{:<width$}\r", ""));
+        }
+    }
+}
+
 impl Session {
     pub fn new(backend: Arc<dyn Backend>, json: bool) -> Self {
-        Self { backend, json, terminal: std::io::stderr().is_terminal() }
+        Self { backend, json, terminal: std::io::stderr().is_terminal(), recorded: RefCell::default() }
     }
 
     /// If an earlier run ended between changing a folder and writing that down,
     /// the engine makes up for it when it opens. Only then is what it says about
     /// the folder true.
     pub fn wait_for_earlier_work(&self) -> Result<(), Failed> {
-        while self.backend.jobs()?.iter().any(|job| job.state.is_active()) {
+        // A safety copy changes nothing in a folder and can take hours.
+        while self.backend.jobs()?.iter().any(|job| job.state.is_active() && job.kind != JobKind::KeepCopy) {
             if udm_platform::interrupted() {
                 return Err(Failed::Cancelled);
             }
             std::thread::sleep(POLL);
         }
         Ok(())
+    }
+
+    /// The items of which this command has recorded a new state, each once.
+    pub fn take_recorded(&self) -> Vec<CollectionId> {
+        let mut recorded = self.recorded.take();
+        recorded.sort_unstable();
+        recorded.dedup();
+        recorded
     }
 
     /// Something that has to be said before the result, such as the direction
@@ -110,36 +153,30 @@ impl Session {
     /// that it ends at a safe point.
     pub fn wait(&self, id: JobId) -> Result<JobOutcome, Failed> {
         let (mut told, mut asked_to_stop) = (false, false);
-        let mut drawn: Option<(Instant, usize)> = None;
-        let state = loop {
+        let mut line = ProgressLine::default();
+        let job = loop {
             let job = self.job(id)?;
             if !job.state.is_active() {
-                break job.state;
+                break job;
             }
             if udm_platform::interrupted() && !asked_to_stop {
                 if !told {
-                    tell(if drawn.is_some() { "\nStopping at a safe point…" } else { "Stopping at a safe point…" });
+                    line.clear();
+                    tell("Stopping at a safe point…");
                     told = true;
                 }
                 // Refused during a step that cannot be interrupted: ask again.
                 asked_to_stop = job.can_cancel && self.backend.cancel_job(id).is_ok();
             }
-            if self.terminal
-                && let JobState::Running(live) = &job.state
-                && drawn.is_none_or(|(at, _)| at.elapsed() >= REDRAW)
-            {
-                let line = progress_line(live);
-                let width = drawn.map_or(0, |(_, width)| width);
-                draw(&format!("\r{line:<width$}"));
-                drawn = Some((Instant::now(), line.chars().count()));
-            }
+            line.show(self, &job);
             std::thread::sleep(POLL);
         };
-        if let Some((_, width)) = drawn {
-            draw(&format!("\r{:<width$}\r", ""));
-        }
-        match state {
-            JobState::Completed(outcome) => Ok(outcome),
+        line.clear();
+        match job.state {
+            JobState::Completed(outcome) => {
+                self.recorded.borrow_mut().extend(job.collection.filter(|_| records(job.kind)));
+                Ok(outcome)
+            }
             JobState::Failed(failure) => Err(Failed::Job(failure)),
             _ => Err(Failed::Cancelled),
         }

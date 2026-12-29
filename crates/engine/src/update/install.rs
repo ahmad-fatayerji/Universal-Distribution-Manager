@@ -65,6 +65,7 @@ pub(super) fn install(engine: &Arc<Inner>, request: InstallRequest) -> Result<Jo
 struct Shown {
     /// The folder's part of the update, before and after.
     managed: BuildId,
+    files: BuildId,
     applied: BuildId,
     base: BuildId,
     profile: Option<ProfileId>,
@@ -76,6 +77,7 @@ impl Shown {
     fn of(prepared: &Prepared) -> Self {
         Self {
             managed: prepared.managed.build_id(),
+            files: prepared.target.files.build_id(),
             applied: prepared.target.applied.build_id(),
             base: prepared.target.base.build_id(),
             profile: prepared.target.profile,
@@ -256,6 +258,9 @@ fn begin(engine: &Inner, prepared: &Prepared, keep_previous: bool, downloads: bo
     // Also when nothing is missing any more: that is because it was downloaded.
     intent.has_downloads |= resumed.as_ref().is_some_and(|old| old.intent.has_downloads);
     let transaction = resumed.map_or_else(TransactionId::new, |old| old.transaction);
+    if let Some(item) = &target.item {
+        items::remember_given(engine, item, &target.applied, &target.composed)?;
+    }
     engine.db.batch(|| {
         engine.db.put_manifest(&target.base)?;
         engine.db.put_manifest(&target.applied)?;
@@ -284,14 +289,18 @@ fn abandon(engine: &Inner, prepared: &Prepared, transaction: TransactionId, inte
     match prepared.target.collection() {
         Some(id) if stuck => items::observe::job_finished(engine, Some(id)),
         Some(id) => intent::step_back(engine, id, transaction, prepared.target.base.build_id(), intent),
-        None if !stuck => finish_outside(engine, transaction),
+        None if !stuck => finish_outside(engine, transaction, root),
         None => {}
     }
 }
 
 /// An update of a folder outside the library has ended.
-pub(super) fn finish_outside(engine: &Inner, transaction: TransactionId) {
+pub(super) fn finish_outside(engine: &Inner, transaction: TransactionId, root: &Path) {
     intent::remove_outside(engine, transaction);
+    // Nothing of this app stays in a folder that is not its own.
+    if let Err(error) = udm_transactions::tidy(root) {
+        tracing::warn!(%error, "the work folder of an update stays");
+    }
     // Releases what it took from the store.
     engine.jobs.background.submit(Task::FreeSpace);
 }
@@ -338,6 +347,9 @@ pub(super) fn run(
             // The files are in place. What goes wrong from here on is tried
             // again before anything else is done with the folder.
             write_down(engine, id, &intent, done, job).inspect_err(|_| recovery::settle_later(engine, item))?;
+            if let Some(now) = &applied.now {
+                items::observe::still_changed(engine, id, now)?;
+            }
             let kept = settle(engine, id, transaction, &intent).unwrap_or_else(|error| {
                 tracing::error!(%error, "the kept versions could not be updated");
                 recovery::settle_later(engine, item);
@@ -347,12 +359,12 @@ pub(super) fn run(
             kept
         }
         None => {
-            finish_outside(engine, transaction);
+            finish_outside(engine, transaction, &prepared.target.root);
             false
         }
     };
     let needed: u64 = prepared.plan.needed_blobs().iter().map(|blob| u64::from(blob.len)).sum();
-    let full_size = target.applied.total_size();
+    let full_size = prepared.preview.full_size;
     Ok(InstallSummary {
         downloaded_bytes: download_bytes,
         reused_bytes: full_size.saturating_sub(needed),
@@ -395,6 +407,8 @@ struct Update<'a> {
 struct Applied {
     beside: Vec<RelPath>,
     serving: Option<ServingPaused>,
+    /// What the folder holds, if that is not what gets recorded.
+    now: Option<Manifest>,
 }
 
 impl Update<'_> {
@@ -428,14 +442,15 @@ impl Update<'_> {
                     item,
                     transaction,
                     new_base: &target.base,
-                    new_applied: &target.applied,
+                    new_applied: &target.files,
+                    new_gave: &target.composed,
                     keep_previous: request.keep_previous,
                 };
                 keeping::history_sink(engine, &change)?
             }
             None => None,
         };
-        sources::save_local_originals(needs, target, &landing(), &job.ctx)?;
+        sources::save_local_originals(needs, target, &folder.managed, &landing(), &job.ctx)?;
         job.step(2);
         intent.stage = Stage::Applying;
         let create = !target.root.is_dir();
@@ -456,7 +471,7 @@ impl Update<'_> {
             root: &target.root,
             installed: prepared.installed.as_deref(),
             base: &folder.managed,
-            target: &target.applied,
+            target: &target.files,
             plan: &prepared.plan,
             blobs: &blobs,
             history: history.as_deref(),
@@ -469,9 +484,12 @@ impl Update<'_> {
         let writing = Instant::now();
         let report = apply(update, &job.ctx)?;
         speeds::record(engine, speeds::Kind::Write, prepared.plan.stats.staging_bytes, writing.elapsed());
-        items::scan::remember_written(engine, &target.root, &target.applied, &report.verified);
+        items::scan::remember_written(engine, &target.root, &target.files, &report.verified);
         let installed = prepared.installed.as_deref();
-        Ok(Applied { beside: notes::beside(&folder.found, installed, &target.applied, &report.kept_copies), serving })
+        let beside = notes::beside(&folder.found, installed, &target.applied, &report.kept_copies);
+        let differs = target.files.build_id() != target.applied.build_id();
+        let now = differs.then(|| after(&folder, &target.files)).transpose()?;
+        Ok(Applied { beside, serving, now })
     }
 
     /// What the plan takes from the store belongs to the update from here on.
@@ -488,6 +506,15 @@ impl Update<'_> {
         }
         Err(Error::new(ErrorKind::MissingData, "some of the data is no longer there; check the update again"))
     }
+}
+
+/// The folder as a transaction leaves it: what the update is not responsible
+/// for as it was found, and the rest as written.
+fn after(folder: &Folder, written: &Manifest) -> Result<Manifest> {
+    let others = folder.found.files.iter().filter(|file| folder.managed.file(&file.path).is_none());
+    let mut files: Vec<_> = others.chain(&written.files).cloned().collect();
+    files.sort_unstable_by(|a, b| a.path.cmp(&b.path));
+    Manifest::new(written.chunking, files, written.empty_dirs.clone())
 }
 
 /// What the folder of an item holds after a transaction.

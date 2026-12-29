@@ -3,6 +3,7 @@
 mod support;
 
 use std::fs;
+use std::os::windows::fs::OpenOptionsExt as _;
 use std::process::Stdio;
 
 use serde_json::Value;
@@ -22,6 +23,13 @@ fn items_are_found_shown_renamed_and_forgotten() {
     assert_eq!(added["item"]["files"], 3);
     // Whatever games this computer has: the answer has its shape.
     assert!(computer.ok(&["discover"])["games"].is_array());
+
+    fs::write(game.join("settings.ini"), b"volume=5").unwrap();
+    computer.ok(&["check", "Game"]);
+    let differs = &computer.ok(&["show", "Game"])["changes"];
+    assert_eq!((differs["files"].as_u64(), differs["leaveOut"][0].as_str()), (Some(1), Some("settings.ini")));
+    assert!(differs["updatedBy"].is_null());
+    fs::remove_file(game.join("settings.ini")).unwrap();
 
     computer.ok(&["rename", "Game", "  Other Game "]);
     computer.expect(3, &["show", "Game"]);
@@ -77,6 +85,44 @@ fn versions_are_ordered_only_as_the_user_says_and_kept_as_asked() {
     computer.expect(6, &["version", "pin", "Game", "1.0"]);
     computer.ok(&["keep", "Game", "last:2"]);
     computer.expect(6, &["keep", "Game", "sometimes"]);
+}
+
+#[test]
+fn a_copy_lets_one_go_back_after_another_program_changed_the_files() {
+    let temp = tempfile::tempdir().unwrap();
+    let computer = Computer::new(temp.path().join("data"));
+    let game = temp.path().join("Game");
+    folder(&game, &old_version());
+    computer.ok(&["add", text(&game), "--name", "Game"]);
+    computer.ok(&["version", "set", "Game", "current", "--number", "1.0"]);
+    assert_eq!(computer.ok(&["keep", "Game"])["copy"]["state"], "off");
+    assert_eq!(computer.ok(&["keep", "Game", "--copy", "on"])["copy"]["state"], "complete");
+
+    fs::write(game.join("app.exe"), random_bytes(20, 40_000)).unwrap();
+    // The scan takes its copy along before the program ends.
+    computer.ok(&["scan", "Game"]);
+    assert_eq!(computer.ok(&["keep", "Game"])["copy"]["state"], "complete");
+    computer.ok(&["switch", "Game", "1.0", "--yes"]);
+    assert_folder(&game, &old_version());
+
+    computer.ok(&["keep", "Game", "--copy", "off"]);
+    let shown = computer.expect(5, &["clean-up", "Game"]);
+    assert_eq!(shown["removedCopies"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn no_command_waits_for_a_copy_that_waits_for_another_program() {
+    let temp = tempfile::tempdir().unwrap();
+    let computer = Computer::new(temp.path().join("data"));
+    let game = temp.path().join("Game");
+    folder(&game, &old_version());
+    computer.ok(&["add", text(&game), "--name", "Game"]);
+    let running = fs::OpenOptions::new().read(true).share_mode(0).open(game.join("app.exe")).unwrap();
+    assert_eq!(computer.ok(&["keep", "Game", "--copy", "on"])["copy"]["state"], "behind");
+    computer.ok(&["versions", "Game"]);
+    computer.ok(&["version", "pin", "Game", "current"]);
+    drop(running);
+    assert_eq!(computer.ok(&["keep", "Game", "--copy", "on"])["copy"]["state"], "complete");
 }
 
 fn find(computer: &Computer, number: &str) -> Value {

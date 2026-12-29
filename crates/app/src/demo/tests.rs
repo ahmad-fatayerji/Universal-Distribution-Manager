@@ -260,3 +260,13 @@ fn the_world_has_every_item_state_and_the_asked_for_alternatives() {
     let error = DemoBackend::manual(DemoState::Error).library().unwrap_err();
     assert_eq!(error.kind(), ErrorKind::Database);
 }
+
+#[test]
+fn a_changed_folder_says_what_differs() {
+    let demo = demo();
+    let changed = demo.library().unwrap().into_iter().find(|item| item.status == ItemStatus::ChangedLocally).unwrap();
+    let changes = demo.item(changed.id).unwrap().changes.unwrap();
+    assert_eq!((changes.files.count, changes.updated_by.as_deref()), (3, Some("Steam")));
+    let ready = demo.library().unwrap().into_iter().find(|item| item.status == ItemStatus::Ready).unwrap();
+    assert!(demo.item(ready.id).unwrap().changes.is_none());
+}

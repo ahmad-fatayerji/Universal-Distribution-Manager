@@ -13,6 +13,8 @@ use crate::args::{Command, ShareCommand};
 use crate::report::{Failed, Report};
 use crate::session::Session;
 
+pub use storage::finish_copies;
+
 pub fn run(session: &Session, command: Command) -> Result<Report, Failed> {
     match command {
         Command::List => library::list(session),
@@ -31,7 +33,7 @@ pub fn run(session: &Session, command: Command) -> Result<Report, Failed> {
         Command::Profile(command) => addons::profile(session, command),
         Command::Patch(command) => patch::run(session, command),
         Command::ExportList { item, output } => patch::export_list(session, &item, &output),
-        Command::Keep { item, policy } => storage::keep(session, &item, &policy),
+        Command::Keep { item, policy, copy } => storage::keep(session, &item, policy.as_deref(), copy),
         Command::Storage => storage::overview(session),
         Command::CleanUp { item, confirm } => storage::clean_up(session, item.as_deref(), confirm.yes),
         Command::Recover { id, finish, restore } => install::recover(session, id.as_deref(), finish, restore),

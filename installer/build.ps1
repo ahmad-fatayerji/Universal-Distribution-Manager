@@ -68,6 +68,9 @@ foreach ($name in 'udm.exe', 'udm-cli.exe', 'udm-updater.exe') {
     $text = [Text.Encoding]::GetEncoding(28591).GetString([IO.File]::ReadAllBytes((Join-Path $stage $name)))
     if ($text.Contains('UDM_SETUP_PLACES')) { throw "$name is a build for tests" }
     if ($text -match 'VCRUNTIME\d+\.dll') { throw "$name needs the Visual C++ runtime, which not every Windows has" }
+    # Without it an installation never updates itself, and shows no error.
+    $key = $env:UDM_RELEASE_PUBLIC_KEY
+    if ($key -and $name -ne 'udm-cli.exe' -and -not $text.Contains($key)) { throw "$name was built without the release key" }
 }
 
 $prefix = Join-Path $OutDir "udm-$version"

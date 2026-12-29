@@ -24,6 +24,9 @@ pub(crate) enum Task {
     Measure(CollectionId),
     /// See [`keeping::free_space`].
     FreeSpace,
+    /// Something was recorded about an item with a safety copy: see
+    /// [`keeping::copy::start`].
+    Copy(CollectionId),
     /// See [`app_update::look_if_due`] and [`sharing::look_again`].
     Daily,
 }
@@ -105,6 +108,7 @@ fn run(engine: &Arc<Inner>) {
         let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match task {
             Task::Compare(collection) => items::observe::compare(engine, collection).map(drop),
             Task::Measure(collection) => versions::measure::measure(engine, collection),
+            Task::Copy(collection) => keeping::copy::start(engine, collection),
             Task::Daily => {
                 sharing::look_again(engine);
                 app_update::look_if_due(engine)

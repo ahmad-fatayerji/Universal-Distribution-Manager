@@ -38,7 +38,7 @@ pub(super) fn on_open(engine: &Arc<Inner>) -> Result<()> {
         // The journal is all that is needed to go on; without one there is
         // nothing left to do.
         if record.root.is_dir() && matches!(interrupted(&record.root), Ok(None)) {
-            install::finish_outside(engine, record.id);
+            install::finish_outside(engine, record.id, &record.root);
         }
     }
     Ok(())
@@ -334,7 +334,7 @@ pub(super) fn resolve(engine: &Arc<Inner>, id: TransactionId, action: RecoveryAc
                         udm_transactions::resume(&record.root, &sources, None, &job.ctx)?;
                     }
                 }
-                install::finish_outside(engine, id);
+                install::finish_outside(engine, id, &record.root);
                 if let Some(added) = items::at(engine, &record.root)? {
                     finished(engine, added.id());
                 }
@@ -375,6 +375,7 @@ fn restore_item(engine: &Arc<Inner>, id: CollectionId, transaction: TransactionI
 fn finished(engine: &Inner, id: CollectionId) {
     items::observe::job_finished(engine, Some(id));
     items::content_changed(engine, id);
+    keeping::copy::recorded(engine, id);
     engine.jobs.background.submit(Task::Compare(id));
 }
 
@@ -449,11 +450,14 @@ fn continue_item(engine: &Arc<Inner>, id: CollectionId, transaction: Transaction
     let history: Option<Arc<dyn BlobSink>> = match (&pending, &lists) {
         _ if !journal.needs_history => None,
         (Some(pending), Some((base, applied))) => {
+            let build = items::given_build(engine, &item, pending.intent.applied);
+            let gave = items::manifest(engine, &item, build)?.unwrap_or_else(|| applied.clone());
             let change = keeping::Change {
                 item: &item,
                 transaction,
                 new_base: base,
                 new_applied: applied,
+                new_gave: &gave,
                 keep_previous: pending.intent.keep_previous,
             };
             keeping::history_sink(engine, &change)?

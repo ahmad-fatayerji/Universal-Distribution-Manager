@@ -183,6 +183,14 @@ fn by_interest(offers: &[(BuildId, Vec<Offer>)], kept: &[KeptVersion], known: &[
     builds.filter(|build| seen.insert(*build)).collect()
 }
 
+/// Whether files of a version are known to be neither in the folder nor stored.
+/// Then no pin can keep it.
+pub(crate) fn is_lost(engine: &Inner, item: &ItemRecord, build: BuildId) -> bool {
+    let from = measure::folder_content(engine, Some(item));
+    item.installation.base_build != Some(build)
+        && matches!(measure::known(engine, item.id(), from, build), Known::Measured(measured) if !measured.complete)
+}
+
 /// Every known version of an item, one per distinct content, newest first where
 /// the order is known and otherwise by the date shown. Works for shared items
 /// without a folder here.
@@ -198,7 +206,11 @@ pub(crate) fn list(engine: &Inner, id: CollectionId) -> Result<Vec<VersionInfo>>
     let offers = offers(engine, id)?;
     let kept = engine.db.kept_versions(id)?;
     let mut builds = by_interest(&offers, &kept, &known);
-    measure::measure_briefly(engine, id, item.as_ref(), &builds);
+    // The kept versions first: what is said about them must be known.
+    let is_kept = |build: &BuildId| kept.iter().any(|kept| kept.build == *build);
+    let (certain, others): (Vec<BuildId>, Vec<BuildId>) = builds.iter().copied().partition(is_kept);
+    let first = certain.len();
+    let looked_at = measure::measure_briefly(engine, id, item.as_ref(), &[certain, others].concat(), first);
     let from = measure::folder_content(engine, item.as_ref());
     if let Some(current) = current.filter(|current| !builds.contains(current)) {
         builds.push(current);
@@ -226,14 +238,14 @@ pub(crate) fn list(engine: &Inner, id: CollectionId) -> Result<Vec<VersionInfo>>
         let first_offer = offers.iter().map(|o| o.confirmed).min();
         let peers = offers.iter().map(|o| peer(engine, &mut peers_seen, o.device)).collect::<Result<Vec<_>>>()?;
         let is_current = current == Some(build);
-        let measured = measure::known(engine, id, from, build);
-        let is_here = match &measured {
-            Known::Measured(measured) => measured.complete,
-            Known::NoFileList => false,
-            // Until it has been compared, a kept version is taken to be
-            // complete: that is what keeping it is for.
-            Known::NotYet => kept.contains_key(&build),
+        let measured = match looked_at.get(&build) {
+            Some(Some(measured)) => Known::Measured(*measured),
+            Some(None) => Known::NoFileList,
+            None => measure::known(engine, id, from, build),
         };
+        // Until it has been compared, nothing is promised: a kept version can
+        // have lost files to a change that this app did not make.
+        let is_here = matches!(&measured, Known::Measured(measured) if measured.complete);
         let availability = if is_current && present {
             Availability::Installed
         } else if is_here {
@@ -257,7 +269,9 @@ pub(crate) fn list(engine: &Inner, id: CollectionId) -> Result<Vec<VersionInfo>>
             channel: channels.get(&build).copied(),
             peers,
             availability,
-            pinned: kept.get(&build).copied().unwrap_or(false),
+            // Files that another program replaced are not kept by a pin.
+            pinned: kept.get(&build).copied().unwrap_or(false)
+                && !matches!(&measured, Known::Measured(measured) if !measured.complete),
             full_size,
             file_count,
             kept_bytes: kept_bytes.get(&build).copied().unwrap_or(0),

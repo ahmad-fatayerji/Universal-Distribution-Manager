@@ -4,7 +4,7 @@ UDM is a Windows desktop tool, written in Rust, for updating, sharing and keepin
 
 ## How it works
 
-UDM is designed to read a folder and write down a list of its files and of the small blocks they are made of. To move that folder to another version, it compares this list with the list for the wanted version, reuses every block that is already on the computer and fetches only the missing ones, from an offline patch file or from a friend's computer. It builds the changed files next to the originals and checks them before replacing anything. Which version to use is always the user's choice: newer, older or simply different. Going back to a version that was kept, and switching add-ons (sets of changed files) on or off, work the same way.
+UDM is designed to read a folder and write down a list of its files and of the small blocks they are made of. To move that folder to another version, it compares this list with the list for the wanted version, reuses every block that is already on the computer and fetches only the missing ones, from an offline patch file or from a friend's computer. It builds the changed files next to the originals and checks them before replacing anything. Which version to use is always the user's choice: newer, older or simply different. Going back to a version that was kept, and switching add-ons (sets of changed files) on or off, work the same way. UDM keeps what it replaces itself; for a folder that another program updates in place, such as a game from Steam, a safety copy can be turned on per folder (off by default, `udm-cli keep NAME --copy on`).
 
 How much this saves depends on how much the two versions have in common. Encrypted or recompressed files may share very little. Patch files need no network at all; connecting two computers directly may need outside discovery and relay services, depending on their networks.
 
@@ -91,4 +91,4 @@ cargo test -p udm-core
 
 ## Licence
 
-No licence has been chosen yet.
+[MIT](LICENSE)

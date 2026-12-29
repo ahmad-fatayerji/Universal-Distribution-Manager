@@ -209,7 +209,7 @@ impl AppUpdate {
             .into_any_element()
     }
 
-    fn choices(settings: &Settings, cx: &App) -> [AnyElement; 2] {
+    fn choices(settings: &Settings, early: bool, cx: &App) -> [AnyElement; 2] {
         let policies = [
             (AppUpdatePolicy::Notify, "Tell me"),
             (AppUpdatePolicy::Download, "Download it"),
@@ -219,11 +219,13 @@ impl AppUpdate {
             change(cx, |settings| settings.app_updates = value)
         });
         let help = (settings.app_updates == AppUpdatePolicy::Download).then(|| "Installed when you quit UDM.".into());
-        // There are three channels, but only one question: stable versions, or
-        // what comes next as well.
-        let early = toggle("Get early versions", settings.app_channel != Channel::Stable, |on, _, cx| {
+        // There are three channels, but only one question: finished versions, or what
+        // comes next as well. Until somebody answers it, it is as the running version
+        // has it.
+        let follows = settings.app_channel.map_or(early, |channel| channel != Channel::Stable);
+        let early = toggle("Get early versions", follows, |on, _, cx| {
             let channel = if on { Channel::Development } else { Channel::Stable };
-            change(cx, |settings| settings.app_channel = channel)
+            change(cx, |settings| settings.app_channel = Some(channel))
         });
         let risk = "For trying out what comes next. Can be less reliable.";
         [
@@ -250,7 +252,7 @@ impl Render for AppUpdate {
         let mut content = vec![self.state_row(&status, cx)];
         // Without updates there is nothing to choose.
         if let Some(settings) = current(cx).filter(|_| status.state != AppUpdateState::NotConfigured) {
-            content.extend(Self::choices(&settings, cx));
+            content.extend(Self::choices(&settings, status.early, cx));
         }
         let failure = self.failure.clone().map(|(work, failure)| {
             let update = cx.entity().downgrade();

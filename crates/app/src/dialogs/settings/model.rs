@@ -236,6 +236,7 @@ mod tests {
             installed_bytes: 100,
             history_bytes: history,
             profile_bytes: 0,
+            copy_bytes: 0,
             logical_history_bytes: history * 10,
             kept_versions,
         };

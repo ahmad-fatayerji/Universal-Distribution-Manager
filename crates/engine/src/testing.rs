@@ -107,6 +107,11 @@ impl TestEngine {
         &self.engine.inner
     }
 
+    /// What safety copies take to be free on the drive with the kept versions.
+    pub fn limit_copy_space(&self, free: Option<u64>) {
+        *self.engine.inner.keeping.copies.free_space.lock() = free;
+    }
+
     /// A path for a folder of the test, not yet existing.
     pub fn path(&self, name: &str) -> PathBuf {
         self.temp.path().join("folders").join(name)

@@ -52,6 +52,11 @@ pub struct UpdatePreview {
     pub modified: ChangeList,
     pub removed: ChangeList,
     pub moved: ChangeList,
+    /// Files that a change of add-ons cannot put back as they were, because the
+    /// original is not on this device and nobody offers it. They stay as they
+    /// are, and all others are switched. A launcher's own check of the files is
+    /// the way to get them again.
+    pub not_restored: ChangeList,
     /// Add-ons of the active profile that do not fit the new version. They will
     /// be switched off and stay stored.
     pub dropped_packages: Vec<String>,

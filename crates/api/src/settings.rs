@@ -35,7 +35,11 @@ pub struct Settings {
     pub custom_relay: Option<String>,
 
     pub app_updates: AppUpdatePolicy,
-    pub app_channel: Channel,
+    /// Which versions of UDM itself are offered: `Stable` only finished ones,
+    /// anything else early versions too. `None` until the person chooses, and
+    /// then an early version of the app follows early ones and a finished one
+    /// does not ([`AppUpdateStatus::early`] says which it is).
+    pub app_channel: Option<Channel>,
 
     pub notify_versions: bool,
 
@@ -69,7 +73,7 @@ impl Default for Settings {
             use_relays: true,
             custom_relay: None,
             app_updates: AppUpdatePolicy::Notify,
-            app_channel: Channel::Stable,
+            app_channel: None,
             notify_versions: true,
             when_closed: WhenClosed::Tray,
             when_minimized: WhenMinimized::Taskbar,
@@ -140,6 +144,10 @@ pub struct AppUpdateStatus {
     pub current: String,
     pub last_checked: Option<UnixTime>,
     pub state: AppUpdateState,
+    /// Whether early versions are followed, as chosen or, without a choice, as
+    /// the running version has it. To change it, set [`Settings::app_channel`]
+    /// to `Some(Channel::Development)` or `Some(Channel::Stable)`.
+    pub early: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

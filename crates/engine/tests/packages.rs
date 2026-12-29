@@ -4,6 +4,7 @@
 mod updates_support;
 
 use std::fs;
+use std::path::Path;
 
 use udm_api::{Backend, ImportPackage, ItemStatus, PackageFit, PackageSource, ProfileInfo, UpdateSource};
 use udm_core::testkit::{Tree, random_bytes};
@@ -250,4 +251,201 @@ fn a_profile_in_use_by_an_update_cannot_be_deleted() {
             assert_folder(&t.path("App"), &version(1));
         }
     }
+}
+
+#[test]
+fn what_an_add_on_brought_never_becomes_part_of_the_game() {
+    let t = TestEngine::new();
+    let one = version(1);
+    let id = item(&t, &one);
+    let package = import(&t, id, "Extra", PackageSource::Folder(t.folder("overlay", &overlay())));
+    let with = t.engine.create_profile(id, "Modded", &[package]).unwrap();
+    switch(&t, id, Some(with));
+
+    // The add-on's program writes its own settings, and something writes over
+    // the file that it replaced. The game updates a file of its own.
+    let folder = t.path("App");
+    fs::write(folder.join("mods/extra.dat"), "my settings").unwrap();
+    fs::write(folder.join("app.exe"), "patched since").unwrap();
+    fs::write(folder.join("common.dat"), "new content").unwrap();
+    t.done(t.engine.scan(id).unwrap());
+    let expected = one.clone().file("common.dat", b"new content".to_vec());
+    assert_eq!(t.item(id).version.unwrap().build, build(&expected), "the version has neither of the two");
+    t.wait_status(id, &ItemStatus::Ready);
+    let now = modded(expected.clone())
+        .file("mods/extra.dat", b"my settings".to_vec())
+        .file("app.exe", b"patched since".to_vec());
+    assert!(!profile(&t, id, with).needs_apply, "there is nothing to apply");
+
+    // Switching the same add-on again leaves them.
+    switch(&t, id, Some(with));
+    assert_folder(&folder, &now);
+    t.wait_status(id, &ItemStatus::Ready);
+
+    // What is changed stays in an add-on that is made of the folder's changes.
+    let mine = import(&t, id, "Mine", PackageSource::CurrentChanges);
+    let info = t.engine.packages(id).unwrap().into_iter().find(|p| p.id == mine).unwrap();
+    assert_eq!((info.added, info.replaced, info.removed), (1, 1, 0));
+
+    // Switching off says what would be lost, and keeps it if asked to.
+    let off = preview(&t, UpdateSource::Profile { item: id, profile: None });
+    let asked: Vec<_> = off.conflicts.iter().map(|conflict| conflict.path.to_string()).collect();
+    assert_eq!(asked, ["app.exe", "mods/extra.dat"]);
+    let job = t.engine.install(request(&off, false, udm_api::ConflictChoice::Overwrite)).unwrap();
+    t.done(job);
+    assert_folder(&folder, &expected);
+    t.wait_status(id, &ItemStatus::Ready);
+}
+
+/// A version in which another file has the same content as the program, and an
+/// add-on that replaces the program.
+fn twins(t: &TestEngine) -> (Tree, CollectionId, ProfileId) {
+    let one = version(1).file("twin.dat", random_bytes(201, 12_000));
+    let id = item(t, &one);
+    let patched = Tree::new().file("app.exe", random_bytes(900, 12_000));
+    let package = import(t, id, "Program", PackageSource::Folder(t.folder("overlay", &patched)));
+    let with = t.engine.create_profile(id, "Modded", &[package]).unwrap();
+    (one, id, with)
+}
+
+#[test]
+fn an_original_is_whole_without_anything_else_that_is_in_the_folder() {
+    let t = TestEngine::new();
+    let (one, id, with) = twins(&t);
+    assert_eq!(one.0["app.exe"], one.0["twin.dat"], "test setup");
+    switch(&t, id, Some(with));
+    fs::write(t.path("App").join("twin.dat"), "written over by the program").unwrap();
+    // Nothing about the setting or a clean-up takes it away.
+    t.engine.set_retention(id, udm_api::RetentionPolicy::ListOnly).unwrap();
+    t.engine.preview_cleanup(None).unwrap();
+    t.done(t.engine.clean_up(None).unwrap());
+
+    let off = preview(&t, UpdateSource::Profile { item: id, profile: None });
+    assert_eq!((off.download_bytes, off.unavailable_bytes, off.not_restored.count), (0, 0, 0));
+    install(&t, &off);
+    assert_folder(&t.path("App"), &one.clone().file("twin.dat", b"written over by the program".to_vec()));
+}
+
+/// The files that hold the stored blocks.
+fn packs(folder: &Path, found: &mut Vec<std::path::PathBuf>) {
+    for entry in fs::read_dir(folder).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            packs(&path, found);
+        } else if path.extension().is_some_and(|ending| ending == "udmpack") {
+            found.push(path);
+        }
+    }
+}
+
+#[test]
+fn switching_off_works_for_all_other_files_when_an_original_is_damaged() {
+    let t = TestEngine::new();
+    let id = item(&t, &version(1));
+    let package = import(&t, id, "Extra", PackageSource::Folder(t.folder("overlay", &overlay())));
+    let with = t.engine.create_profile(id, "Modded", &[package]).unwrap();
+    switch(&t, id, Some(with));
+    let mut files = Vec::new();
+    packs(t.temp.path(), &mut files);
+    assert!(!files.is_empty());
+    for file in files {
+        let length = fs::metadata(&file).unwrap().len();
+        fs::write(&file, vec![0; usize::try_from(length).unwrap()]).unwrap();
+    }
+
+    // Reading it shows the damage; from then on it is known to be gone.
+    let off = preview(&t, UpdateSource::Profile { item: id, profile: None });
+    let job = t.engine.install(request(&off, false, udm_api::ConflictChoice::Stop)).unwrap();
+    failure(t.finish(job));
+    assert_folder(&t.path("App"), &modded(version(1)));
+
+    let off = preview(&t, UpdateSource::Profile { item: id, profile: None });
+    let left: Vec<_> = off.not_restored.examples.iter().map(ToString::to_string).collect();
+    assert_eq!(left, ["app.exe"]);
+    assert_eq!((off.not_restored.count, off.unavailable_bytes, off.removed.count), (1, 0, 1));
+    assert!(off.can_install(false));
+    install(&t, &off);
+    let kept = version(1).file("app.exe", overlay().0["app.exe"].clone());
+    assert_folder(&t.path("App"), &kept);
+    assert_eq!(t.item(id).active_profile, None);
+    t.wait_status(id, &ItemStatus::ChangedLocally);
+
+    // Once the launcher has put it back, all is as recorded.
+    version(1).write_to(&t.path("App"));
+    t.done(t.engine.scan(id).unwrap());
+    t.wait_status(id, &ItemStatus::Ready);
+    assert_eq!(t.item(id).version.unwrap().build, build(&version(1)));
+}
+
+/// The game with files that it writes itself.
+fn played() -> Tree {
+    version(1).file("users/save.dat", b"level 1".to_vec()).file("users/settings.lua", b"volume=5".to_vec())
+}
+
+#[test]
+fn switching_leaves_alone_what_the_game_wrote_in_its_own_folder() {
+    let t = TestEngine::new();
+    let one = played();
+    let id = item(&t, &one);
+    let package = import(&t, id, "Extra", PackageSource::Folder(t.folder("overlay", &overlay())));
+    let with = t.engine.create_profile(id, "Modded", &[package]).unwrap();
+    switch(&t, id, Some(with));
+
+    // A session: it saves, removes a file and writes a log. The old save is not
+    // kept anywhere.
+    let folder = t.path("App");
+    fs::write(folder.join("users/save.dat"), "level 7").unwrap();
+    fs::remove_file(folder.join("users/settings.lua")).unwrap();
+    fs::write(folder.join("users/log.txt"), "played").unwrap();
+    let mut now = played();
+    now.0.remove("users/settings.lua");
+    let now = now.file("users/save.dat", b"level 7".to_vec()).file("users/log.txt", b"played".to_vec());
+
+    for _ in 0..2 {
+        let off = preview(&t, UpdateSource::Profile { item: id, profile: None });
+        assert_eq!((off.added.count, off.modified.count, off.removed.count), (0, 1, 1));
+        assert_eq!((off.download_bytes, off.unavailable_bytes), (0, 0));
+        assert_eq!(off.full_size, off.modified.bytes, "it speaks of the add-on's files, not of the whole game");
+        assert!(off.conflicts.is_empty() && off.can_install(false));
+        install(&t, &off);
+        assert_folder(&folder, &now);
+        // What the game wrote still differs from the version.
+        t.wait_status(id, &ItemStatus::ChangedLocally);
+        let differs = t.engine.item(id).unwrap().changes.unwrap().files;
+        let names: Vec<_> = differs.examples.iter().map(ToString::to_string).collect();
+        // The log appeared beside the version and is the user's own.
+        assert_eq!(names, ["users/save.dat", "users/settings.lua"]);
+
+        let on = preview(&t, UpdateSource::Profile { item: id, profile: Some(with) });
+        assert_eq!((on.added.count, on.modified.count, on.removed.count), (1, 1, 0));
+        assert!(on.conflicts.is_empty() && on.can_install(false));
+        install(&t, &on);
+        assert_folder(&folder, &modded(now.clone()));
+        t.wait_status(id, &ItemStatus::ChangedLocally);
+    }
+
+    // With its own files as they were, nothing is different any more.
+    switch(&t, id, None);
+    fs::write(folder.join("users/save.dat"), "level 1").unwrap();
+    fs::write(folder.join("users/settings.lua"), "volume=5").unwrap();
+    fs::remove_file(folder.join("users/log.txt")).unwrap();
+    t.done(t.engine.check_files(id).unwrap());
+    t.wait_status(id, &ItemStatus::Ready);
+}
+
+#[test]
+fn an_add_ons_file_that_was_changed_since_is_asked_about_and_nothing_else_is() {
+    let t = TestEngine::new();
+    let id = item(&t, &played());
+    let package = import(&t, id, "Extra", PackageSource::Folder(t.folder("overlay", &overlay())));
+    let with = t.engine.create_profile(id, "Modded", &[package]).unwrap();
+    switch(&t, id, Some(with));
+    let folder = t.path("App");
+    fs::write(folder.join("users/save.dat"), "level 7").unwrap();
+    fs::write(folder.join("mods/extra.dat"), "settings of the add-on").unwrap();
+
+    let off = preview(&t, UpdateSource::Profile { item: id, profile: None });
+    let asked: Vec<_> = off.conflicts.iter().map(|conflict| conflict.path.to_string()).collect();
+    assert_eq!(asked, ["mods/extra.dat"]);
+    assert!(off.can_install(false), "the originals are there");
 }

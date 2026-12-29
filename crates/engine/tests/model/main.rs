@@ -1,6 +1,6 @@
 //! Random histories of whole items, compared with a model that is too simple to
 //! be wrong: edits, scans, installs, returns, add-ons, retention, clean-ups,
-//! moved folders, crashes at any phase and an app that is closed at any moment.
+//! safety copies, moved folders, crashes at any phase and an app that is closed at any moment.
 //!
 //! After every step the folder holds exactly what the model says, files that no
 //! version knows included, and the engine says the same about it. Whatever is

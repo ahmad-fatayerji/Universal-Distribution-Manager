@@ -14,6 +14,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use udm_core::codec::{decode_framed, encode_framed};
@@ -218,18 +219,30 @@ impl WorkDir {
 
     pub fn lock(root: &Path) -> Result<Self> {
         let path = root.join(WORK_DIR);
-        real_folder(&path)?;
-        real_folder(&path.join("tx"))?;
         let lock = path.join("lock");
-        let file =
-            OpenOptions::new().write(true).create(true).truncate(false).share_mode(0).open(&lock).map_err(|e| {
-                let error = Error::io("could not lock", &lock)(e);
-                if error.kind() == ErrorKind::FileInUse {
-                    Error::new(ErrorKind::Busy, "another operation is already working on this folder")
-                } else {
-                    error
+        let mut attempt = 0;
+        let file = loop {
+            attempt += 1;
+            let opened = real_folder(&path).and_then(|()| {
+                let mut options = OpenOptions::new();
+                options.write(true).create(true).truncate(false).share_mode(0);
+                options.open(&lock).map_err(Error::io("could not lock", &lock))
+            });
+            match opened {
+                Ok(file) => break file,
+                // Whoever tidies up is removing it at this moment. Windows calls
+                // what is just going either missing or refused.
+                Err(e) if attempt < 10 && matches!(e.kind(), ErrorKind::NotFound | ErrorKind::PermissionDenied) => {
+                    std::thread::sleep(Duration::from_millis(5));
                 }
-            })?;
+                Err(e) if e.kind() == ErrorKind::FileInUse => {
+                    return Err(Error::new(ErrorKind::Busy, "another operation is already working on this folder"));
+                }
+                Err(e) => return Err(e),
+            }
+        };
+        // Under the lock, so that nobody takes it away again.
+        real_folder(&path.join("tx"))?;
         Ok(Self { path, _lock: file })
     }
 

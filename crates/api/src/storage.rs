@@ -18,6 +18,59 @@ pub enum RetentionPolicy {
     ListOnly,
 }
 
+/// The safety copy of an item: everything of the installed version, stored so
+/// that it can be gone back to after another program changes the folder.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum CopyState {
+    #[default]
+    Off,
+    Making {
+        done_bytes: u64,
+        total_bytes: u64,
+        /// The newest version that can already be restored.
+        complete: Option<VersionLabel>,
+    },
+    /// All of the installed version is stored.
+    Complete(VersionLabel),
+    /// Something of what the folder holds is not stored, or cannot be got at.
+    Behind { complete: Option<VersionLabel>, why: CopyBehind },
+}
+
+/// Why a safety copy is not up to date.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CopyBehind {
+    /// The files are not those of the recorded version. Recording what is there
+    /// brings the copy up to date.
+    FolderChanged,
+    /// Waiting for the launcher to finish changing the folder.
+    LauncherUpdating,
+    /// Waiting for another program to let go of a file, for example a game that
+    /// is running.
+    FileInUse,
+    /// The drive with the folder or with the kept versions is not there. It goes
+    /// on by itself when it is.
+    NotConnected,
+    NotEnoughSpace {
+        needed: u64,
+        free: u64,
+    },
+    /// Not made yet, or cancelled.
+    NotMade,
+    /// The task failed; the task list says how.
+    Failed,
+}
+
+/// What turning a safety copy on takes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CopyNeeds {
+    /// The most it can add, without compression.
+    pub bytes: u64,
+    /// Free on the drive with the kept versions.
+    pub free_bytes: u64,
+    /// The folder of the kept versions.
+    pub folder: std::path::PathBuf,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct StorageOverview {
     pub items: Vec<ItemStorage>,
@@ -39,6 +92,10 @@ pub struct ItemStorage {
     /// Size on disk of what kept versions and profiles add.
     pub history_bytes: u64,
     pub profile_bytes: u64,
+    /// What the safety copy takes, also one that is not finished. It shares most
+    /// of that with the kept versions: a finished one is counted in
+    /// `history_bytes` too.
+    pub copy_bytes: u64,
     /// What the kept versions would take as full copies.
     pub logical_history_bytes: u64,
     pub kept_versions: u32,
@@ -51,6 +108,8 @@ pub struct CleanupPreview {
     /// restorable.
     pub removed_versions: Vec<(String, String)>,
     pub temporary_bytes: u64,
+    /// Items whose safety copy was turned off and would be removed.
+    pub removed_copies: Vec<String>,
 }
 
 /// A stored set of changes, shown as "Add-on". It is kept on its own, whatever

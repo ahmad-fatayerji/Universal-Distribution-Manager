@@ -418,10 +418,11 @@ async fn friends_are_a_section_only_while_sharing_is_on(cx: &mut TestAppContext)
 async fn early_versions_are_one_switch(cx: &mut TestAppContext) {
     let app = settings(cx, "about").await;
     let channel = |app: &App| app.backend.settings().expect("settings").app_channel;
+    assert_eq!(channel(&app), None, "as the running version has it, until somebody chooses");
     app.click(cx, "Get early versions");
-    assert_eq!(channel(&app), Channel::Development);
+    assert_eq!(channel(&app), Some(Channel::Development));
     app.click(cx, "Get early versions");
-    assert_eq!(channel(&app), Channel::Stable);
+    assert_eq!(channel(&app), Some(Channel::Stable));
 }
 
 #[gpui_kit::test]
