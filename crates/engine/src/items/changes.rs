@@ -24,7 +24,8 @@ const PROGRAMS: [&str; 12] = ["exe", "dll", "so", "dylib", "sys", "com", "scr", 
 const OWN_WRITING: [&str; 6] = ["ini", "cfg", "sav", "save", "log", "dmp"];
 
 /// The files of `found` that are not as `installed` has them, apart from the
-/// user's `own`, which are no change.
+/// user's `own`, which are no change. The examples begin with those that no
+/// suggestion covers.
 pub(super) fn between(installed: &Manifest, found: &Manifest, own: &HashSet<RelPath>) -> notes::Changes {
     let by_path = |list: &'_ Manifest| -> BTreeMap<RelPath, (udm_core::ContentHash, u64)> {
         let files = list.files.iter().filter(|file| !own.contains(&file.path));
@@ -35,11 +36,15 @@ pub(super) fn between(installed: &Manifest, found: &Manifest, own: &HashSet<RelP
     let removed = before.iter().filter(|(path, _)| !now.contains_key(*path));
     let changed: BTreeMap<&RelPath, u64> = differing.chain(removed).map(|(path, file)| (path, file.1)).collect();
     let all: BTreeSet<&RelPath> = before.keys().chain(now.keys()).collect();
+    let leave_out = suggestions(&all, &changed.keys().copied().collect());
+    let rules = TrackedScope { only: None, exclude: leave_out.clone() }.compile();
+    let is_covered = |path: &RelPath| rules.as_ref().is_ok_and(|rules| !rules.is_tracked(path));
+    let (covered, others): (Vec<&RelPath>, Vec<_>) = changed.keys().partition(|path| is_covered(path));
     notes::Changes {
         files: changed.len() as u64,
         bytes: changed.values().sum(),
-        examples: changed.keys().take(EXAMPLES).map(|path| (*path).clone()).collect(),
-        leave_out: suggestions(&all, &changed.keys().copied().collect()),
+        examples: others.into_iter().chain(covered).take(EXAMPLES).cloned().collect(),
+        leave_out,
     }
 }
 
@@ -201,6 +206,21 @@ mod tests {
         let found = changes(&before, &after);
         assert_eq!((found.files, found.bytes, found.examples.len()), (5, 7, 5));
         assert_eq!(found.leave_out, ["users/**", "data/packs/dynamic_*"]);
+    }
+
+    #[test]
+    fn what_no_suggestion_covers_is_named_first() {
+        let before: Vec<(String, &str)> = (0..30).map(|slot| (format!("saves/{slot:02}"), "1")).collect();
+        let mut after = before.clone();
+        after.iter_mut().for_each(|(_, content)| *content = "2");
+        after.push(("zone.exe".into(), "an update"));
+        fn plain<'a>(files: &'a [(String, &'a str)]) -> Vec<(&'a str, &'a str)> {
+            files.iter().map(|(path, content)| (path.as_str(), *content)).collect()
+        }
+        let found = changes(&plain(&before), &plain(&after));
+        assert_eq!((found.files, found.leave_out.as_slice()), (31, &["saves/**".to_owned()][..]));
+        let named: Vec<&str> = found.examples.iter().map(|path| path.as_str()).collect();
+        assert_eq!((named.len(), &named[..2]), (EXAMPLES, &["zone.exe", "saves/00"][..]));
     }
 
     #[test]

@@ -185,7 +185,12 @@ impl ApplyPatchPage {
                     .child(div().min_w_0().child(div().text_color(t.fg).child(words)).child(TRUST)),
             }
         });
+        // What whoever made it says is new, before it is applied.
+        let news = self.opened().and_then(|opened| news_line(&opened.info.notes));
+        let said = news.iter().fold(said, |said, news| format!("{said}, {news}"));
+        let news = news.map(|news| div().line_clamp(3).child(news));
         let below = div().flex().flex_col().gap(dp(10.0)).child(div().truncate().child(place)).children(signed);
+        let below = below.children(news);
         let piece = Piece::lines(Lines::new("Patch", shown).date(below)).hollow(name.is_none());
         if !free {
             return piece;
@@ -394,5 +399,30 @@ impl Render for ApplyPatchPage {
                 }
             },
         ))
+    }
+}
+
+/// As much of the notes as three lines hold. Details has all of them.
+const NEWS: usize = 240;
+
+/// "What's new: Snow on every map.", in one paragraph.
+fn news_line(notes: &str) -> Option<String> {
+    let words = notes.split_whitespace().take(NEWS).collect::<Vec<_>>().join(" ");
+    let end = words.char_indices().nth(NEWS).map(|(end, _)| end);
+    let shown = end.map_or_else(|| words.clone(), |end| format!("{}\u{2026}", words[..end].trim_end()));
+    (!shown.is_empty()).then(|| format!("What\u{2019}s new: {shown}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{NEWS, news_line};
+
+    #[test]
+    fn long_notes_are_one_short_paragraph() {
+        assert_eq!(news_line(" \n "), None);
+        assert_eq!(news_line("Snow.\r\n\r\n- Fixes").as_deref(), Some("What’s new: Snow. - Fixes"));
+        let long = news_line(&"é".repeat(20_000)).expect("said");
+        assert_eq!(long.chars().count(), "What’s new: ".chars().count() + NEWS + 1);
+        assert!(news_line(&"a \n".repeat(20_000)).expect("said").chars().count() < 2 * NEWS + 20);
     }
 }

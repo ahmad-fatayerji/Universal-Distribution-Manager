@@ -14,6 +14,7 @@ use udm_api::{
 
 use super::model::{self, Action, Said, Who, World};
 use super::{HomePage, Line};
+use crate::flows::add_folder::stop_adding;
 use crate::flows::recovery::way_in;
 use crate::nav::{self, Dialog, PatchSides};
 use crate::pages::actions::{is_single_file, locate};
@@ -224,7 +225,22 @@ impl HomePage {
                 let stop = move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
                     perform(window, cx, None, move |backend| crate::pages::actions::cancel_job(backend, work));
                 };
-                let cancel = job.can_cancel.then(|| cross(id, &item.name).on_click(stop));
+                // A folder that is being read for the first time is not one yet:
+                // stopping it forgets it. Its files were only read.
+                let new = item.status == ItemStatus::Preparing && item.version.is_none() && job.kind == JobKind::Scan;
+                let cancel = job.can_cancel.then(|| match new {
+                    true => {
+                        let key = SharedString::from(format!("cancel-{id}"));
+                        IconButton::new(key, IconName::X, format!("Stop adding {}", item.name)).on_click(
+                            move |_, window, cx| {
+                                perform(window, cx, Some("Stopped. Nothing was changed"), move |backend| {
+                                    stop_adding(backend, id, Some(work))
+                                });
+                            },
+                        )
+                    }
+                    false => cross(id, &item.name).on_click(stop),
+                });
                 Some(working(amount(job).1, cancel, cx))
             }
             None => {

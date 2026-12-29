@@ -10,13 +10,14 @@ mod view;
 
 use std::path::{Path, PathBuf};
 
-use gpui_kit::component::input::{InputState, TextareaState};
+use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::*;
 use udm_api::{
     Audience, Backend, BuildId, CollectionId, CreatePatch, DeviceId, Failure, FriendVersion, JobId, JobInfo,
     JobOutcome, JobState, LibraryItem, OfferRequest, PatchBase, PatchEstimate, PatchSummary, PatchTarget, PeerRef,
     Preset, Relationship, VersionInfo,
 };
+use udm_core::version::MAX_NOTES_CHARS;
 
 pub(crate) use self::model::{file_name, free_path};
 use self::model::{file_title, free_file, with_extension};
@@ -143,17 +144,49 @@ pub struct NewPatchPage {
     _friends: Option<Task<()>>,
     _task: Option<Task<()>>,
     _picking: Option<Task<()>>,
-    _subscriptions: [Subscription; 2],
+    _subscriptions: [Subscription; 4],
 }
 
 /// *Speed or size*, here and in the settings.
 pub const PRESETS: [(Preset, &str); 3] =
     [(Preset::Fast, "Fast"), (Preset::Balanced, "Balanced"), (Preset::MaximumSavings, "Smallest")];
 
+/// The name of a version stands in a tab and on a piece.
+const LONGEST_NAME: usize = 60;
+
+/// As much of a text as a patch can hold, if that is not all of it.
+fn fitting(text: &str, longest: usize) -> Option<String> {
+    let allowed = |letter: &char| !letter.is_control() || matches!(letter, '\n' | '\r' | '\t');
+    let fits: String = text.chars().filter(allowed).take(longest).collect();
+    (fits != text).then_some(fits)
+}
+
+/// What each of them means, in the same words in both places.
+pub fn preset_words(preset: Preset) -> &'static str {
+    match preset {
+        Preset::Fast => "Done sooner, the patch is larger.",
+        Preset::Balanced => "Right for almost everything.",
+        Preset::MaximumSavings => "Takes much longer, good for a slow connection.",
+    }
+}
+
 impl NewPatchPage {
     pub fn new(sides: PatchSides, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let library = Loaded::new(cx, folders, |event| matches!(event, StoreEvent::Library));
+        let name = cx.new(|cx| InputState::new(window, cx));
+        let notes = cx.new(|cx| TextareaState::new(window, cx).rows(3).placeholder("Shown to whoever gets the patch"));
         let _subscriptions = [
+            // No more than a patch can hold, which would otherwise be refused at the end.
+            cx.subscribe_in(&name, window, |_, name, event: &InputEvent, window, cx| {
+                if let (InputEvent::Change, Some(fits)) = (event, fitting(&name.read(cx).value(), LONGEST_NAME)) {
+                    name.update(cx, |name, cx| name.set_value(fits, window, cx));
+                }
+            }),
+            cx.subscribe_in(&notes, window, |_, notes, event: &InputEvent, window, cx| {
+                if let (InputEvent::Change, Some(fits)) = (event, fitting(&notes.read(cx).value(), MAX_NOTES_CHARS)) {
+                    notes.update(cx, |notes, cx| notes.set_value(fits, window, cx));
+                }
+            }),
             cx.observe_in(&library, window, |page, _, window, cx| {
                 page.fill_in(window, cx);
                 page.look_ahead(cx);
@@ -176,8 +209,8 @@ impl NewPatchPage {
             untouched: true,
             open: None,
             preset: None,
-            name: cx.new(|cx| InputState::new(window, cx).placeholder("For example: December Update")),
-            notes: cx.new(|cx| TextareaState::new(window, cx).rows(3).placeholder("What changed")),
+            name,
+            notes,
             saved_as: None,
             save_in: None,
             gone: None,
@@ -627,10 +660,14 @@ impl NewPatchPage {
         })
     }
 
+    /// The name that was typed for the new version.
+    fn typed_name(&self, cx: &App) -> Option<String> {
+        Some(self.name.read(cx).value().trim().to_owned()).filter(|name| !name.is_empty())
+    }
+
     /// The suggested name of the file.
     fn suggested_name(&self, cx: &App) -> String {
         let Some(new) = &self.new else { return file_name("Patch", None) };
-        let typed = self.name.read(cx).value().trim().to_string();
         let (name, version) = match &new.source {
             Source::Version { item, build } => match self.version(*item, *build, cx) {
                 Some((folder, version)) => (folder.name.clone(), version.title.clone()),
@@ -638,7 +675,7 @@ impl NewPatchPage {
             },
             Source::Folder(path) | Source::List(path) => (file_title(path), None),
         };
-        file_name(&name, Some(typed.as_str()).filter(|typed| !typed.is_empty()).or(version.as_deref()))
+        file_name(&name, self.typed_name(cx).or(version).as_deref())
     }
 
     /// The folder that was used last, if it is there.
@@ -704,7 +741,7 @@ impl NewPatchPage {
             return;
         }
         let (Some(base), Some(new)) = (self.base(), self.target()) else { return };
-        let label = Some(self.name.read(cx).value().trim().to_string()).filter(|label| !label.is_empty());
+        let label = self.typed_name(cx);
         let notes = self.notes.read(cx).value().trim().to_string();
         let (preset, _) = PRESETS[self.preset(cx).min(PRESETS.len() - 1)];
         let chosen = self.saved_as.as_ref().map(|saved| saved.file.clone());

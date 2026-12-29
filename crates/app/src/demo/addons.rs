@@ -22,6 +22,11 @@ impl Item {
         self.profiles.iter_mut().filter(|p| p.is_active).for_each(|p| p.needs_apply = false);
     }
 
+    /// Whether `profile` is the one in use and was changed since it was applied.
+    pub fn is_waiting(&self, profile: ProfileId) -> bool {
+        self.profiles.iter().any(|known| known.id == profile && known.is_active && known.needs_apply)
+    }
+
     /// The active profile's enabled add-ons that would not fit `target`.
     pub fn dropped_by(&self, target: BuildId) -> Vec<String> {
         let active = self.profiles.iter().find(|p| p.is_active);

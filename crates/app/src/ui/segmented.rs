@@ -33,6 +33,7 @@ pub struct Segmented {
     selected: usize,
     focus: Option<FocusHandle>,
     on_select: Select,
+    wide: bool,
 }
 
 impl Segmented {
@@ -49,6 +50,7 @@ impl Segmented {
             selected,
             focus: None,
             on_select: Rc::new(on_select),
+            wide: false,
         }
     }
 
@@ -56,6 +58,12 @@ impl Segmented {
     /// the options do not say it themselves.
     pub fn name(mut self, name: impl Into<SharedString>) -> Self {
         self.name = Some(name.into());
+        self
+    }
+
+    /// The options share the whole width.
+    pub fn wide(mut self) -> Self {
+        self.wide = true;
         self
     }
 
@@ -111,6 +119,7 @@ impl RenderOnce for Segmented {
                 .clone()
         });
         let stop = if selected < count { selected } else { 0 };
+        let wide = self.wide;
         let segments = self.labels.into_iter().enumerate().map(|(at, label)| {
             let on = at == selected;
             let (click, arrows) = (self.on_select.clone(), self.on_select.clone());
@@ -127,6 +136,7 @@ impl RenderOnce for Segmented {
                 .aria_toggled(if on { accesskit::Toggled::True } else { accesskit::Toggled::False })
                 .h(dp(30.))
                 .px(dp(16.))
+                .when(wide, |segment| segment.flex_1())
                 .flex()
                 .items_center()
                 .justify_center()
@@ -160,7 +170,13 @@ impl RenderOnce for Segmented {
                 .test_support()
                 .when_some(stop, |segment, focus| segment.track_focus(&focus))
         });
-        let frame = div().flex().flex_none().self_start().p(px(2.)).rounded(px(10.)).bg(t.surface_sunken);
+        let frame = div()
+            .flex()
+            .flex_none()
+            .when(!wide, |frame| frame.self_start())
+            .p(px(2.))
+            .rounded(px(10.))
+            .bg(t.surface_sunken);
         frame.border_1().border_color(t.border).child(
             div().relative().flex().flex_1().children(thumb).children(segments).on_children_prepainted(
                 move |bounds, _, cx| {

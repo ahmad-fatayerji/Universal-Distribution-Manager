@@ -25,7 +25,7 @@ use crate::ui::{ButtonExt as _, dot, icon, line_button, neutral_button, quiet_bu
 struct Words {
     glyph: IconName,
     name: SharedString,
-    /// "This PC"
+    /// "This PC", or what was typed as the name of the new version.
     place: SharedString,
     /// Its date or its path.
     line: SharedString,
@@ -38,8 +38,12 @@ fn unknown() -> SharedString {
 }
 
 impl NewPatchPage {
-    /// What a side is called in a sentence, if there is a word for it.
-    fn called(&self, which: Which, cx: &App) -> Option<SharedString> {
+    /// What a side is called in a sentence, if there is a word for it. The new one
+    /// is called what was typed for it, as whoever gets the patch will see it.
+    pub(super) fn called(&self, which: Which, cx: &App) -> Option<SharedString> {
+        if let (Which::New, Some(typed)) = (which, self.typed_name(cx)) {
+            return Some(typed.into());
+        }
         match &self.side(which)?.source {
             Source::Version { .. } => self.version_of(which, cx)?.1.title.clone().map(Into::into),
             Source::Folder(path) if self.is_library_folder(path, cx) => Some("what is installed now".into()),
@@ -63,7 +67,7 @@ impl NewPatchPage {
             return Words { glyph, name: "Choose".into(), place: place.into(), line: "".into(), problem: None };
         };
         let problem = side.problem.clone();
-        match &side.source {
+        let words = match &side.source {
             Source::Folder(path) => Words {
                 glyph: IconName::Folder,
                 name: super::file_title(path).into(),
@@ -87,6 +91,11 @@ impl NewPatchPage {
                 let line = version.map(|(folder, version)| date_line(version, &folder.versions)).unwrap_or_default();
                 Words { glyph: IconName::Computer, name, place: "This PC".into(), line: line.into(), problem }
             }
+        };
+        match self.typed_name(cx).filter(|_| which == Which::New) {
+            // The rest stays, as it says what was chosen.
+            Some(typed) => Words { place: format!("Called “{typed}” in the patch").into(), ..words },
+            None => words,
         }
     }
 
@@ -134,6 +143,9 @@ impl NewPatchPage {
             (None, true) => format!("{label}: {name}, {place}").into(),
             (None, false) => format!("{label}: {name}, {place}, {line}").into(),
         };
+        let place = div().child(place);
+        // A name can be longer than the piece has room for.
+        let place = if chosen { place.truncate() } else { place };
         let last = match problem {
             Some(problem) => div()
                 .flex()
@@ -150,7 +162,7 @@ impl NewPatchPage {
             .text_body()
             .child(div().text_color(t.fg_muted).child(label))
             .child(div().max_w_full().mt(dp(4.0)).child(title))
-            .child(div().max_w_full().mt(dp(4.0)).child(place))
+            .child(place.max_w_full().mt(dp(4.0)))
             .child(div().max_w_full().mt(dp(2.0)).text_support().text_color(t.fg_muted).child(last));
         let piece = Piece::new(content).tile(glyph);
         if !free {

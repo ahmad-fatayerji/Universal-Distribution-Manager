@@ -15,11 +15,13 @@ use std::sync::Arc;
 use gpui_kit::assets::IconName as Icons;
 use gpui_kit::component::button::Button;
 use gpui_kit::*;
-use udm_api::{CollectionId, ItemDetail, PackageInfo, ProfileId, ProfileInfo, UpdateSource};
+use udm_api::{CollectionId, ItemDetail, JobInfo, JobKind, PackageInfo, ProfileId, ProfileInfo, UpdateSource};
 
 use self::model::{Entries, entries};
 use self::reveal::Reveal;
 use super::{Detail, Packages, Part, waiting, words};
+use crate::flows::change::model::{not_restored_help, not_restored_title};
+use crate::flows::on_page;
 use crate::nav::{self, Dialog, MadeProfile};
 use crate::store;
 use crate::theme::{TextRole as _, dp, tokens};
@@ -215,9 +217,20 @@ impl ProfilesTab {
         }
     }
 
-    /// The foot of the folder while something that was switched is not applied.
+    /// The change of add-ons that runs in this folder.
+    fn switching(&self, cx: &App) -> Option<JobInfo> {
+        let store = crate::app::store(cx).read(cx);
+        let job = store.job(store.item(self.item)?.active_job?)?;
+        (job.kind == JobKind::SwitchProfile && job.state.is_active()).then(|| job.clone())
+    }
+
+    /// The foot of the folder while something that was switched is not applied, and
+    /// while it is.
     fn foot(&self, cx: &mut Context<Self>) -> Option<Foot> {
-        let (profile, ready) = self.waiting_change(cx)?;
+        if let Some(job) = self.switching(cx) {
+            return Some(on_page::foot("Changing the add-ons", &job, cx));
+        }
+        let Some((profile, ready)) = self.waiting_change(cx) else { return self.lost(cx) };
         let (item, id) = (self.item, profile.id);
         let line = self.change_line(&profile, cx);
         let known = cx.try_global::<Applied>().is_some_and(|applied| applied.0.contains_key(&id));
@@ -231,6 +244,19 @@ impl ProfilesTab {
             nav::open_dialog(Dialog::Preview(UpdateSource::Profile { item, profile: Some(id) }), window, cx)
         };
         Some(foot.main("Apply changes…", !ready, apply, cx))
+    }
+
+    /// What the last change could not put back, until it was read.
+    fn lost(&self, cx: &mut Context<Self>) -> Option<Foot> {
+        let id = self.item;
+        let count = crate::app::store(cx).read(cx).not_put_back(id)?;
+        let origin = self.data(cx)?.item.origin.clone();
+        let close = neutral_button("not-put-back-read", "OK").on_click(cx.listener(move |_, _, _, cx| {
+            crate::app::store(cx).update(cx, |store, _| store.forget_not_put_back(id));
+            cx.notify();
+        }));
+        let help = not_restored_help(origin.as_deref());
+        Some(Foot::new(not_restored_title(count)).line(help, cx).button(close))
     }
 
     /// The add-ons as a part of the folder's page: what stands in the folder and

@@ -12,6 +12,13 @@ use super::seed::{self, GB, Item, MB, NOW, Trouble};
 use super::state::{may_not, name_of, not_found, title_of};
 use super::updates::for_nobody;
 
+/// What was written into a folder since, where that is no update.
+fn written(wrote: &seed::Wrote) -> LocalChanges {
+    let examples = wrote.files.map(seed::path).to_vec();
+    let leave_out = wrote.pattern.map(str::to_owned).into_iter().collect();
+    LocalChanges { files: ChangeList { count: 3, bytes: 4 * MB, examples }, leave_out, updated_by: None }
+}
+
 impl Backend for DemoBackend {
     fn subscribe(&self) -> EventReceiver {
         self.0.events.subscribe()
@@ -33,16 +40,19 @@ impl Backend for DemoBackend {
                 shared_with: item.audiences.clone(),
                 following: item.following,
                 last_checked: item.last_checked,
-                changes: (item.trouble == Trouble::Changed).then(|| LocalChanges {
-                    files: ChangeList {
-                        count: 3,
-                        bytes: 40 * MB,
-                        examples: ["data/levels/harbour.map", "data/settings.ini", "saves/slot1.sav"]
-                            .map(seed::path)
-                            .to_vec(),
+                changes: (item.trouble == Trouble::Changed).then(|| match item.wrote {
+                    Some(wrote) => written(wrote),
+                    None => LocalChanges {
+                        files: ChangeList {
+                            count: 3,
+                            bytes: 40 * MB,
+                            examples: ["data/levels/harbour.map", "data/settings.ini", "saves/slot1.sav"]
+                                .map(seed::path)
+                                .to_vec(),
+                        },
+                        leave_out: vec!["saves/**".into()],
+                        updated_by: item.info.origin.clone().filter(|_| !s.silent_launchers.contains(&item.info.id)),
                     },
-                    leave_out: vec!["saves/**".into()],
-                    updated_by: item.info.origin.clone().filter(|_| !s.silent_launchers.contains(&item.info.id)),
                 }),
             })
         })
@@ -113,6 +123,7 @@ impl Backend for DemoBackend {
                 damaged: false,
                 uploads_allowed: false,
                 blocked_by: None,
+                wrote: None,
             });
             events.push(Event::LibraryChanged);
             let job = s.start(JobKind::Scan, Some(id), name, 4.0, 2 * GB, Effect::Scan(id), events);
@@ -185,6 +196,14 @@ impl Backend for DemoBackend {
                 excluded_files: if item.patterns.is_empty() { 0 } else { 63 },
                 unsupported: vec![("shortcut.lnk".into(), "Links are not followed".into())],
             })
+        })
+    }
+
+    fn leave_out(&self, id: CollectionId, patterns: Vec<String>) -> Result<JobId> {
+        self.change(|s, events| {
+            let item = s.idle_item(id)?;
+            let (name, size) = (item.info.name.clone(), item.info.size);
+            Ok(s.start(JobKind::Scan, Some(id), name, 1.0, size, Effect::LeaveOut(id, patterns), events))
         })
     }
 
@@ -281,12 +300,17 @@ impl Backend for DemoBackend {
                 true => PeerRef { id: seed::device(8), name: String::new(), presence: Presence::Offline },
                 false => seed::peer(1),
             });
+            let made = s.patched.iter().rev().find(|(made, ..)| made == path);
+            let (label, notes) = match made {
+                Some((_, label, notes)) => (label.clone().or_else(|| Some("V1.4.2".into())), notes.clone()),
+                None => (Some("V1.4.2".into()), "Fixes the crash on the harbour map.".into()),
+            };
             Ok(PatchInfo {
                 path: path.to_path_buf(),
                 patch_bytes: 14 * GB / 10,
                 full_size: 48 * GB,
-                label: Some("V1.4.2".into()),
-                notes: "Fixes the crash on the harbour map.".into(),
+                label,
+                notes,
                 publisher,
                 // What the first folder has, or V1.4.0.
                 from_build: seed::build(0, if for_nobody(path) { 5 } else { 0 }),
@@ -649,7 +673,8 @@ impl Backend for DemoBackend {
 
     fn leave_group(&self, group: GroupId) -> Result<()> {
         self.change(|s, events| {
-            if s.group_mut(group)?.my_role == Role::Owner {
+            let known = s.group_mut(group)?;
+            if known.my_role == Role::Owner && known.members.len() > 1 {
                 return Err(may_not());
             }
             s.groups.retain(|g| g.id != group);
@@ -811,6 +836,7 @@ impl Backend for DemoBackend {
                 damaged: false,
                 uploads_allowed: false,
                 blocked_by: None,
+                wrote: None,
             });
             events.push(Event::LibraryChanged);
             events.push(Event::SharingChanged);

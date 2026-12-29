@@ -10,6 +10,7 @@ mod people;
 mod tests;
 mod watch;
 
+use crate::shell::session::Session;
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -163,6 +164,13 @@ pub struct AppStore {
     /// Offers whose end was seen on the page of their folder, so that Home does not
     /// tell it any more. The latest are last.
     seen: Vec<OfferId>,
+    /// Quiet lines that were closed, each with what differed then; see
+    /// [`AppStore::dismiss_line`].
+    dismissed: Vec<(CollectionId, u64)>,
+    /// Changes of add-ons under way that cannot put every file back, and then
+    /// the folders where they have done so.
+    losing: Vec<(JobId, CollectionId, u64)>,
+    not_put_back: Vec<(CollectionId, u64)>,
     /// Offers that have just come and are not in [`AppStore::people`] yet.
     arrived: Vec<OfferId>,
     /// Changed again while the previous change was being saved.
@@ -206,6 +214,9 @@ impl AppStore {
             saving_settings: false,
             recent: Vec::new(),
             seen: Vec::new(),
+            dismissed: Vec::new(),
+            losing: Vec::new(),
+            not_put_back: Vec::new(),
             arrived: Vec::new(),
             unsaved_settings: false,
             watched: Rc::default(),
@@ -255,6 +266,36 @@ impl AppStore {
         }
     }
 
+    pub fn dismissed(&self) -> &[(CollectionId, u64)] {
+        &self.dismissed
+    }
+
+    /// Closes the line about `what` differs in a folder, until something else does.
+    pub fn dismiss_line(&mut self, id: CollectionId, what: u64, cx: &mut Context<Self>) {
+        self.dismissed.retain(|(known, _)| *known != id);
+        self.dismissed.push((id, what));
+        self.dismissed.drain(..self.dismissed.len().saturating_sub(RECENT_LIMIT));
+        cx.emit(StoreEvent::Library);
+    }
+
+    /// How many files the last change of add-ons could not put back.
+    pub fn not_put_back(&self, id: CollectionId) -> Option<u64> {
+        self.not_put_back.iter().find(|(known, _)| *known == id).map(|(_, count)| *count)
+    }
+
+    /// `job` changes the add-ons of `id` and cannot put `count` files back.
+    pub fn expect_not_put_back(&mut self, job: JobId, id: CollectionId, count: u64) {
+        self.forget_not_put_back(id);
+        if count > 0 {
+            self.losing.push((job, id, count));
+        }
+    }
+
+    pub fn forget_not_put_back(&mut self, id: CollectionId) {
+        self.not_put_back.retain(|(known, _)| *known != id);
+        self.losing.retain(|(_, known, _)| *known != id);
+    }
+
     pub fn mark_opened(&mut self, id: CollectionId, cx: &mut Context<Self>) {
         self.mark_seen(id, cx);
         if self.recent.first() == Some(&id) {
@@ -267,8 +308,12 @@ impl AppStore {
     }
 
     /// The order from the last time; what was opened since stays in front.
-    pub fn restore(&mut self, saved: Vec<CollectionId>, seen: Vec<OfferId>, cx: &mut Context<Self>) {
+    pub fn restore(&mut self, session: Session, cx: &mut Context<Self>) {
+        let Session { recent: saved, seen, dismissed } = session;
         self.seen.splice(0..0, seen);
+        let now = std::mem::take(&mut self.dismissed);
+        let before = dismissed.into_iter().filter(|(id, _)| !now.iter().any(|(known, _)| known == id));
+        self.dismissed = before.chain(now.iter().copied()).collect();
         for id in saved {
             if !self.recent.contains(&id) {
                 self.recent.push(id);
@@ -545,6 +590,12 @@ impl AppStore {
         cx.emit(StoreEvent::Job(id));
         cx.emit(StoreEvent::Jobs);
         if let Some(job) = finished {
+            if let Some(at) = self.losing.iter().position(|(known, ..)| *known == id) {
+                let (_, item, count) = self.losing.remove(at);
+                if matches!(job.state, JobState::Completed(_)) {
+                    self.not_put_back.push((item, count));
+                }
+            }
             cx.emit(StoreEvent::JobFinished(Box::new(job)));
         }
         cx.notify();

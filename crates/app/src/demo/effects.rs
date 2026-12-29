@@ -50,12 +50,22 @@ impl State {
                     item.info.version = Some(recorded.label());
                     item.versions.insert(0, recorded);
                 }
-                item.trouble = Trouble::None;
+                (item.trouble, item.wrote) = (Trouble::None, None);
                 item.last_checked = Some(NOW);
                 item.info.history_bytes = item.versions.iter().map(|v| v.kept_bytes).sum();
                 let build = item.current().map_or(seed::build(0, 0), |v| v.build);
                 self.copies.is_due = Some(id);
                 JobOutcome::Scanned { changed, build }
+            }
+            Effect::LeaveOut(id, patterns) => {
+                let item = self.item_mut(id)?;
+                item.patterns = patterns;
+                if let Some(pattern) = item.wrote.and_then(|wrote| wrote.pattern) {
+                    let out = item.patterns.iter().any(|known| known == pattern);
+                    item.trouble = if out { Trouble::None } else { Trouble::Changed };
+                }
+                item.last_checked = Some(NOW);
+                JobOutcome::Done
             }
             Effect::Check(id) => {
                 let item = self.item_mut(id)?;
@@ -96,12 +106,16 @@ impl State {
                 JobOutcome::Done
             }
             Effect::Patch(request) if self.identical(&request) => JobOutcome::NothingToPatch,
-            Effect::Patch(request) => JobOutcome::PatchCreated(PatchSummary {
-                path: request.output,
-                patch_bytes: GB * 14 / 10,
-                full_size: 48 * GB,
-                changed_files: 37,
-            }),
+            Effect::Patch(request) => {
+                // Whoever opens it reads what was typed.
+                self.patched.push((request.output.clone(), request.label, request.notes));
+                JobOutcome::PatchCreated(PatchSummary {
+                    path: request.output,
+                    patch_bytes: GB * 14 / 10,
+                    full_size: 48 * GB,
+                    changed_files: 37,
+                })
+            }
             Effect::PreviewImport(item, from) => JobOutcome::ImportPreview(Box::new(self.import_preview(item, from)?)),
             Effect::Import(request) => JobOutcome::PackageImported(self.import(request, events)?),
             Effect::Export(output) => JobOutcome::Exported(output),

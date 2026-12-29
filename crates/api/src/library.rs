@@ -65,7 +65,8 @@ pub struct ItemDetail {
 /// because the program writes its settings and saves into its own folder.
 #[derive(Debug, Clone, Default)]
 pub struct LocalChanges {
-    /// Changed, added and removed files.
+    /// Changed, added and removed files. The examples begin with those that
+    /// `leave_out` would not leave out, so if the first one is, all are.
     pub files: ChangeList,
     /// Up to three patterns to leave out, such as `users/**`. Only suggestions:
     /// never programs or libraries, and never applied by themselves.

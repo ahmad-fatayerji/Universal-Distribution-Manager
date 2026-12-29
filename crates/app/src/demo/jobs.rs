@@ -14,6 +14,7 @@ pub enum Effect {
     Preview(Box<UpdateSource>),
     Install { preview: PreviewId, keep_previous: bool },
     Scan(CollectionId),
+    LeaveOut(CollectionId, Vec<String>),
     Check(CollectionId),
     Relocate(CollectionId, PathBuf),
     Recover(TransactionId),

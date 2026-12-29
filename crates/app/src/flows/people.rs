@@ -12,7 +12,7 @@ use std::rc::Rc;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::popover::Popover;
 use gpui_kit::*;
-use udm_api::{Audience, CollectionId, DeviceId, FollowMode, Following, Friend, GroupInfo, Role};
+use udm_api::{Audience, CollectionId, DeviceId, FollowMode, Following, Friend, GroupInfo};
 
 use crate::nav::{self, Dialog};
 use crate::store::{People, perform};
@@ -81,10 +81,9 @@ pub fn entries(whom: &Whom, folder: Option<&(CollectionId, String)>, first: Vec<
         if !words::below(group.my_role).is_empty() {
             items.push(MenuRow::new("Invite people…", open(Dialog::Invite { group: Some(id) })).into());
         }
-        // Whoever is alone in it has nobody to leave it to.
-        if group.my_role != Role::Owner || group.members.len() > 1 {
-            leave = Some(MenuRow::new("Leave group…", open(Dialog::LeaveGroup(id))));
-        }
+        // With nobody else in it, leaving is the end of it.
+        let label = if group.members.len() > 1 { "Leave group…" } else { "Delete group…" };
+        leave = Some(MenuRow::new(label, open(Dialog::LeaveGroup(id))));
     }
     if let Some((folder, name)) = folder.cloned() {
         let with = whom.audience();

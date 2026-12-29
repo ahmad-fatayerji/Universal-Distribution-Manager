@@ -1,7 +1,7 @@
 //! The create page as a person uses it.
 
-use gpui_kit::{Entity, TestAppContext};
-use udm_api::{Backend as _, JobKind, JobState, PatchBase, PatchTarget, Preset};
+use gpui_kit::{ClipboardItem, Entity, TestAppContext};
+use udm_api::{Backend as _, JobKind, JobOutcome, JobState, PatchBase, PatchTarget, Preset};
 
 use super::NewPatchPage;
 use crate::cli::DemoState;
@@ -275,6 +275,75 @@ async fn speed_or_size_starts_as_in_the_settings(cx: &mut TestAppContext) {
     app.click(cx, "Done");
     assert!(!app.has_dialog(cx));
     assert_eq!(page.read_with(cx, |page, cx| page.preset(cx)), 0, "nothing has to be confirmed");
+}
+
+#[gpui_kit::test]
+async fn the_options_say_what_they_do(cx: &mut TestAppContext) {
+    let app = App::open(cx, 900.0).await;
+    app.go(cx, both_versions(&app));
+    let page = page(&app, cx);
+    app.click(cx, "Options…");
+    // The name that the new version has stands in the field.
+    assert_eq!(page.read_with(cx, super::options::name_hint), "V1.4.1");
+    assert!(app.shows(cx, "Right for almost everything."));
+    app.click(cx, "Speed or size: Smallest");
+    assert!(app.shows(cx, "Takes much longer, good for a slow connection."));
+    app.click(cx, "Speed or size: Fast");
+    assert!(app.shows(cx, "Done sooner, the patch is larger."));
+}
+
+#[gpui_kit::test]
+async fn what_is_typed_reaches_the_patch_and_whoever_applies_it(cx: &mut TestAppContext) {
+    let app = App::open(cx, 900.0).await;
+    app.go(cx, both_versions(&app));
+    app.click(cx, "Options…");
+    app.click(cx, "Name of the new version");
+    app.input(cx, "Winter");
+    app.click(cx, "What’s new");
+    app.input(cx, "Snow on every map.");
+    // Another speed leaves what was typed.
+    app.click(cx, "Speed or size: Fast");
+    let page = page(&app, cx);
+    assert_eq!(page.read_with(cx, |page, cx| page.name.read(cx).value().clone()).as_ref(), "Winter");
+    app.click(cx, "Done");
+    let said = |cx: &mut _| app.labels(cx).iter().any(|label| label.contains("Called “Winter” in the patch"));
+    assert!(said(cx), "{:?}", app.labels(cx));
+    app.press(cx, "enter");
+    app.advance(cx, 20.0);
+    let jobs = app.backend.jobs().expect("jobs");
+    let patch = jobs.iter().find_map(|job| match &job.state {
+        JobState::Completed(JobOutcome::PatchCreated(patch)) => Some(patch.path.clone()),
+        _ => None,
+    });
+    let patch = patch.expect("made");
+    let named = page.read_with(cx, |page, cx| page.called(super::Which::New, cx));
+    assert_eq!(named.as_deref(), Some("Winter"), "as whoever gets it sees it");
+    let told = app.backend.inspect_patch(&patch).expect("opens");
+    assert_eq!((told.label.as_deref(), told.notes.as_str()), (Some("Winter"), "Snow on every map."));
+    app.go(cx, Place::ApplyPatch { file: Some(patch), folder: None });
+    assert!(
+        app.labels(cx).iter().any(|label| label.contains("What’s new: Snow on every map.")),
+        "{:?}",
+        app.labels(cx)
+    );
+}
+
+/// The engine refuses what is longer, and would do so after all the work.
+#[gpui_kit::test]
+async fn no_more_can_be_typed_than_a_patch_holds(cx: &mut TestAppContext) {
+    let app = App::open(cx, 900.0).await;
+    app.go(cx, both_versions(&app));
+    let page = page(&app, cx);
+    app.click(cx, "Options…");
+    for (field, text) in [("Name of the new version", "é".repeat(130)), ("What’s new", "é\n\u{b}".repeat(10_001))] {
+        app.click(cx, field);
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        app.press(cx, "ctrl-v");
+    }
+    let typed = page.read_with(cx, |page, cx| {
+        (page.name.read(cx).value().chars().count(), page.notes.read(cx).value().chars().count())
+    });
+    assert_eq!(typed, (super::LONGEST_NAME, udm_core::version::MAX_NOTES_CHARS));
 }
 
 #[gpui_kit::test]

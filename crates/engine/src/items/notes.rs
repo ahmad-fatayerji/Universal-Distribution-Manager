@@ -24,6 +24,9 @@ const MAX_OWN_FILES: usize = 100_000;
 /// Only the installed state and the one being recorded matter; a few more cover
 /// updates that did not finish.
 const MAX_GIVEN: usize = 8;
+/// Leaving out is rare; after more than this many times, the oldest is listed
+/// as a version again.
+const MAX_REPLACED: usize = 32;
 const MAX_BYTES: u64 = 64 * 1024 * 1024;
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -41,6 +44,29 @@ struct Notes {
     differs: Option<(BuildId, Changes)>,
     /// The launcher's build number when this base version was recorded.
     launcher: Option<(BuildId, u64)>,
+    /// The last time something was left out, so that it can be taken back.
+    left_out: Option<LeftOut>,
+    /// Builds that the recorded one stands for since files were left out, or
+    /// since that was taken back. They are not listed beside it.
+    replaced: Vec<BuildId>,
+}
+
+/// What was there before something was left out.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(super) struct LeftOut {
+    /// The patterns of then.
+    pub exclude: Vec<String>,
+    /// The base and the applied build of then, and what the add-ons had given.
+    pub before: (BuildId, BuildId),
+    pub gave: BuildId,
+    /// The base and applied build that leaving out recorded. Anything recorded
+    /// since makes it too late.
+    pub after: (BuildId, BuildId),
+    /// Set if that base was a version of its own already, which it is again if
+    /// this is taken back: whether it was pinned.
+    pub beside: Option<bool>,
+    /// Whether the base of then was pinned.
+    pub pinned: bool,
 }
 
 /// Files that are not as recorded.
@@ -174,6 +200,42 @@ pub(super) fn set_changed(engine: &Inner, installation: InstallationId, applied:
     if let Err(error) = write(engine, installation, &notes) {
         tracing::warn!(%error, "whether a folder changed is not remembered");
     }
+}
+
+pub(super) fn left_out(engine: &Inner, installation: InstallationId) -> Option<LeftOut> {
+    read(engine, installation).left_out
+}
+
+pub(super) fn set_left_out(engine: &Inner, installation: InstallationId, left_out: Option<LeftOut>) -> Result<()> {
+    let mut notes = read(engine, installation);
+    if notes.left_out == left_out {
+        return Ok(());
+    }
+    notes.left_out = left_out;
+    write(engine, installation, &notes)
+}
+
+pub(super) fn replaced(engine: &Inner, installation: InstallationId) -> Vec<BuildId> {
+    read(engine, installation).replaced
+}
+
+/// From now on `new` stands for `old`, which is `beside` it as another version
+/// if it was that before. Call before that is recorded.
+pub(super) fn replace(
+    engine: &Inner,
+    installation: InstallationId,
+    old: BuildId,
+    new: BuildId,
+    beside: bool,
+) -> Result<()> {
+    let mut notes = read(engine, installation);
+    notes.replaced.retain(|build| *build != new && *build != old);
+    if old != new && !beside {
+        notes.replaced.push(old);
+        let excess = notes.replaced.len().saturating_sub(MAX_REPLACED);
+        notes.replaced.drain(..excess);
+    }
+    write(engine, installation, &notes)
 }
 
 pub(super) fn forget(engine: &Inner, installation: InstallationId) {

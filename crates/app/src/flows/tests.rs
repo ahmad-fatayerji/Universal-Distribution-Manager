@@ -92,16 +92,17 @@ async fn the_installed_version_has_nothing_to_do(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-async fn a_folder_is_added_scanned_and_opened(cx: &mut TestAppContext) {
+async fn a_folder_is_added_and_read_in_its_row(cx: &mut TestAppContext) {
     let app = App::open(cx, 900.0).await;
     app.dialog(cx, Dialog::AddFolder { path: Some(PathBuf::from("D:/Games/Tidewater")) });
     app.click(cx, "Add");
-    assert!(app.shows(cx, "Hide"));
+    assert!(!app.has_dialog(cx), "the dialog closes at the start");
+    assert_eq!(app.place(cx), Place::Home);
+    assert!(app.shows(cx, "Stop adding Tidewater"));
     app.advance(cx, 6.0);
-    assert!(!app.has_dialog(cx));
+    assert!(!app.shows(cx, "Stop adding Tidewater"), "it has been read");
     let added = app.backend.library().expect("sample library");
-    let added = added.iter().find(|item| item.name == "Tidewater").expect("in the library").id;
-    assert_eq!(app.place(cx), Place::Folder { id: added, tab: ItemTab::Versions });
+    assert!(added.iter().any(|item| item.name == "Tidewater"));
 }
 
 #[gpui_kit::test]
@@ -227,7 +228,7 @@ async fn a_found_game_is_chosen_named_and_added_with_the_keyboard(cx: &mut TestA
     app.press(cx, "ctrl-a");
     app.input(cx, "Harbour");
     app.press(cx, "enter");
-    assert!(app.shows(cx, "Stop adding"));
+    assert!(app.shows(cx, "Stop adding Harbour"));
     app.advance(cx, 6.0);
     let library = app.backend.library().expect("sample library");
     let added = library.iter().find(|item| item.name == "Harbour").expect("added under its new name");
@@ -241,8 +242,8 @@ async fn adding_can_be_stopped(cx: &mut TestAppContext) {
     app.dialog(cx, Dialog::AddFolder { path: Some(PathBuf::from("D:/Games/Tidewater")) });
     app.click(cx, "Add");
     assert_eq!(app.backend.library().expect("sample library").len(), before + 1);
-    app.click(cx, "Stop adding");
-    assert!(!app.has_dialog(cx));
+    app.click(cx, "Stop adding Tidewater");
+    app.advance(cx, 1.0);
     assert_eq!(app.backend.library().expect("sample library").len(), before);
     let scanning = |job: &udm_api::JobInfo| job.kind == JobKind::Scan && job.state.is_active();
     assert!(!app.backend.jobs().expect("jobs").iter().any(|job| scanning(job) && job.subject == "Tidewater"));

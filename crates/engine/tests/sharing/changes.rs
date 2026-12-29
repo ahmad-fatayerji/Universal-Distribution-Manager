@@ -2,8 +2,8 @@
 //! knows about them.
 
 use udm_api::{
-    Backend, Channel, ConflictChoice, ErrorKind, InstallRequest, JobState, LinkTarget, RetentionPolicy, ShareRequest,
-    UpdateSource, VersionEdit,
+    Backend, Channel, ConflictChoice, CreatePatch, ErrorKind, InstallRequest, JobState, LinkTarget, PatchBase,
+    PatchTarget, Preset, RetentionPolicy, ShareRequest, UpdateSource, VersionEdit,
 };
 use udm_core::testkit::{Tree, random_bytes};
 use udm_core::{BuildId, Confidence};
@@ -263,4 +263,51 @@ fn a_version_can_be_fetched_as_soon_as_it_is_offered() {
         install(&sam, item, offer.build);
         assert_folder(&sam.path("Game"), &next);
     }
+}
+
+/// The signature of a release outranks what anybody writes into a patch, so the
+/// two must not contradict each other.
+#[test]
+fn what_is_typed_for_a_patch_reaches_whoever_gets_it_also_after_a_release() {
+    let (alex, sam, stranger) = (person("Alex"), person("Sam"), person("Eve"));
+    let (first, second) = (game(330), patched(&game(330), 331));
+    let old = stranger.folder("Game", &first);
+    let item = alex.add(&alex.folder("Game", &second));
+    befriend(&alex, &sam);
+    let build = current(&alex, item).build;
+    let share = |name: &str| {
+        let version =
+            VersionEdit { name: Some(name.into()), notes: Some("What Sam reads".into()), ..VersionEdit::default() };
+        let audience = vec![friend(&sam)];
+        let (follows, channel) = (Vec::new(), Channel::Stable);
+        let request = ShareRequest { item, audience, version, follows, channel, allow_uploads: true };
+        alex.done(alex.engine.share(request).unwrap());
+    };
+    share("Beta");
+    share("Season 3");
+    let base = alex.folder("Old", &first);
+    // What a stranger sees, and whether the patch is signed.
+    let made = |name: &str, label: Option<&str>, notes: &str| {
+        let output = alex.path(name);
+        let request = CreatePatch {
+            new: PatchTarget::KnownVersion { item, build },
+            base: PatchBase::OldFolder(base.clone()),
+            output: output.clone(),
+            preset: Preset::Fast,
+            label: label.map(str::to_owned),
+            notes: notes.into(),
+        };
+        alex.done(alex.engine.create_patch(request).unwrap());
+        let signed = alex.engine.inspect_patch(&output).unwrap().publisher.is_some();
+        let source = UpdateSource::Patch { file: output, folder: old.clone() };
+        match stranger.done(stranger.engine.preview_update(source).unwrap()) {
+            udm_api::JobOutcome::Preview(shown) => (shown.to.title.unwrap(), shown.notes.unwrap(), signed),
+            other => panic!("{other:?}"),
+        }
+    };
+    let said = |title: &str, notes: &str, signed| (title.to_owned(), notes.to_owned(), signed);
+    assert_eq!(made("1.udmpatch", None, ""), said("Season 3", "What Sam reads", true), "the newest release");
+    assert_eq!(made("2.udmpatch", Some("Season 3"), ""), said("Season 3", "What Sam reads", true));
+    assert_eq!(made("3.udmpatch", Some("For Eve"), "").0, "For Eve");
+    assert_eq!(made("4.udmpatch", None, "New maps"), said("Season 3", "New maps", false));
 }

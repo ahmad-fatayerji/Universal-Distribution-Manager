@@ -148,7 +148,9 @@ impl GroupDialog {
         match asking {
             Asking::Leave => {
                 let successor = self.successor;
-                perform(window, cx, Some("You left the group"), move |b| {
+                let alone = self.group(cx).is_some_and(|group| group.members.len() <= 1);
+                let done = if alone { "The group was deleted" } else { "You left the group" };
+                perform(window, cx, Some(done), move |b| {
                     if let Some(successor) = successor {
                         b.set_role(group, successor, Role::Owner)?;
                     }
@@ -197,9 +199,9 @@ impl GroupDialog {
             .on_click(cx.listener(|dialog, _, window, cx| dialog.answer(window, cx)))
     }
 
-    fn leave_button(cx: &mut Context<Self>) -> Button {
+    fn leave_button(alone: bool, cx: &mut Context<Self>) -> Button {
         Button::new("leave")
-            .caption("Leave group…")
+            .caption(if alone { "Delete group…" } else { "Leave group…" })
             .ghost()
             .on_click(cx.listener(|dialog, _, window, cx| dialog.ask(Some(Asking::Leave), window, cx)))
     }
@@ -267,7 +269,7 @@ impl GroupDialog {
 
     /// An owner says who is next before leaving.
     fn hands_on(&self, group: &GroupInfo) -> bool {
-        self.asking == Some(Asking::Leave) && group.my_role == Role::Owner
+        self.asking == Some(Asking::Leave) && group.my_role == Role::Owner && group.members.len() > 1
     }
 
     fn question(&self, group: &GroupInfo, cx: &mut Context<Self>) -> Div {
@@ -280,6 +282,9 @@ impl GroupDialog {
                 "{name} can then do everything in {}. You become an administrator, and only {name} can change that.",
                 group.name
             ),
+            _ if group.members.len() <= 1 => {
+                format!("Invitations to {} stop working. Your folders stay as they are.", group.name)
+            }
             _ => format!(
                 "You get nothing from {} any more, and it nothing from you. Your folders stay as they are. To come \
                  back you need a new invitation.",
@@ -384,7 +389,10 @@ fn role_button(
 impl DialogView for GroupDialog {
     fn title(&self, cx: &App) -> SharedString {
         match (&self.asking, self.group(cx)) {
-            (Some(Asking::Leave), Some(group)) => format!("Leave {}?", group.name).into(),
+            (Some(Asking::Leave), Some(group)) => {
+                let verb = if group.members.len() <= 1 { "Delete" } else { "Leave" };
+                format!("{verb} {}?", group.name).into()
+            }
             (Some(Asking::Remove(_, name)), _) => format!("Remove {name}?").into(),
             (Some(Asking::HandOver(_, name)), _) => format!("Make {name} the owner?").into(),
             (None, Some(group)) => group.name.clone().into(),
@@ -409,6 +417,7 @@ impl DialogView for GroupDialog {
             (_, Some(group), Some(asking)) => {
                 let unanswered = self.hands_on(group) && self.successor.is_none();
                 let label = match asking {
+                    Asking::Leave if group.members.len() <= 1 => "Delete group",
                     Asking::Leave => "Leave group",
                     Asking::Remove(..) => "Remove from group",
                     Asking::HandOver(..) => "Make owner",
@@ -423,8 +432,7 @@ impl DialogView for GroupDialog {
                 if !words::below(group.my_role).is_empty() {
                     right.insert(usize::from(alone), invite_button(group.id, alone));
                 }
-                // Whoever is alone in it is its owner, and there is nobody to become the next.
-                dialog_footer((!alone).then(|| Self::leave_button(cx)), right)
+                dialog_footer(Some(Self::leave_button(alone, cx)), right)
             }
         }
     }

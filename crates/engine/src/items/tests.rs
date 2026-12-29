@@ -781,3 +781,54 @@ fn what_differs_and_whether_steam_updated_the_program_is_told() {
     compare();
     assert!(changes().is_none());
 }
+
+#[test]
+fn leaving_out_keeps_the_version_and_can_be_taken_back_exactly() {
+    let t = TestEngine::new();
+    let folder = t.folder("Game", &game().file("saves/slot1", "one"));
+    let id = t.add(&folder);
+    let detail = || t.engine.item(id).unwrap();
+    let current = || detail().versions.into_iter().find(|version| version.is_current).unwrap();
+    let before = current();
+    let edit = udm_api::VersionEdit { name: Some("Season 3".into()), ..Default::default() };
+    t.engine.edit_version(id, before.build, edit).unwrap();
+
+    // The program saves, and something else differs too.
+    fs::write(folder.join("saves/slot1"), "played").unwrap();
+    fs::write(folder.join("saves/slot2"), "new").unwrap();
+    fs::write(folder.join("version.txt"), "edited").unwrap();
+    observe::compare(t.inner(), id).unwrap();
+    assert_eq!(detail().changes.unwrap().files.count, 3);
+    let on_disk = udm_core::testkit::Tree::read_from(&folder);
+
+    t.done(t.engine.leave_out(id, vec!["saves/**".into()]).unwrap());
+    let left = current();
+    assert_ne!(left.build, before.build);
+    assert_eq!(left.title.as_deref(), Some("Season 3"), "it keeps its name");
+    assert_eq!(detail().versions.len(), 1, "the version it was is not listed beside it");
+    let changes = detail().changes.expect("the other file still differs");
+    assert_eq!((changes.files.count, changes.files.examples[0].as_str()), (1, "version.txt"));
+    assert_eq!(t.engine.file_scope(id).unwrap().patterns, ["saves/**"]);
+    assert_eq!(on_disk, udm_core::testkit::Tree::read_from(&folder), "no file is touched");
+
+    t.done(t.engine.leave_out(id, Vec::new()).unwrap());
+    assert_eq!(current().build, before.build, "the very version of before");
+    assert_eq!(current().title.as_deref(), Some("Season 3"));
+    assert_eq!(detail().versions.len(), 1);
+    assert!(t.engine.file_scope(id).unwrap().patterns.is_empty());
+    assert_eq!(detail().changes.unwrap().files.count, 3);
+    assert_eq!(on_disk, udm_core::testkit::Tree::read_from(&folder));
+}
+
+#[test]
+fn leaving_out_all_that_differs_leaves_nothing_changed() {
+    let t = TestEngine::new();
+    let folder = t.folder("Game", &game().file("saves/slot1", "one"));
+    let id = t.add(&folder);
+    fs::write(folder.join("saves/slot1"), "played").unwrap();
+    observe::compare(t.inner(), id).unwrap();
+    assert_eq!(t.item(id).status, ItemStatus::ChangedLocally);
+    t.done(t.engine.leave_out(id, vec!["saves/**".into()]).unwrap());
+    assert_eq!(t.item(id).status, ItemStatus::Ready);
+    assert!(t.engine.item(id).unwrap().changes.is_none());
+}

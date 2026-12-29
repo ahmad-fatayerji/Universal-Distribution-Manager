@@ -42,7 +42,7 @@ impl Toast {
         // Neutral news, as in a callout: a red accent would make it a failure.
         let ink = if self.tone == Tone::Info { t.fg_muted } else { self.tone.color(&t) };
         let glyph = match self.tone {
-            Tone::Info | Tone::Neutral | Tone::Success => IconName::Info,
+            Tone::Info | Tone::Success => IconName::Info,
             Tone::Warning => IconName::TriangleAlert,
             Tone::Danger => IconName::CircleAlert,
         };
@@ -115,6 +115,18 @@ pub fn toast_info(window: &mut Window, cx: &mut App, text: impl Into<SharedStrin
 /// News with a muted second line.
 pub fn toast_told(window: &mut Window, cx: &mut App, title: SharedString, text: SharedString) {
     Toast { tone: Tone::Info, title: Some(title), text, action: None, passes: true }.show(window, cx);
+}
+
+/// What was just done, with the way to take it back.
+pub fn toast_undo(
+    window: &mut Window,
+    cx: &mut App,
+    title: SharedString,
+    text: SharedString,
+    undo: impl Fn(&mut Window, &mut App) + 'static,
+) {
+    let action = Some(("Undo", Rc::new(undo) as Act));
+    Toast { tone: Tone::Info, title: Some(title), text, action, passes: true }.show(window, cx);
 }
 
 /// News with a place to look at. It goes away by itself as well: that place, and

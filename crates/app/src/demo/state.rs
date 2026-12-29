@@ -37,6 +37,8 @@ pub struct State {
     pub(super) copies: Copies,
     /// Changed folders whose launcher says nothing about it.
     pub(super) silent_launchers: HashSet<CollectionId>,
+    /// Patches made here, with the name and the notes that were typed for them.
+    pub(super) patched: Vec<(PathBuf, Option<String>, String)>,
     /// Orders jobs started within the same instant, and numbers them.
     pub(super) clock: i64,
     /// Seconds of work until a followed friend offers something new.
@@ -89,6 +91,7 @@ impl State {
             temporary_bytes: if empty { 0 } else { 620 * MB },
             copies: Copies::default(),
             silent_launchers: HashSet::new(),
+            patched: Vec::new(),
             clock: 0,
             offer_in: None,
             share_breaks: true,

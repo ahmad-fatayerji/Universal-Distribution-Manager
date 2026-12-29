@@ -304,6 +304,25 @@ fn a_long_group_history_is_fetched_in_parts() {
 }
 
 #[test]
+fn a_group_with_nobody_else_is_left_and_gone() {
+    let mut owner = person("Olga");
+    let group = owner.engine.create_group("Crew").unwrap();
+    let invitation = owner.engine.create_invitation(Some(group), Role::Member).unwrap();
+    owner.engine.leave_group(group).unwrap();
+    assert!(owner.engine.groups().unwrap().is_empty());
+    owner.reopen();
+    assert!(owner.engine.groups().unwrap().is_empty(), "and it stays gone");
+    // Whoever still has the invitation does not bring it back.
+    let late = person("Lars");
+    let job = late.engine.accept_invitation(&invitation.text).unwrap();
+    wait_for("the refusal", || {
+        let job = late.engine.jobs().unwrap().into_iter().find(|known| known.id == job)?;
+        matches!(job.state, JobState::Failed(_)).then_some(())
+    });
+    assert!(owner.engine.groups().unwrap().is_empty());
+}
+
+#[test]
 fn who_was_removed_is_told_only_what_happened_until_then() {
     let mut owner = person("Olga");
     assert_eq!(owner.engine.my_device().unwrap().connection, ConnectionState::Off);

@@ -234,6 +234,12 @@ impl WayBack {
     }
 }
 
+/// Whether changed files can be put back. While nobody can say, a launcher is
+/// thought to have replaced everything.
+pub(super) fn can_restore(data: &ItemDetail) -> bool {
+    WayBack::of(data).is_open().unwrap_or(data.item.origin.is_none())
+}
+
 /// Why the installed version is not copied, where that needs saying. A copy that
 /// is being made speaks on the line below the folder.
 pub(super) fn copy_problem(copy: &CopyState, installed: BuildId, launcher: Option<&str>) -> Option<String> {

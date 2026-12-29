@@ -4,7 +4,8 @@
 use gpui_kit::*;
 use udm_api::{ItemDetail, ItemStatus, UpdateSource};
 
-use super::super::keep::{self, WayBack};
+use super::super::keep;
+use super::super::own_files;
 use super::super::words::{self, Damage};
 use super::super::{ItemPage, Packages};
 use super::next::beside_words;
@@ -64,19 +65,25 @@ impl ItemPage {
             };
             lines.action(buttons)
         };
-        if item.status == ItemStatus::ChangedLocally {
+        // A folder that a program only wrote its own files into is as usual; the
+        // line below it says that. Keeping them is never something to be done.
+        let own_writing = own_files::is_own_writing(scene.data) && damage.is_none();
+        let told_apart = scene.data.changes.as_ref().is_some_and(|changes| changes.updated_by.is_none());
+        if item.status == ItemStatus::ChangedLocally && !own_writing {
             let label = match &item.origin {
-                Some(launcher) => format!("Probably updated by {launcher}"),
-                None => "Installed, files changed".into(),
+                Some(launcher) if !told_apart => format!("Probably updated by {launcher}"),
+                _ => "Installed, files changed".into(),
             };
             let record = item.clone();
-            let keep = big(main_button("record", "Keep as a new version"))
-                .on_click(move |_, window, cx| record_changes(&record, window, cx));
-            // While nobody can say, a launcher is thought to have replaced everything.
-            let can_restore = WayBack::of(scene.data).is_open().unwrap_or(item.origin.is_none());
-            let buttons = [keep.into_any_element()].into_iter().chain(can_restore.then(restore));
+            let keep = match told_apart {
+                true => neutral_button("record", "Keep as a new version"),
+                false => main_button("record", "Keep as a new version"),
+            };
+            let keep = big(keep).on_click(move |_, window, cx| record_changes(&record, window, cx));
+            let buttons = [keep.into_any_element()].into_iter().chain(keep::can_restore(scene.data).then(restore));
             let lines = scene.installed_lines(SharedString::from(label), cx);
-            return Installed { lines: settled(lines, damage.or_else(problem), buttons.collect()), leads: true };
+            let note = damage.or_else(problem);
+            return Installed { lines: settled(lines, note, buttons.collect()), leads: !told_apart };
         }
         if damage.is_some() {
             let lines = scene.installed_lines(warned("Some files are different", cx), cx);

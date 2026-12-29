@@ -5,13 +5,13 @@ use std::path::PathBuf;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::*;
-use udm_api::{MyDevice, Preset, Settings};
+use udm_api::{MyDevice, Settings};
 
 use super::choices::{choices, is_done};
 use super::model::parse_relay;
 use super::rows::{checked, group, row, toggle};
 use super::{change, current};
-use crate::pages::new_patch::PRESETS;
+use crate::pages::new_patch::{PRESETS, preset_words};
 use crate::store::{Loaded, StoreEvent, perform};
 use crate::theme::{dp, tokens};
 use crate::ui::menu::{MenuRow, menu};
@@ -127,11 +127,7 @@ impl AdvancedSettings {
     }
 
     fn comparing(&self, settings: &Settings, window: &mut Window, cx: &mut App) -> Div {
-        let help = match settings.preset {
-            Preset::Fast => Some("Less work for this PC, downloads can be larger."),
-            Preset::Balanced => None,
-            Preset::MaximumSavings => Some("Takes much longer to transfer less."),
-        };
+        let help = preset_words(settings.preset);
         let preset = choices("Speed or size", &PRESETS, settings.preset, |value, _, cx| {
             change(cx, |settings| settings.preset = value)
         });
@@ -150,7 +146,7 @@ impl AdvancedSettings {
         group(
             None,
             [
-                row("Speed or size", help.map(Into::into), preset, cx).into_any_element(),
+                row("Speed or size", Some(help.into()), preset, cx).into_any_element(),
                 row("Block size", warning, choose, cx).into_any_element(),
             ],
             cx,

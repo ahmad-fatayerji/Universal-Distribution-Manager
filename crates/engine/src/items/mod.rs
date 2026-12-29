@@ -7,6 +7,7 @@
 
 pub(crate) mod add;
 mod changes;
+pub(crate) mod leave_out;
 mod memory;
 pub(crate) mod notes;
 pub(crate) mod observe;
@@ -403,6 +404,22 @@ pub(crate) fn detail(engine: &Arc<Inner>, id: CollectionId) -> Result<ItemDetail
         last_checked: item.installation.last_check,
         changes: local_changes(engine, &item),
     })
+}
+
+/// File lists that stood for the recorded version until files were left out of
+/// it, or until that was taken back. They are no versions of their own.
+pub(crate) fn replaced(engine: &Inner, item: &ItemRecord) -> Vec<BuildId> {
+    let mut replaced = notes::replaced(engine, item.installation.id);
+    replaced.retain(|build| Some(*build) != item.installation.base_build);
+    replaced
+}
+
+/// The one of them that is recorded again if leaving out is taken back.
+pub(crate) fn can_come_back(engine: &Inner, item: &ItemRecord) -> Option<BuildId> {
+    let installation = &item.installation;
+    let undo = notes::left_out(engine, installation.id)?;
+    let still = (Some(undo.after.0), Some(undo.after.1)) == (installation.base_build, installation.applied_build);
+    still.then_some(undo.before.0)
 }
 
 /// What the last comparison found, while the folder still counts as changed.

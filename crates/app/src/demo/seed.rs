@@ -53,7 +53,22 @@ pub struct Item {
     pub uploads_allowed: bool,
     /// A program that holds its files open until the next preview.
     pub blocked_by: Option<&'static str>,
+    /// What was written into it since, where that is no update.
+    pub wrote: Option<&'static Wrote>,
 }
+
+/// Files that differ, and the pattern that leaves all of them out, if one does.
+pub struct Wrote {
+    pub files: [&'static str; 3],
+    pub pattern: Option<&'static str>,
+}
+
+/// What a game saved while it was played.
+static SAVES: Wrote =
+    Wrote { files: ["saves/profile.sav", "saves/slot1.sav", "saves/slot2.sav"], pattern: Some("saves/**") };
+/// What somebody edited.
+static EDITED: Wrote =
+    Wrote { files: ["Letterhead.dotx", "Offers/Cover page.dotx", "Offers/Price list.xltx"], pattern: None };
 
 impl Item {
     pub fn status(&self, busy: bool) -> ItemStatus {
@@ -344,6 +359,7 @@ fn item(spec: Spec, versions: Vec<VersionInfo>) -> Item {
         damaged: false,
         uploads_allowed: false,
         blocked_by: None,
+        wrote: None,
     }
 }
 
@@ -538,7 +554,20 @@ pub fn calm_items(groups: &[GroupInfo]) -> Vec<Item> {
         item.info.last_changed = NOW - days * DAY;
         Some(item)
     };
-    DAYS_AGO.into_iter().filter_map(calm).collect()
+    let mut calm: Vec<Item> = DAYS_AGO.into_iter().filter_map(calm).collect();
+    // A game that saved while it was played, which is nothing wrong either.
+    if let Some(racers) = calm.iter_mut().find(|item| item.info.name == "Skyline Racers") {
+        (racers.trouble, racers.wrote) = (Trouble::Changed, Some(&SAVES));
+        racers.info.origin = Some("Steam".into());
+    }
+    // Changed here and nothing to leave out: the page only says what differs.
+    let templates = items(groups).into_iter().find(|item| item.info.name == "Team Templates");
+    calm.extend(templates.map(|mut templates| {
+        (templates.trouble, templates.wrote) = (Trouble::Changed, Some(&EDITED));
+        templates.info.last_changed = NOW - 30 * DAY;
+        templates
+    }));
+    calm
 }
 
 pub fn groups() -> Vec<GroupInfo> {

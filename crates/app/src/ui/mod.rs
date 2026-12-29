@@ -45,8 +45,8 @@ pub use drop_zone::DropZone;
 pub use form::{FormField, answer_option, date_field, text_area, text_input};
 pub use icon::{IconButton, icon};
 pub use job::{
-    JobProgressBar, cancelled_words, done_line, finished_news, job_title, moves_kept_versions, percent, phase_amounts,
-    progress_line, step_label, time_left, who_gets,
+    cancelled_words, done_line, finished_news, job_title, moves_kept_versions, percent, phase_amounts, progress_line,
+    step_label, time_left, who_gets,
 };
 pub use layout::KeyValueList;
 pub use list::{OpenSelected, SelectNext, SelectPrevious, far_step};
@@ -59,7 +59,7 @@ pub use tile::Tile;
 pub use time::{date_words, day_label, local_day, local_offset_seconds, time_at};
 pub use toast::{
     end_offer, place_toasts, toast_done, toast_failed, toast_failure, toast_info, toast_news, toast_offer, toast_open,
-    toast_told, toast_warning,
+    toast_told, toast_undo, toast_warning,
 };
 pub use toggle::Toggle;
 

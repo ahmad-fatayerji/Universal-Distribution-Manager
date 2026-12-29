@@ -2,8 +2,8 @@
 
 use crate::flows::parts::join_names;
 use udm_api::{
-    ConflictChoice, DiskNeeds, ProfileId, ProfileInfo, Relationship, UpdatePreview, UpdateSource, basis_label, format,
-    peer_names,
+    ConflictChoice, ConflictReason, DiskNeeds, ProfileId, ProfileInfo, Relationship, UpdatePreview, UpdateSource,
+    basis_label, format, peer_names,
 };
 
 /// What the user decided on the preview.
@@ -56,12 +56,59 @@ pub fn issue_line(preview: &UpdatePreview, issue: Issue, choices: Choices) -> St
         }
         Issue::Unavailable => unavailable_advice(preview),
         Issue::Space => space_shortage(preview, choices.keep_previous).unwrap_or_default(),
-        Issue::Conflicts => match preview.conflicts.len() as u64 {
-            1 => "1 file of yours is in the way.".into(),
-            count => format!("{} of yours are in the way.", format::plural(count, "file", "files")),
-        },
+        Issue::Conflicts => format!("{}.", conflicts_title(preview)),
         Issue::LosesEdits => "Your changes will be lost.".into(),
         Issue::DroppedAddons => format!("{} will be switched off.", join_names(&preview.dropped_packages)),
+    }
+}
+
+/// Whether switching add-ons meets files that were changed on this PC, by the
+/// program or by hand. Those are asked about as changes, not as files in the way.
+pub fn changed_here(preview: &UpdatePreview) -> bool {
+    matches!(preview.source, UpdateSource::Profile { .. })
+        && !preview.conflicts.is_empty()
+        && preview.conflicts.iter().all(|conflict| conflict.reason == ConflictReason::ModifiedLocally)
+}
+
+/// What is asked about, in one line.
+pub fn conflicts_title(preview: &UpdatePreview) -> String {
+    let count = preview.conflicts.len() as u64;
+    let files = format::plural(count, "file", "files");
+    match (changed_here(preview), count) {
+        (true, 1) => "1 file was changed here".into(),
+        (true, _) => format!("{files} were changed here"),
+        (false, 1) => "1 file of yours is in the way".into(),
+        (false, _) => format!("{files} of yours are in the way"),
+    }
+}
+
+/// Which files they are. About changes it is the question that the two answers
+/// below it are for.
+pub fn conflicts_text(preview: &UpdatePreview) -> String {
+    let names: Vec<String> =
+        preview.conflicts.iter().take(3).map(|conflict| conflict.path.as_str().to_owned()).collect();
+    match (changed_here(preview), names.len()) {
+        (true, 1) => format!("Keep a copy of {} as it is now?", names[0]),
+        (true, 2) => format!("Keep copies of {} as they are now?", join_names(&names)),
+        (true, _) => "Keep copies of them as they are now? See Details for their names.".into(),
+        (false, 1 | 2) => join_names(&names),
+        (false, _) => "See Details for their names.".into(),
+    }
+}
+
+/// Files whose originals are nowhere to be had when add-ons are switched off.
+pub fn not_restored_title(count: u64) -> String {
+    match count {
+        1 => "1 file cannot be put back as it was".into(),
+        _ => format!("{} cannot be put back as they were", format::plural(count, "file", "files")),
+    }
+}
+
+/// What helps, which the launcher of a game can do by itself.
+pub fn not_restored_help(origin: Option<&str>) -> String {
+    match origin {
+        Some(launcher) => format!("Let {launcher} check the game's files to get them back."),
+        None => "They stay as they are. To get them back, repair or reinstall the program.".into(),
     }
 }
 
@@ -397,6 +444,33 @@ mod tests {
 
     fn choices(keep_previous: bool) -> Choices {
         Choices { keep_previous, conflicts: ConflictChoice::Stop }
+    }
+
+    #[test]
+    fn a_change_of_add_ons_asks_about_what_was_changed_here() {
+        let mut preview = preview();
+        let conflict = |reason| udm_api::Conflict { path: udm_api::RelPath::parse("a").expect("valid"), reason };
+        preview.conflicts = vec![conflict(udm_api::ConflictReason::ModifiedLocally)];
+        assert_eq!(conflicts_title(&preview), "1 file of yours is in the way", "another change, another question");
+        preview.source = UpdateSource::Profile { item: CollectionId::new(), profile: None };
+        assert_eq!(conflicts_title(&preview), "1 file was changed here");
+        assert_eq!(conflicts_text(&preview), "Keep a copy of a as it is now?");
+        preview.conflicts.push(conflict(udm_api::ConflictReason::ModifiedLocally));
+        assert_eq!(conflicts_text(&preview), "Keep copies of a and a as they are now?");
+        preview.conflicts.push(conflict(udm_api::ConflictReason::ModifiedLocally));
+        assert!(conflicts_text(&preview).ends_with("See Details for their names."));
+        preview.conflicts.truncate(1);
+        preview.conflicts.push(conflict(udm_api::ConflictReason::UntrackedInTheWay));
+        assert_eq!(conflicts_title(&preview), "2 files of yours are in the way");
+        assert_eq!(conflicts_text(&preview), "a and a");
+    }
+
+    #[test]
+    fn what_cannot_be_put_back_is_said_with_what_helps() {
+        assert_eq!(not_restored_title(1), "1 file cannot be put back as it was");
+        assert_eq!(not_restored_title(3), "3 files cannot be put back as they were");
+        assert!(not_restored_help(Some("Steam")).contains("Let Steam check"));
+        assert!(not_restored_help(None).contains("repair or reinstall the program"));
     }
 
     #[test]

@@ -20,8 +20,9 @@ pub(crate) fn storage_overview(engine: &Inner) -> Result<StorageOverview> {
         let installation = &item.installation;
         let mut logical_history_bytes = 0u64;
         let mut kept_versions = 0;
+        let replaced = items::replaced(engine, &item);
         for kept in engine.db.kept_versions(id)? {
-            if Some(kept.build) == installation.base_build {
+            if Some(kept.build) == installation.base_build || replaced.contains(&kept.build) {
                 continue;
             }
             logical_history_bytes = logical_history_bytes.saturating_add(size_of(kept.build)?);

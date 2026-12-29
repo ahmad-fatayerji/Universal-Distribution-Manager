@@ -17,15 +17,20 @@ use crate::flows::file_list::FileList;
 use crate::flows::parts::{join_names, muted, say};
 use crate::nav::{self, Dialog};
 use crate::theme::{TextRole as _, dp, tokens};
-use crate::ui::{ButtonExt as _, DataBar, Disclosure, ErrorNotice, JobProgressBar, Notice, Segmented, SkeletonRows};
+use crate::ui::seam::SmallSeam;
+use crate::ui::{ButtonExt as _, DataBar, Disclosure, ErrorNotice, Notice, Segmented, SkeletonRows};
+
+/// How many kinds of change there are.
+pub(super) const KINDS: usize = 5;
 
 /// The kinds of change, in the order they are shown.
-fn change_lists(preview: &UpdatePreview) -> [(&'static str, &ChangeList); 4] {
+fn change_lists(preview: &UpdatePreview) -> [(&'static str, &ChangeList); KINDS] {
     [
         ("added", &preview.added),
         ("changed", &preview.modified),
         ("removed", &preview.removed),
         ("moved", &preview.moved),
+        ("not put back", &preview.not_restored),
     ]
 }
 
@@ -59,7 +64,7 @@ impl Render for Change {
             Stage::Comparing(done) => body
                 .child(say("preview-comparing", "Comparing. Your files are only read.").text_color(tokens(cx).fg_muted))
                 .map(|body| match done {
-                    Some(done) => body.child(JobProgressBar::new("preview-progress", Some(*done))),
+                    Some(done) => body.child(SmallSeam::new("preview-progress", Some(*done), "Comparing")),
                     None => body.child(SkeletonRows::new(2)),
                 }),
             Stage::Failed(failure) => {
@@ -84,6 +89,11 @@ impl Change {
             return column().child(say("preview-same", "Your folder already has exactly these files."));
         }
         let now = model::now_line(preview, self.switch.as_ref());
+        let origin = crate::flows::change::origin_of(preview, cx);
+        let lost = (preview.not_restored.count > 0).then(|| {
+            Notice::info("preview-not-restored", model::not_restored_title(preview.not_restored.count))
+                .text(model::not_restored_help(origin.as_deref()))
+        });
         column()
             .child(say("preview-now", now).text_color(tokens(cx).fg_muted).test_support())
             .children(bar(preview))
@@ -102,6 +112,7 @@ impl Change {
                 });
                 div().flex().flex_col().gap(dp(4.0)).child(keep).children(lost)
             }))
+            .children(lost)
             .children(self.notice(preview, choices, cx))
             .child(self.details(preview, choices, cx))
             .children(updated_again(preview, cx))
@@ -165,30 +176,25 @@ impl Change {
     }
 
     fn conflict_choice(&self, preview: &UpdatePreview, cx: &mut Context<Self>) -> AnyElement {
-        let count = preview.conflicts.len() as u64;
-        let title = match count {
-            1 => "1 file of yours is in the way".to_string(),
-            _ => format!("{} of yours are in the way", format::plural(count, "file", "files")),
-        };
-        let names: Vec<_> = preview.conflicts.iter().map(|c| c.path.as_str().to_string()).collect();
-        let notice = Notice::warning("preview-conflicts", title).text(if names.len() <= 2 {
-            join_names(&names)
-        } else {
-            "See Details for their names.".into()
-        });
+        let changed = model::changed_here(preview);
+        let title = model::conflicts_title(preview);
+        let notice = Notice::warning("preview-conflicts", title).text(model::conflicts_text(preview));
         let selected = match self.conflicts {
             ConflictChoice::Stop => 2,
             ConflictChoice::KeepCopies => 0,
             ConflictChoice::Overwrite => 1,
         };
         let change = cx.entity();
-        let choice =
-            Segmented::new("conflict-choice", ["Keep my copies", "Replace them"], selected, move |at, _, cx| {
-                change.update(cx, |change, cx| {
-                    change.conflicts = if at == 0 { ConflictChoice::KeepCopies } else { ConflictChoice::Overwrite };
-                    cx.notify();
-                })
-            });
+        let answers = match changed {
+            true => ["Keep a copy", "Discard the changes"],
+            false => ["Keep my copies", "Replace them"],
+        };
+        let choice = Segmented::new("conflict-choice", answers, selected, move |at, _, cx| {
+            change.update(cx, |change, cx| {
+                change.conflicts = if at == 0 { ConflictChoice::KeepCopies } else { ConflictChoice::Overwrite };
+                cx.notify();
+            })
+        });
         div()
             .flex()
             .flex_col()
@@ -197,8 +203,14 @@ impl Change {
             .child(choice)
             .children(match self.conflicts {
                 ConflictChoice::Stop => None,
-                ConflictChoice::KeepCopies => Some(muted("Yours stay beside the new ones.", cx)),
-                ConflictChoice::Overwrite => Some(muted("Your changes in these files will be lost.", cx)),
+                ConflictChoice::KeepCopies => Some(muted(
+                    if changed { "The copy stays beside the file." } else { "Yours stay beside the new ones." },
+                    cx,
+                )),
+                ConflictChoice::Overwrite => Some(muted(
+                    if changed { "The changes are lost." } else { "Your changes in these files will be lost." },
+                    cx,
+                )),
             })
             .into_any_element()
     }

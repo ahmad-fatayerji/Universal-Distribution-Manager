@@ -31,6 +31,13 @@ pub trait Backend: Send + Sync + 'static {
     fn scan(&self, id: CollectionId) -> Result<JobId>;
     fn file_scope(&self, id: CollectionId) -> Result<FileScope>;
     fn set_exclusions(&self, id: CollectionId, patterns: Vec<String>) -> Result<JobId>;
+    /// Leaves out what a program writes for itself: the installed version loses
+    /// the files that `patterns`, which replace the rules, now leave out, and
+    /// keeps what is known about it. Unlike [`Self::set_exclusions`] the folder is
+    /// not taken as a new version: what else differs stays different. With the
+    /// patterns that were there before the last call, and nothing recorded since,
+    /// that version is back exactly. No file in the folder is changed.
+    fn leave_out(&self, id: CollectionId, patterns: Vec<String>) -> Result<JobId>;
     /// Installed games found by read-only launcher discovery.
     fn discover_games(&self) -> Result<Vec<DiscoveredGame>>;
 
