@@ -15,7 +15,9 @@ use std::sync::Arc;
 use gpui_kit::assets::IconName as Icons;
 use gpui_kit::component::button::Button;
 use gpui_kit::*;
-use udm_api::{CollectionId, ItemDetail, JobInfo, JobKind, PackageInfo, ProfileId, ProfileInfo, UpdateSource};
+use udm_api::{
+    CollectionId, ItemDetail, JobInfo, JobKind, PackageId, PackageInfo, ProfileId, ProfileInfo, UpdateSource,
+};
 
 use self::model::{Entries, entries};
 use self::reveal::Reveal;
@@ -61,8 +63,14 @@ pub struct ProfilesTab {
     /// Of the page, to bring into view what the user just moved.
     scroll: ScrollHandle,
     reveal: Option<Reveal>,
+    /// The first profile is being made.
+    making: Option<Task<()>>,
     _subscriptions: [Subscription; 3],
 }
+
+/// The profile that is made when the first add-on is switched on. The other choice
+/// beside it is *Original files*.
+const FIRST_PROFILE: &str = "With add-ons";
 
 impl ProfilesTab {
     pub fn new(
@@ -88,6 +96,7 @@ impl ProfilesTab {
             pending: HashMap::new(),
             scroll,
             reveal: None,
+            making: None,
             _subscriptions,
         };
         // The page has read the folder already, if another part was opened first.
@@ -139,6 +148,35 @@ impl ProfilesTab {
             self.save(profile, window, cx);
         }
         cx.notify();
+    }
+
+    /// Switches an add-on on where no profile says yet which are used. Nobody has to
+    /// know about profiles for that. What it changes is shown first, as always.
+    fn use_first(&mut self, package: PackageId, window: &mut Window, cx: &mut Context<Self>) {
+        if self.making.is_some() {
+            return;
+        }
+        let item = self.item;
+        self.making = Some(store::run_in(
+            window,
+            cx,
+            move |b| {
+                let profile = b.create_profile(item, FIRST_PROFILE, &[])?;
+                b.set_profile_packages(profile, vec![(package, true)])?;
+                Ok(profile)
+            },
+            move |tab: &mut Self, made, window, cx| {
+                tab.making = None;
+                match made {
+                    Ok(profile) => {
+                        tab.select(Selection::Profile(profile), cx);
+                        let source = UpdateSource::Profile { item, profile: Some(profile) };
+                        nav::open_dialog(Dialog::Preview(source), window, cx);
+                    }
+                    Err(failure) => toast_failure(window, cx, &failure),
+                }
+            },
+        ));
     }
 
     /// One save at a time for each profile, so that the last change wins.
@@ -275,7 +313,7 @@ impl ProfilesTab {
         Part { body, foot: self.foot(cx) }
     }
 
-    /// Every add-on there is, with a switch where a profile says which are used.
+    /// Every add-on there is, with its switch.
     fn rows(
         &mut self,
         profile: Option<&ProfileInfo>,

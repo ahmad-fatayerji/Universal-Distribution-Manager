@@ -108,8 +108,8 @@ impl ProfilesTab {
     }
 
     /// One add-on: its switch in `chosen`, what it is, and its menu. Those that the
-    /// profile does not list are simply off; switching one on adds it. Without a
-    /// profile there is nothing to switch.
+    /// profile does not list are simply off; switching one on adds it. Without any
+    /// profile the switch makes the first one.
     pub(super) fn addon_row(
         &mut self,
         package: &PackageInfo,
@@ -161,8 +161,14 @@ impl ProfilesTab {
             Toggle::new(format!("Use {name}"), enabled && fits, move |on, window, cx| {
                 let _ = tab.update(cx, |tab, cx| set(tab, on, window, cx));
             })
-            .off(!fits)
         });
+        let switch = switch.unwrap_or_else(|| {
+            let tab = cx.weak_entity();
+            Toggle::new(format!("Use {name}"), false, move |_, window, cx| {
+                let _ = tab.update(cx, |tab, cx| tab.use_first(id, window, cx));
+            })
+        });
+        let switch = switch.off(!fits);
 
         let in_use = self.data(cx).is_some_and(|data| {
             let used = |profile: &ProfileInfo| profile.packages.iter().any(|e| e.package == id && e.enabled);
@@ -185,7 +191,7 @@ impl ProfilesTab {
             .children(self.reveal_here(Reveal::Addon(id), cx))
             .child(Tile::new(Icons::Puzzle, room))
             .child(description(package, note, fits, cx).ml(dp(room.tile_gap())))
-            .children(switch.map(|switch| div().flex_none().ml(dp(room.gap)).child(switch)))
+            .child(div().flex_none().ml(dp(room.gap)).child(switch))
             .child(div().flex_none().ml(dp(12.0)).child(more));
         let Some((profile, list, at)) = place else { return line.test_support().into_any_element() };
 

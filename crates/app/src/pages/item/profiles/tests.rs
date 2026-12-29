@@ -84,3 +84,25 @@ async fn what_could_not_be_put_back_is_said_until_it_was_read(cx: &mut TestAppCo
     app.click(cx, "OK");
     assert!(!app.shows(cx, said));
 }
+
+#[gpui_kit::test]
+async fn an_add_on_can_be_switched_on_without_knowing_about_profiles(cx: &mut TestAppContext) {
+    let (app, id, _) = opened_late(cx).await;
+    app.dialog(cx, Dialog::Preview(UpdateSource::Profile { item: id, profile: None }));
+    app.advance(cx, 1.0);
+    app.click(cx, "Go back");
+    app.advance(cx, 60.0);
+    for profile in app.backend.profiles(id).expect("profiles") {
+        app.backend.delete_profile(profile.id).expect("not in use");
+    }
+    cx.run_until_parked();
+    app.click(cx, "Use Better Lighting");
+    let profiles = app.backend.profiles(id).expect("profiles");
+    assert_eq!(profiles.iter().map(|profile| profile.name.as_str()).collect::<Vec<_>>(), ["With add-ons"]);
+    app.advance(cx, 1.0);
+    assert!(app.has_dialog(cx), "what it changes is shown first");
+    app.press(cx, "enter");
+    app.advance(cx, 60.0);
+    let profiles = app.backend.profiles(id).expect("profiles");
+    assert!(profiles[0].is_active && !profiles[0].needs_apply, "{profiles:?}");
+}
