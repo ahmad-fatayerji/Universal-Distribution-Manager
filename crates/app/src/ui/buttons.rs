@@ -65,7 +65,8 @@ pub fn dropdown(id: impl Into<ElementId>, chosen: impl Into<SharedString>, name:
             .justify_between()
             .gap(dp(12.0))
             .text_body()
-            .child(div().min_w_0().truncate().child(chosen.into()))
+            // A path tells the most at its beginning and its end.
+            .child(div().min_w_0().truncate().text_ellipsis_middle().child(chosen.into()))
             .child(icon(IconName::ChevronDown, 12.0, t.fg_muted)),
     )
 }

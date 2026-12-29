@@ -307,6 +307,7 @@ impl RenderOnce for FolderSurface {
             .relative()
             .max_w(relative(0.62))
             .min_w(dp(room.tab))
+            .flex_shrink(100.0)
             .h_full()
             .flex()
             .items_center()
@@ -315,9 +316,12 @@ impl RenderOnce for FolderSurface {
         let commands = commands.map(|commands| {
             let commands = div().flex().items_center().gap(dp(12.0)).child(commands);
             let commands = motion::content_in("commands", commands);
-            div().ml_auto().pl(dp(room.gap)).flex().flex_none().items_center().child(commands)
+            div().flex().flex_none().items_center().child(commands)
         });
-        let row = div().flex().flex_none().h(dp(room.tab_row())).child(tab).children(commands);
+        // The tab slopes down over as much as it is high, and only what is even
+        // narrower than the tab can be puts the commands on the slope.
+        let slope = div().flex_grow(1.0).flex_shrink(1.0).flex_basis(dp(room.tab_row())).min_w(dp(room.gap));
+        let row = div().flex().flex_none().h(dp(room.tab_row())).child(tab).child(slope).children(commands);
 
         let mut clicks: [Option<Act>; 2] = [None, None];
         let mut drops: [Option<Dropped>; 2] = [None, None];

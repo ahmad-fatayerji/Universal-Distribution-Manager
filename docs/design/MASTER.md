@@ -137,7 +137,7 @@ All measures are design pixels: window pixels divided by the text size factor. T
 - **The text line.** On every page names, headings, rows and the foot begin on one vertical line. Tiles, the back arrow and marks stand to the left of it.
 - **Margins shrink first.** Then, below 900 wide, the text line moves to 76, tiles are 40, the parts of a folder become a menu (see [Folder page](#folder-page)), and what stands beside a button in a piece goes below it. Text wraps before anything is cut; only names and paths are shortened, in the middle, with the full text in a tooltip.
 - **Large windows.** Content is at most 1360 wide and centred. The folder is at most 560 high on the folder page and 640 on the create, offer and apply pages; the foot follows it. Rows are at most 96 high. What is left over stays empty.
-- **Very little room** (below 760 design pixels, only reached with larger text): commands beside the tab move into "…", and the chain of versions on Home is left out.
+- **Very little room** (below 760 design pixels, only reached with larger text): commands beside the tab move into "…" and may stand on its slope, and the chain of versions on Home is left out.
 - A page scrolls as a whole only if its fixed parts do not fit. Otherwise only its list scrolls, and the tab, the folder and the foot stay.
 
 ## The folder and its seam
@@ -157,7 +157,7 @@ All measures are design pixels: window pixels divided by the text size factor. T
 (L,F)───────────────────────────────────────(R,F)
 ```
 
-The slope of the tab is 45°. Every corner is rounded with 21, where two edges are too short for it with less. Coordinates lie on half pixels, so that the outline is one sharp pixel.
+The commands keep clear of the slope: a long name or path is cut before they stand on it. The slope of the tab is 45°. Every corner is rounded with 21, where two edges are too short for it with less. Coordinates lie on half pixels, so that the outline is one sharp pixel.
 
 **Whole:** the outline filled with `piece`. **Two pieces:** the same outline cut along the seam line; the old piece, with the tab, is filled with `piece_old`, the new one with `piece`. **Hollow:** a left piece that is not there yet has `bg` inside and its outline in `border_strong`; it is filled the moment the folder exists. A whole folder has the faint logo inside when nothing stands there: `ghost_surface`, at most 760 square and never higher than half as much again as the folder, so that its tab stays in view, cut off at the lower right, in the space right of the text.
 
@@ -208,7 +208,7 @@ Four stitches lie across the line at a right angle, centred, at −1.5, −0.5, 
 
 ### The small seam
 
-**Drawn.** For rows, and for work that belongs to another page: 15 stitches of 4 × 14 with corners of 1.5, 7 apart, 158 wide (tight: 4.8 apart, 128 wide), on a 1 px line in `border_strong`. The first `round(15 p)` are in `accent`; each appears by growing from 20% of its height. Without a known amount only the line is there, and the words beside it say the step. It breathes in one place only, while *Accept invitation* waits for the other person's PC. For a member of a group it has nine stitches and is 92 wide (tight: 4.5 apart, 72 wide). Beside it at the right: the amount or step in 13 muted, then a quiet ✕ *Cancel* if it can be cancelled.
+**Drawn.** For rows, and for work that belongs to another page: 15 stitches of 4 × 14 with corners of 1.5, 7 apart, 158 wide (tight: 4.8 apart, 128 wide), on a 1 px line in `border_strong`. The first `round(15 p)` are in `accent`; each appears by growing from 20% of its height. Without a known amount only the line is there, and the words beside it say the step. It breathes in one place only, while *Accept* waits for the other person's PC. For a member of a group it has nine stitches and is 92 wide (tight: 4.5 apart, 72 wide). Beside it at the right: the amount or step in 13 muted, then a quiet ✕ *Cancel* if it can be cancelled.
 
 ### The chain of versions
 
@@ -492,7 +492,7 @@ A launcher replaces files without asking. *Keep a copy before Steam updates…* 
 - **Value:** "On this PC", "1.9 GB from Robin", "Size not known yet", "Nothing to download", "Not available". No discs in these rows; who has a version is in its details.
 - **Order:** newest first where that is known, as the engine gives it. Versions whose order is not known and those that went separate ways come last, 10 px apart from the rest.
 - **Dates** always with their word: "Released", "Shared", "First seen". Disputed: a dot and "Release date disputed". Two versions that would read the same on one day show the time as well.
-- Under the pointer or with the focus the value makes room for *Offer…* (quiet, only while there is somebody and if the version is complete here), *Create patch* (quiet, only if the version's files are here) and the one action: *Go back* only for versions known to be older, *Update* for those known to be newer, *Get it* if something must be fetched, otherwise *Switch*. *Create patch* opens the create page with this version and the installed one, in the right order.
+- Under the pointer or with the focus the value makes room for *Offer…* (quiet, only while there is somebody and if the version is complete here), *Create patch* (quiet; also for a version whose files are gone, as long as its list is here, since the old side of a patch needs no more) and the one action: *Go back* only for versions known to be older, *Update* for those known to be newer, *Get it* if something must be fetched, otherwise *Switch*. *Create patch* opens the create page with this version and the installed one, in the right order.
 - The list is drawn only where it is visible: a folder can have hundreds of versions.
 - Failed to load: the error stands in place of the list, and the folder above stays.
 
@@ -500,9 +500,9 @@ A launcher replaces files without asking. *Keep a copy before Steam updates…* 
 
 1. Notes, at most six lines, then *More*.
 2. A disagreement: "People disagree about the release date." *Choose which is right…*
-3. Two columns, label muted and 140 wide: Version number; Released, with ", according to Robin" or ", only an estimate"; Shared; Installed; Last scanned; Order; Who has it ("Robin, online; Sam, offline"); Keeping it uses.
+3. Two columns, label muted and 140 wide: Version number; Released, with ", according to Robin" or ", only an estimate"; Shared; Installed; Last scanned; Order; Early version, "Not finished yet", if whoever released it says so; Who has it ("Robin, online; Sam, offline"); Keeping it uses.
 4. Buttons: *Edit…*, *Newer or older…*, *Remove from this PC…*
-5. **Advanced**, closed: First seen; where name, number and date come from; how the order is known; channel; size in full with the number of files; content fingerprint in `Cascadia Code`; the tick *Always keep on this PC*.
+5. **Advanced**, closed: First seen; where name, number and date come from; how the order is known; size in full with the number of files; content fingerprint in `Cascadia Code`; the tick *Always keep on this PC*.
 
 #### The "…" menu of a folder
 
@@ -585,8 +585,8 @@ The drawing shows "Changes since V1.4.0" with a size for each file. The engine c
 ```
 
 - **Each piece is one large button**, with the outline of the piece for the pointer and the focus. In it: tile, label, version (Old in `fg_muted`, New in `fg`) with a chevron, where it is, and its date or path in 13 muted. Old begins at `pad` and 48 below the top of the body (tight 28); New is anchored at the lower right with the same distances, its text at least 366 wide from the edge of the window's column. A name is at most 56% of the width.
-- **Where it is:** "This PC", "Another folder on this PC", "From a version file", and "What is installed now" for a folder of the library that is taken as it is. An empty piece says "Choose" with "A version or a folder on this PC", for Old also "or a version file".
-- **The menus of the pieces:** the versions on this PC with their date, the installed one with the word "Installed"; *From another folder in UDM…*, a list with search; *Another folder on this PC…*; for Old also *A version file from somebody…*; *Swap old and new*, unless Old is a version file.
+- **Where it is:** "This PC", "Another folder on this PC", "From a version file", "Not on this PC, and not needed" for an old version of which only the list is left, and "What is installed now" for a folder of the library that is taken as it is. An empty piece says "Choose" with "A version or a folder on this PC", for Old also "or a version file".
+- **The menus of the pieces:** the versions on this PC with their date, for Old also those whose files are gone but whose list is here, the installed one with the word "Installed"; *From another folder in UDM…*, a list with search; *Another folder on this PC…*; for Old also *A version file from somebody…*; *Swap old and new*, unless Old is a version file.
 - **Filled in when it opens.** From a folder: New is the installed version, Old the one before it; from a version's row that version and the installed one. Nothing is filled in if it is not certain which came before. Choosing one side fills the other only where the choice is as good as made. From Home it opens for the folder that was opened last if that has two versions here, otherwise empty.
 - **The foot** says about how large the patch will be: "About 1.4 GB instead of 48 GB" from `estimate_patch`, with "About" and "instead of" in `fg_muted` 400. It is always "About": it is worked out from the two lists of files, before anything is compressed. If a list is not here it says what the patch does: "Turns V1.4.0 into V1.4.1". The line button chooses the place: the last one, *Next to the folder*, *Documents*, *Choose place and name…*. If the name is taken the line reads "That name is taken, so this one gets a number."
 - **Options…** is a dialog with *Speed or size* (Fast, Balanced, Smallest) and a line below that says what the choice means, *Name of the new version* and *What’s new*, then *Done*. What is typed goes into the patch and is shown to whoever applies it, also if the version was released under another name before; the piece of the new version says *Called “Winter” in the patch* from then on, and the result has the name. A name has at most 60 characters. Nobody has to open it.
@@ -596,7 +596,7 @@ The drawing shows "Changes since V1.4.0" with a size for each file. The engine c
 
 **Working.** The chevrons, *Options…* and both buttons go; the pieces stay and are no longer buttons. The seam is sewn. Foot: "Creating the patch", the amount below ("1.2 of 1.9 GB"), and *Cancel*, big and neutral. This is the picture the owner loves: large, calm, nothing else on it.
 
-**Done.** The pieces become one, the seam goes grey. Upper left: tile with a file, "Patch file", "V1.4.0 to V1.4.1", its place. Lower right: "Size", "1.4 GB", "Instead of 48 GB". Foot: "Patch created", "312 files changed, 41 added, 9 removed", *Show in folder*, and the main button *Done*, which leads back to where one came from. If Old was another folder on this PC, *Apply it there…* stands before *Show in folder* and opens the apply page with both filled in. If a friend is known to have exactly the Old version and was not offered New yet, *Offer to Robin* stands before *Done*: one click offers it and shows the offer page. Of several, the one who is online; nobody, no button.
+**Done.** The pieces become one, the seam goes grey. Upper left: tile with a file, "Patch file", "V1.4.0 to V1.4.1", its place. Lower right: "Size", "1.4 GB", "Instead of 48 GB". Foot: "Patch created", "312 files changed, 41 added, 9 removed" without what is zero, *Show in folder*, and the main button *Done*, which leads back to where one came from. If Old was another folder on this PC, *Apply it there…* stands before *Show in folder* and opens the apply page with both filled in. If a friend is known to have exactly the Old version and was not offered New yet, *Offer to Robin* stands before *Done*: one click offers it and shows the offer page. Of several, the one who is online; nobody, no button.
 
 **Not done.** Cancelled: the page as before, with "Cancelled. Nothing was changed." as the line until something is changed. Failed: the failure's title and advice in the foot, *Details*, and *Try again*. Both sides turned out the same: "These are identical." and "There is nothing to patch."
 
@@ -672,7 +672,7 @@ A click beside it, `Escape`, ✕ and `Ctrl+,` close it, and one is exactly where
 | **Storage** | the data bar of the disk · "4.6 GB can be freed", *Free up space…* · *By folder*, closed, with what is kept named ("2 kept versions use 3.4 GB instead of 96 GB", "64 GB copy", "2 kept versions and a copy use 66 GB") · *Where kept versions are stored*, *Choose folder…*, *Use the default*, or that they are being moved |
 | **Friends**, only while sharing is on | the friends and groups themselves, then what they see and the connection: see [Friends in Settings](#friends-in-settings) |
 | **Advanced** | *Speed or size* · *Block size* · *Find friends on this network* · *Connect through a server when needed* · *A server of your own* · *File for somebody who helps you*, *Export diagnostics…* · *ID of this PC* |
-| **About** | the version with its state and *Check now* or *Download and install* · *When there is an update* · *Channel* · *Keyboard shortcuts* · *Activity* |
+| **About & updates** | the logo with the version, who made it and *View on GitHub* · the state with *Check now* or *Download and install* · *Get early versions*, "For trying out what comes next. Can be less reliable." · *When there is an update* · *Keyboard shortcuts* · *Activity* |
 
 ## Friends
 

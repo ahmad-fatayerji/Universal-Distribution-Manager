@@ -155,7 +155,7 @@ Both work without connectivity, identity or a network service.
 
 1. Open a registered folder and choose Offer.
 2. Select a trusted friend or group, or copy an invitation; the version is then offered to whoever uses it. The page says about how much each of them would get.
-3. Review anything that looks private before the first offer of a folder. The version's name, date and what it follows are edited on the version itself; an uncertain date is confirmed there (4.5), and the application may suggest a predecessor but never fills it in unasked.
+3. Review anything that looks private before the first offer of a folder. The version's name, date and what it follows are edited on the version itself; an uncertain date is confirmed there (4.5). The application may name the likely predecessor and ask whether the version is newer, but it never answers that itself; what was confirmed goes along with the offer.
 4. Offering is the consent to uploads and turns sharing on. What becomes of the offer stands on the same page, and it can be taken back.
 
 **Get a version**
@@ -164,7 +164,7 @@ Both work without connectivity, identity or a network service.
 2. Choose the existing local installation if no confirmed association exists.
 3. Compare both sides and the direction of the change (4.7). Show the planned download size, estimated time, additional disk requirement and any sensitive changes or conflicts.
 4. Choose whether to keep the previous version.
-5. Confirm with Get it (Update when the new version is known to be newer and all of it is here, Go back when it is known to be older); download, reconstruct and verify happen automatically. A step that cannot lose anything needs no question.
+5. Confirm with Get it (Update when the new version is known to be newer, Go back when it is known to be older); download, reconstruct and verify happen automatically. A step that cannot lose anything needs no question.
 
 Any member who is authorized to publish may offer a version; there is no fixed publisher. When another member has a different build, offering one's own and getting theirs have equal weight, and other available versions are listed. The newest is never chosen without evidence for the order. Upgrades, downgrades, divergent builds, nonconsecutive builds and unknown versions all use the same workflow. Nothing is installed without approval unless the user explicitly enabled automatic updates from a named, trusted publisher (11.1).
 
@@ -1049,6 +1049,6 @@ No mandatory accounts, no collection type requirement, latest-only retention by 
 
 The project succeeds when a user can register a large installation once, share an authorized update with friends, and allow each friend to update using the data already present on their computer. Users can choose whether to retain historical versions or minimize storage, and the application verifies all reconstructed content before committing.
 
-The common workflow must feel simple: **Add folder → Share → Update.**
+The common workflow must feel simple: **Add folder → Offer → Update.**
 
 Everything else exists to make those three actions faster, smaller, safer and more reliable.

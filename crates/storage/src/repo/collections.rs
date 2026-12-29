@@ -348,10 +348,6 @@ impl Database {
         })
     }
 
-    pub fn remove_installation(&self, wanted: InstallationId) -> Result<()> {
-        self.write(|tx| execute(tx, "DELETE FROM installations WHERE id = ?1", [wanted.0.as_bytes()]).map(drop))
-    }
-
     /// Records the base version, the active profile and the content they gave
     /// together, see [`Installation`]. The profile must belong to the folder's
     /// collection. The file lists of what was applied and given before go,

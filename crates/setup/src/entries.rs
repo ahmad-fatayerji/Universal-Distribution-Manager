@@ -18,8 +18,8 @@ use crate::{APP, HELPERS, shortcut};
 
 /// Extension, class and what it is called.
 pub const FILE_TYPES: [(&str, &str, &str); 3] = [
-    (".udmpatch", "UDM.Patch", "UDM update file"),
-    (".udmlist", "UDM.FileList", "UDM file list"),
+    (".udmpatch", "UDM.Patch", "UDM patch"),
+    (".udmlist", "UDM.FileList", "UDM version file"),
     (".udmaddon", "UDM.Addon", "UDM add-on"),
 ];
 pub const RUN_NAME: &str = "UDM";

@@ -387,8 +387,9 @@ What the sample world offers, unless said otherwise in every state with folders:
 - Nebula Cinematic Asset Library (`--item 3`, or 2 with `full`) has a hundred versions.
 - Add-ons of Project Meridian: two that overlap, `Old HUD` no longer fits, `Unlocker` touches
   protected files. Profiles: `HD textures` (active), `Photo mode`.
-- Skyline Racers (`--item 2` in `calm`) is a Steam folder. A copy of it takes
-  12 s, and 25 s after the first the sample's Steam updates the folder, once.
+- Skyline Racers (`--item 2` in `calm`) is a Steam folder and has saved its own
+  files: leave them out first, or a copy waits for them. The copy takes 12 s, and
+  25 s after the first the sample's Steam updates the folder, once.
   Whatever is installed or recorded there afterwards is copied in its turn
   (`demo/copies.rs`).
 - With `full`, Hollow Reach (`--item 1`) was updated by Steam without a copy, and
