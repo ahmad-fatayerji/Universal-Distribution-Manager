@@ -35,17 +35,13 @@ pub fn overlap_note(profile: &ProfileInfo, packages: &[PackageInfo], package: Pa
     ))
 }
 
-/// "212 files replaced", "70 added" and "6.0 GB"
+/// "212 files replaced", "70 added" and "6.0 GB": the first number says of what.
 pub fn changes(package: &PackageInfo) -> Vec<String> {
-    let mut parts = Vec::new();
-    if package.replaced > 0 {
-        parts.push(format!("{} replaced", format::plural(package.replaced, "file", "files")));
-    }
-    if package.added > 0 {
-        parts.push(format!("{} added", format::count(package.added)));
-    }
-    if package.removed > 0 {
-        parts.push(format!("{} removed", format::count(package.removed)));
+    let counts = [(package.replaced, "replaced"), (package.added, "added"), (package.removed, "removed")];
+    let mut parts: Vec<String> = Vec::new();
+    for (count, what) in counts.into_iter().filter(|(count, _)| *count > 0) {
+        let count = if parts.is_empty() { format::plural(count, "file", "files") } else { format::count(count) };
+        parts.push(format!("{count} {what}"));
     }
     parts.push(format::bytes(package.stored_bytes));
     parts
@@ -56,8 +52,8 @@ pub fn changes(package: &PackageInfo) -> Vec<String> {
 pub fn cannot_enable(fit: &PackageFit, by_update: bool) -> Option<&'static str> {
     match fit {
         PackageFit::Fits => None,
-        PackageFit::DoesNotFit { .. } if by_update => Some("Switched off by an update, needs a newer copy"),
-        PackageFit::DoesNotFit { .. } => Some("Does not fit the installed version, needs a newer copy"),
+        PackageFit::DoesNotFit { .. } if by_update => Some("Switched off by an update, because it no longer fits"),
+        PackageFit::DoesNotFit { .. } => Some("Does not fit the installed version"),
         PackageFit::Protected { .. } => Some("Changes protected files and can never be switched on"),
     }
 }

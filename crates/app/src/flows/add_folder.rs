@@ -12,7 +12,8 @@ use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use udm_api::{
-    AddFolder, Backend, CollectionId, DiscoveredGame, ErrorKind, Failure, FolderSuggestion, JobId, JobOutcome,
+    AddFolder, Audience, Backend, CollectionId, DiscoveredGame, ErrorKind, Failure, FolderSuggestion, JobId,
+    JobOutcome, PeerRef, format,
 };
 
 use super::choose::{Choice, ChoiceList, Chosen};
@@ -23,9 +24,11 @@ use crate::dialogs::{DialogView, close_button};
 use crate::nav::{self, Dialog};
 use crate::store::{perform, run_in};
 use crate::theme::{TextRole as _, dp, tokens};
+use crate::ui::person::Disc;
 use crate::ui::room::Room;
 use crate::ui::{
-    ButtonExt as _, ErrorNotice, FormField, IconButton, Tile, advice, answer_footer, dialog_body, text_input,
+    ButtonExt as _, ErrorNotice, FormField, IconButton, Tile, advice, answer_footer, dialog_body, dialog_footer,
+    text_input,
 };
 
 enum Stage {
@@ -45,6 +48,8 @@ pub struct AddFolderDialog {
     /// What was found at `path`, once the engine has looked.
     found: Option<Result<FolderSuggestion, Failure>>,
     games: Option<Entity<ChoiceList>>,
+    /// How many of them are not in the library yet.
+    new_games: usize,
     show_games: bool,
     stage: Stage,
     refused: Option<Failure>,
@@ -75,13 +80,14 @@ impl AddFolderDialog {
             |dialog, found, window, cx| {
                 // Without a launcher there is simply nothing to offer.
                 let games = in_order(found.unwrap_or_default());
-                if games.is_empty() {
+                dialog.new_games = games.iter().filter(|game| !game.already_added).count();
+                if dialog.new_games == 0 {
                     return;
                 }
                 let choices = games.iter().map(|game| Choice {
-                    name: game.name.clone().into(),
-                    detail: Some(format!("{} · {}", game.launcher, game.path.display()).into()),
+                    detail: Some(format!("{}, {}", game.launcher, game.path.display()).into()),
                     off: game.already_added.then_some("Already added"),
+                    ..Choice::new(game.name.clone())
                 });
                 let list = cx.new(|cx| ChoiceList::new("Games found on this PC", choices.collect(), window, cx));
                 dialog._games = Some(cx.subscribe_in(&list, window, move |dialog, _, chosen: &Chosen, window, cx| {
@@ -98,6 +104,7 @@ impl AddFolderDialog {
             name,
             found: None,
             games: None,
+            new_games: 0,
             show_games: false,
             stage: Stage::Choosing,
             refused: None,
@@ -145,6 +152,13 @@ impl AddFolderDialog {
 
     fn unchoose(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         (self.path, self.found, self._inspecting) = (None, None, None);
+        self.choose.focus(window, cx);
+        cx.notify();
+    }
+
+    /// From the games back to the other ways.
+    fn hide_games(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_games = false;
         self.choose.focus(window, cx);
         cx.notify();
     }
@@ -316,7 +330,11 @@ impl AddFolderDialog {
                     cx.notify();
                 })
             };
-            let way = Way::new("add-games", IconName::Gamepad2, "Games found on this PC…");
+            let count = match self.new_games {
+                1 => "1 that is not here yet".to_string(),
+                more => format!("{} that are not here yet", format::count(more as u64)),
+            };
+            let way = Way::new("add-games", IconName::Gamepad2, "Games found on this PC…").line(count);
             rows.push(way.row(&room, open, cx));
         }
         rows.extend(offered(&room, cx));
@@ -325,7 +343,8 @@ impl AddFolderDialog {
         let way = Way::new("add-paste", IconName::ClipboardPaste, "Paste invitation")
             .line("From a friend, copied from a chat");
         rows.push(way.row(&room, paste, cx));
-        div().flex().flex_col().gap(dp(2.0)).children(rows).into_any_element()
+        // The tiles stand where the title does.
+        div().flex().flex_col().gap(dp(2.0)).mx(dp(-8.0)).children(rows).into_any_element()
     }
 }
 
@@ -343,6 +362,7 @@ fn browser(dialog: &Entity<AddFolderDialog>, file: bool) -> impl Fn(&mut Window,
 fn offered(room: &Room, cx: &App) -> Vec<AnyElement> {
     let store = crate::app::store(cx);
     let store = store.read(cx);
+    let people = store.people();
     let offers = store.shared_items();
     offers
         .iter()
@@ -358,7 +378,20 @@ fn offered(room: &Room, cx: &App) -> Vec<AnyElement> {
             let get = move |window: &mut Window, cx: &mut App| {
                 nav::open_dialog(Dialog::LinkItem { collection: id }, window, cx)
             };
-            Way::new(SharedString::from(format!("add-offer-{id}")), IconName::Users, offer.name.clone())
+            // One friend by their letter, everybody else as people.
+            let who = match offer.via.as_slice() {
+                [Audience::Friend { id, .. }] => people.friends.iter().find(|friend| friend.id == *id),
+                _ => None,
+            };
+            let disc = match who {
+                Some(friend) => {
+                    let who = PeerRef { id: friend.id, name: friend.name.clone(), presence: friend.presence };
+                    Disc::of(&who, &people)
+                }
+                None => Disc::group(),
+            };
+            Way::new(SharedString::from(format!("add-offer-{id}")), IconName::Users, format!("{}…", offer.name))
+                .disc(disc)
                 .line(line)
                 .row(room, get, cx)
         })
@@ -369,6 +402,8 @@ fn offered(room: &Room, cx: &App) -> Vec<AnyElement> {
 struct Way {
     id: ElementId,
     glyph: IconName,
+    /// In the place of the glyph, where somebody offers it.
+    disc: Option<Disc>,
     name: SharedString,
     line: Option<SharedString>,
     focus: Option<FocusHandle>,
@@ -376,7 +411,12 @@ struct Way {
 
 impl Way {
     fn new(id: impl Into<ElementId>, glyph: IconName, name: impl Into<SharedString>) -> Self {
-        Self { id: id.into(), glyph, name: name.into(), line: None, focus: None }
+        Self { id: id.into(), glyph, disc: None, name: name.into(), line: None, focus: None }
+    }
+
+    fn disc(mut self, disc: Disc) -> Self {
+        self.disc = Some(disc);
+        self
     }
 
     fn line(mut self, line: impl Into<SharedString>) -> Self {
@@ -392,6 +432,10 @@ impl Way {
     fn row(self, room: &Room, act: impl Fn(&mut Window, &mut App) + 'static, cx: &App) -> AnyElement {
         let t = tokens(cx);
         let (hover, ring) = (t.piece_hover, t.focus_ring_inside());
+        let mark = match self.disc {
+            Some(disc) => disc.large().into_any_element(),
+            None => Tile::new(self.glyph, room).into_any_element(),
+        };
         let row =
             div()
                 .id(self.id)
@@ -407,7 +451,7 @@ impl Way {
                 .hover(move |row| row.bg(hover))
                 .focus_visible(move |row| row.shadow(ring))
                 .on_click(move |_, window, cx| act(window, cx))
-                .child(Tile::new(self.glyph, room))
+                .child(mark)
                 .child(div().flex_1().min_w_0().child(div().truncate().text_item_name().child(self.name)).children(
                     self.line.map(|line| div().truncate().text_support().text_color(t.fg_muted).child(line)),
                 ));
@@ -457,6 +501,11 @@ impl DialogView for AddFolderDialog {
         }
     }
 
+    /// The ways themselves are the buttons.
+    fn has_footer(&self) -> bool {
+        self.path.is_some() || self.show_games || matches!(self.stage, Stage::Scanning { .. })
+    }
+
     fn holds_work(&self, _cx: &App) -> bool {
         matches!(self.stage, Stage::Choosing) && self.path.is_some()
     }
@@ -464,6 +513,12 @@ impl DialogView for AddFolderDialog {
     fn footer(&mut self, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let refused = self.refused.clone().map(|failure| ErrorNotice::new("add-error", failure));
         match &self.stage {
+            Stage::Choosing if self.path.is_none() => {
+                let back = Button::new("add-back")
+                    .caption("Back")
+                    .on_click(cx.listener(|dialog, _, window, cx| dialog.hide_games(window, cx)));
+                dialog_footer(None, [back, close_button("Cancel")])
+            }
             Stage::Choosing => {
                 let main = match self.found().and_then(|found| found.already_added) {
                     Some(existing) => Button::new("add-open")

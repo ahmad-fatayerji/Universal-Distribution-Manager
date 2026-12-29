@@ -279,7 +279,7 @@ async fn a_disputed_release_date_is_not_shown_as_a_date(cx: &mut TestAppContext)
     let (app, _) = open(cx, 0, ItemTab::Versions).await;
     app.click(cx, "V1.3.9, Release date disputed, On this PC");
     app.click(cx, "Choose which is right: V1.3.9");
-    assert!(app.shows(cx, "September 9, 2026 · from Alex"));
+    assert!(app.shows(cx, "September 9, 2026, from Alex"));
 }
 
 #[gpui_kit::test]
@@ -360,7 +360,7 @@ async fn a_disputed_date_is_settled_by_choosing(cx: &mut TestAppContext) {
     let disputed = app.backend.versions(id).expect("versions").into_iter().find(|v| !v.conflicts.is_empty());
     let build = disputed.expect("one is disputed").build;
     app.dialog(cx, Dialog::VersionInfo { item: id, build });
-    app.click(cx, "September 9, 2026 · from Alex");
+    app.click(cx, "September 9, 2026, from Alex");
     app.click(cx, "Save");
     assert!(!app.has_dialog(cx));
     let settled = app.backend.versions(id).expect("versions").into_iter().find(|v| v.build == build);
@@ -434,7 +434,7 @@ async fn add_ons_are_reordered_by_menu_key_and_dragging(cx: &mut TestAppContext)
     let [textures, lighting, hud] = order(&app)[..] else { panic!("three add-ons") };
 
     app.click(cx, "More actions: HD Texture Pack");
-    app.click(cx, "Move down (Alt+Down)");
+    app.click(cx, "Move down, Alt+Down");
     assert_eq!(order(&app), [lighting, textures, hud]);
 
     app.tab_to(cx, "Use HD Texture Pack");
@@ -492,7 +492,7 @@ async fn a_profile_is_renamed_duplicated_and_deleted(cx: &mut TestAppContext) {
     // The one in use cannot be deleted.
     assert!(app.shows(cx, "Profile: HD textures"), "the one in use is shown again");
     app.click(cx, "Profile actions");
-    app.click(cx, "Delete profile (in use)");
+    app.click(cx, "Delete profile…, In use");
     assert!(!app.has_dialog(cx));
 }
 
@@ -520,7 +520,7 @@ async fn an_add_on_that_is_made_joins_the_profile_switched_off(cx: &mut TestAppC
     show_profile(&app, cx, "Original files", "Tuned");
     app.click(cx, "Add an add-on…");
     app.click(cx, "Other ways to add one");
-    app.click(cx, "What changed in this folder");
+    app.click(cx, "What changed in this folder, Since its version was read");
     app.advance(cx, 2.0);
     app.click(cx, "Add add-on");
     app.advance(cx, 10.0);

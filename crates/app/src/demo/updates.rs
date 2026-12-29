@@ -196,8 +196,8 @@ impl State {
                 let item = self.item_mut(*item)?;
                 for candidate in &mut item.profiles {
                     candidate.is_active = Some(candidate.id) == *profile;
-                    candidate.needs_apply &= !candidate.is_active;
                 }
+                item.apply_addons();
                 item.refresh_addons();
             }
             UpdateSource::Restore { item } => {
@@ -253,5 +253,6 @@ impl Item {
         self.info.last_changed = NOW;
         self.trouble = Trouble::None;
         self.refit_addons(build);
+        self.apply_addons();
     }
 }

@@ -4,21 +4,22 @@
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::assets::IconName as Icons;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::menu::{DropdownMenu as _, PopupMenu};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use udm_api::{PackageFit, PackageId, PackageInfo, ProfileId, ProfileInfo};
 
 use super::ProfilesTab;
+use super::choices::opens;
 use super::model::{self, Entries};
 use super::reveal::Reveal;
 use crate::flows::pick::safe_name;
-use crate::nav::{self, Dialog, ProfileForm};
+use crate::nav::ProfileForm;
 use crate::store::perform;
 use crate::theme::{TextRole as _, dp, tokens};
+use crate::ui::menu::{MenuItem, MenuRow, menu};
 use crate::ui::room::Room;
-use crate::ui::{ConfirmSpec, Tile, Toggle, Tone, confirm, dot, icon, menu_item};
+use crate::ui::{ConfirmSpec, Tile, Toggle, Tone, confirm, dot, icon};
 
 /// An add-on on its way to another place in the list.
 #[derive(Clone)]
@@ -115,6 +116,7 @@ impl ProfilesTab {
         chosen: Option<(&ProfileInfo, &Entries)>,
         packages: &[PackageInfo],
         room: &Room,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let id = package.id;
@@ -133,7 +135,7 @@ impl ProfilesTab {
         let note = match model::cannot_enable(&package.fit, by_update) {
             Some(text) => Some(Note {
                 text: text.into(),
-                decide: by_update,
+                decide: true,
                 files: model::changed_files(&package.fit).map(Into::into),
             }),
             None if by_update => {
@@ -167,7 +169,7 @@ impl ProfilesTab {
             data.profiles.iter().any(|profile| profile.is_active && used(profile))
         });
         let first = chosen.is_none() && packages.first().is_some_and(|first| first.id == id);
-        let more = self.addon_menu(&name, id, place.clone(), in_use, first, cx);
+        let more = self.addon_menu((id, &name), place.clone(), in_use, first, window, cx);
         let group = SharedString::from(format!("addon-{key}"));
         let line = div()
             .id(("addon", key))
@@ -236,15 +238,15 @@ impl ProfilesTab {
     /// Its place in the profile that lists it, then what concerns the add-on itself.
     fn addon_menu(
         &self,
-        name: &SharedString,
-        id: PackageId,
+        (id, name): (PackageId, &SharedString),
         place: Option<(ProfileId, Entries, usize)>,
         in_use: bool,
         leads_to_profiles: bool,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let (tab, menu_name, item) = (cx.weak_entity(), name.clone(), self.item);
-        Button::new(("addon-more", id.0.as_u128() as u64))
+        let trigger = Button::new(("addon-more", id.0.as_u128() as u64))
             .ghost()
             .flex_none()
             .size(dp(36.0))
@@ -252,41 +254,37 @@ impl ProfilesTab {
             .rounded(px(10.0))
             .icon(Icons::Ellipsis)
             .accessibility_label(format!("More actions: {name}"))
-            .tooltip("More actions")
-            .dropdown_menu(move |mut menu, _, _| {
-                if let Some((profile, list, at)) = place.clone().filter(|(_, list, _)| list.len() > 1) {
-                    for (label, to) in [("Move up (Alt+Up)", at.checked_sub(1)), ("Move down (Alt+Down)", Some(at + 1))]
-                    {
-                        let (tab, list) = (tab.clone(), list.clone());
-                        let to = to.filter(|to| *to < list.len());
-                        menu = menu.item(menu_item(label).disabled(to.is_none()).on_click(move |_, window, cx| {
-                            if let Some(to) = to {
-                                let _ = tab.update(cx, |tab, cx| tab.move_addon(profile, &list, id, to, window, cx));
-                            }
-                        }));
-                    }
-                    menu = menu.separator();
+            .tooltip("More actions");
+        let rows = move |_: &mut App| {
+            let mut rows: Vec<MenuItem> = Vec::new();
+            if let Some((profile, list, at)) = place.clone().filter(|(_, list, _)| list.len() > 1) {
+                let ways = [("Move up", "Alt+Up", at.checked_sub(1)), ("Move down", "Alt+Down", Some(at + 1))];
+                for (label, key, to) in ways {
+                    let (tab, list) = (tab.clone(), list.clone());
+                    let to = to.filter(|to| *to < list.len());
+                    let go = move |window: &mut Window, cx: &mut App| {
+                        if let Some(to) = to {
+                            let _ = tab.update(cx, |tab, cx| tab.move_addon(profile, &list, id, to, window, cx));
+                        }
+                    };
+                    rows.push(MenuRow::new(label, go).value(key).off(to.is_none()).into());
                 }
-                let menu = stored_menu(menu, id, &menu_name, in_use);
-                if !leads_to_profiles {
-                    return menu;
-                }
-                menu.separator().item(menu_item("New profile…").on_click(move |_, window, cx| {
-                    nav::open_dialog(Dialog::Profile { item, form: ProfileForm::New }, window, cx)
-                }))
-            })
+                rows.push(MenuItem::Line);
+            }
+            let (export, delete) = (menu_name.to_string(), menu_name.to_string());
+            rows.push(
+                MenuRow::new("Export add-on…", move |window, cx| export_addon(id, export.clone(), window, cx)).into(),
+            );
+            let delete = MenuRow::new("Delete add-on…", move |window, cx| delete_addon(id, &delete, window, cx));
+            rows.push(if in_use { delete.off(true).value("In use") } else { delete }.into());
+            if leads_to_profiles {
+                rows.push(MenuItem::Line);
+                rows.push(opens("New profile…", item, ProfileForm::New).into());
+            }
+            rows
+        };
+        menu(("addon-menu", id.0.as_u128() as u64), trigger, rows, window, cx)
     }
-}
-
-/// Export and delete, which concern the add-on itself rather than a profile.
-fn stored_menu(menu: PopupMenu, id: PackageId, name: &str, in_use: bool) -> PopupMenu {
-    let (export, delete) = (name.to_string(), name.to_string());
-    menu.item(menu_item("Export add-on…").on_click(move |_, window, cx| export_addon(id, export.clone(), window, cx)))
-        .item(
-            menu_item(if in_use { "Delete add-on (in use)" } else { "Delete add-on…" })
-                .disabled(in_use)
-                .on_click(move |_, window, cx| delete_addon(id, &delete, window, cx)),
-        )
 }
 
 fn export_addon(id: PackageId, name: String, window: &mut Window, cx: &mut App) {

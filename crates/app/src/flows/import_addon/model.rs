@@ -135,8 +135,8 @@ impl Total {
         let all = format::plural(of as u64, "file", "files");
         let size = format::bytes(self.bytes);
         match self.files == of as u64 {
-            true => format!("{all} · {size}"),
-            false => format!("{} of {all} · {size}", format::count(self.files)),
+            true => format!("{all}, {size}"),
+            false => format!("{} of {all}, {size}", format::count(self.files)),
         }
     }
 }
@@ -170,8 +170,8 @@ mod tests {
         assert_eq!(found[2].private, Some("Looks like a saved game"));
         let total = Total::of(&found, &[true, true, false]);
         assert_eq!(total, Total { files: 2, bytes: 5 }, "a removal stores nothing");
-        assert_eq!(total.words(3), "2 of 3 files · 5 B");
-        assert_eq!(total.words(2), "2 files · 5 B");
+        assert_eq!(total.words(3), "2 of 3 files, 5 B");
+        assert_eq!(total.words(2), "2 files, 5 B");
     }
 
     #[test]

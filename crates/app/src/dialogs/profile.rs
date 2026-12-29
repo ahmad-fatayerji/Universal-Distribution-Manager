@@ -160,7 +160,8 @@ impl DialogView for ProfileDialog {
             .main_off(!self.ready(cx), &tokens(cx))
             .on_click(cx.listener(|dialog, _, window, cx| dialog.submit(window, cx)));
         let failure = self.failure.clone().map(|failure| ErrorNotice::new("form-error", failure));
-        answer_footer(failure, None, [close_button("Cancel"), submit], cx)
+        let nameless = self.given.is_some() && self.name.read(cx).value().trim().is_empty();
+        answer_footer(failure, nameless.then_some("Give it a name"), [close_button("Cancel"), submit], cx)
     }
 
     fn initial_focus(&self, cx: &App) -> Option<FocusHandle> {

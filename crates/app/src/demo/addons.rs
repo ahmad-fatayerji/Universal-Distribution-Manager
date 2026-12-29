@@ -10,7 +10,18 @@ const OVERLAPPING: [&str; 2] = ["HD Texture Pack", "Better Lighting"];
 /// Made for the version that is installed at the start, and only for that one.
 const FITS_ONE_VERSION: &str = "Better Lighting";
 
+/// The add-ons that are switched on, in their order.
+fn enabled(profile: &ProfileInfo) -> Vec<PackageId> {
+    profile.packages.iter().filter(|entry| entry.enabled).map(|entry| entry.package).collect()
+}
+
 impl Item {
+    /// Puts the add-ons of the active profile into the folder.
+    pub fn apply_addons(&mut self) {
+        self.applied = self.profiles.iter().find(|p| p.is_active).map(enabled).unwrap_or_default();
+        self.profiles.iter_mut().filter(|p| p.is_active).for_each(|p| p.needs_apply = false);
+    }
+
     /// The active profile's enabled add-ons that would not fit `target`.
     pub fn dropped_by(&self, target: BuildId) -> Vec<String> {
         let active = self.profiles.iter().find(|p| p.is_active);
@@ -124,7 +135,7 @@ impl State {
                     && before.iter().any(|old| old.package == package && old.switched_off_by_update),
             })
             .collect();
-        profile.needs_apply |= profile.is_active && profile.packages != before;
+        profile.needs_apply = profile.is_active && enabled(profile) != item.applied;
         item.refresh_addons();
         Ok(item.info.id)
     }

@@ -6,6 +6,8 @@ mod addons;
 mod choices;
 mod model;
 mod reveal;
+#[cfg(test)]
+mod tests;
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -23,7 +25,7 @@ use crate::store;
 use crate::theme::{TextRole as _, dp, tokens};
 use crate::ui::page::Foot;
 use crate::ui::room::Room;
-use crate::ui::{ButtonExt as _, neutral_button, toast_failure};
+use crate::ui::{ButtonExt as _, ghost_in_folder, neutral_button, toast_failure};
 
 /// What the lower half of the tab is about.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -76,7 +78,19 @@ impl ProfilesTab {
                 tab.select(Selection::Profile(made), cx);
             }),
         ];
-        Self { item, detail, packages, chosen: None, pending: HashMap::new(), scroll, reveal: None, _subscriptions }
+        let mut tab = Self {
+            item,
+            detail,
+            packages,
+            chosen: None,
+            pending: HashMap::new(),
+            scroll,
+            reveal: None,
+            _subscriptions,
+        };
+        // The page has read the folder already, if another part was opened first.
+        tab.settle(cx);
+        tab
     }
 
     fn data(&self, cx: &App) -> Option<Arc<ItemDetail>> {
@@ -241,16 +255,17 @@ impl ProfilesTab {
     /// The add-ons as a part of the folder's page: what stands in the folder and
     /// what stands below it.
     #[allow(dead_code)] // For the folder page.
-    pub(crate) fn part(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Part {
-        let room = Room::of(window);
-        let body = div()
+    pub(crate) fn part(&mut self, room: &Room, window: &mut Window, cx: &mut Context<Self>) -> Part {
+        let content = div()
             .id("addons")
             .size_full()
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
             .py(dp(room.pad))
-            .child(self.content(&room, cx))
-            .into_any_element();
+            .child(self.content(room, window, cx));
+        // Clear of the round corner, which does not cut it off.
+        let ghost = div().absolute().inset_0().mr(dp(14.0)).overflow_hidden().child(ghost_in_folder(cx));
+        let body = div().relative().size_full().child(ghost).child(content).into_any_element();
         Part { body, foot: self.foot(cx) }
     }
 
@@ -260,6 +275,7 @@ impl ProfilesTab {
         profile: Option<&ProfileInfo>,
         packages: &[PackageInfo],
         room: &Room,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let list = profile.map(|profile| self.list_of(profile)).unwrap_or_default();
@@ -269,14 +285,14 @@ impl ProfilesTab {
         used.chain(unused)
             .enumerate()
             .map(|(at, package)| {
-                let row = self.addon_row(package, profile.map(|profile| (profile, &list)), packages, room, cx);
+                let row = self.addon_row(package, profile.map(|profile| (profile, &list)), packages, room, window, cx);
                 let between = (at > 0).then(|| div().ml(dp(room.text)).mr(dp(room.pad)).h(px(1.0)).bg(line));
                 div().children(between).child(row).into_any_element()
             })
             .collect()
     }
 
-    fn content(&mut self, room: &Room, cx: &mut Context<Self>) -> AnyElement {
+    fn content(&mut self, room: &Room, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let at_text = |part: AnyElement| div().flex().pl(dp(room.text)).pr(dp(room.pad)).child(part);
         if let Some(waiting) =
             waiting("profiles-error", &self.detail, cx).or_else(|| waiting("addons-error", &self.packages, cx))
@@ -289,8 +305,9 @@ impl ProfilesTab {
         let selection = self.selection(&data.profiles);
         let profile = data.profiles.iter().find(|profile| selection == Selection::Profile(profile.id));
         // Without a profile there is nothing to choose between.
-        let choices = (!data.profiles.is_empty())
-            .then(|| div().pl(dp(room.text)).pr(dp(room.pad)).pb(dp(12.0)).child(self.choices(&data, selection, cx)));
+        let choices = (!data.profiles.is_empty()).then(|| {
+            div().pl(dp(room.text)).pr(dp(room.pad)).pb(dp(12.0)).child(self.choices(&data, selection, window, cx))
+        });
         let original = profile.is_none() && !data.profiles.is_empty();
         let body = if original {
             at_text(muted("Your folder without any add-ons", cx).into_any_element()).into_any_element()
@@ -308,7 +325,7 @@ impl ProfilesTab {
             });
             div().child(at_text(div().text_body().child(text).into_any_element())).children(button).into_any_element()
         } else {
-            let rows = self.rows(profile, &packages, room, cx);
+            let rows = self.rows(profile, &packages, room, window, cx);
             let add = self.add_addon_button(profile.map(|profile| profile.id));
             div().children(rows).child(at_text(add.into_any_element()).mt(dp(16.0))).into_any_element()
         };
@@ -323,6 +340,6 @@ fn muted(text: &'static str, cx: &App) -> Div {
 impl Render for ProfilesTab {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let room = Room::of(window);
-        self.content(&room, cx)
+        self.content(&room, window, cx)
     }
 }

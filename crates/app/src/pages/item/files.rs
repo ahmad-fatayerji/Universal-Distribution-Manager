@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use gpui_kit::assets::IconName as Icons;
-use gpui_kit::component::button::Button;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -162,6 +162,7 @@ impl FilesTab {
         let field = div()
             .max_w(dp(520.0))
             .flex()
+            .items_center()
             .gap(dp(8.0))
             .child(div().flex_1().min_w_0().child(text_input(&self.input, "Pattern to leave out")))
             .child(add);
@@ -172,7 +173,9 @@ impl FilesTab {
         let suggested = (!suggestions.is_empty()).then(|| {
             let buttons = suggestions.into_iter().enumerate().map(|(at, pattern)| {
                 Button::new(("suggestion", at))
+                    .ghost()
                     .caption(pattern.clone())
+                    .px(dp(12.0))
                     .accessibility_label(format!("Leave out {pattern}"))
                     .on_click(cx.listener(move |tab, _, _, cx| {
                         tab.add(&pattern, cx);
@@ -239,11 +242,7 @@ impl FilesTab {
                 .gap(dp(4.0))
                 .child(div().text_body().child("Cannot be part of a version"))
                 .children(
-                    scope
-                        .unsupported
-                        .iter()
-                        .take(UNSUPPORTED)
-                        .map(|(path, reason)| muted(format!("{path} · {reason}"))),
+                    scope.unsupported.iter().take(UNSUPPORTED).map(|(path, reason)| muted(format!("{path}: {reason}"))),
                 )
                 .when(more > 0, |part| part.child(muted(format!("and {more} more"))))
         });
@@ -273,14 +272,18 @@ impl FilesTab {
     }
 
     /// The foot of the folder while the patterns are not saved.
-    fn foot(&self, cx: &mut Context<Self>) -> Option<Foot> {
+    fn foot(&self, room: &Room, cx: &mut Context<Self>) -> Option<Foot> {
         self.draft.as_ref()?;
         let discard = neutral_button("discard", "Discard").on_click(cx.listener(|tab, _, _, cx| tab.discard(cx)));
         let tab = cx.weak_entity();
         let save = move |window: &mut Window, cx: &mut App| {
             let _ = tab.update(cx, |tab, cx| tab.save(window, cx));
         };
-        let line = "Saving reads the files again. None are deleted.";
+        // What matters most, where both sentences have no room.
+        let line = match room.narrow() {
+            true => "No file is deleted.",
+            false => "Saving reads the files again. None are deleted.",
+        };
         Some(Foot::new("Not saved yet").line(line, cx).button(discard).main(
             "Save and read again",
             !self.is_idle(cx),
@@ -292,16 +295,15 @@ impl FilesTab {
     /// The files as a part of the folder's page: what stands in the folder and
     /// what stands below it.
     #[allow(dead_code)] // For the folder page.
-    pub(crate) fn part(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Part {
-        let room = Room::of(window);
+    pub(crate) fn part(&mut self, room: &Room, _: &mut Window, cx: &mut Context<Self>) -> Part {
         let body = div()
             .id("files")
             .size_full()
             .overflow_y_scroll()
             .py(dp(room.pad))
-            .child(self.content(&room, cx))
+            .child(self.content(room, cx))
             .into_any_element();
-        Part { body, foot: self.foot(cx) }
+        Part { body, foot: self.foot(room, cx) }
     }
 }
 

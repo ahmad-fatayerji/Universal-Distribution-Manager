@@ -209,8 +209,8 @@ impl Files {
                 let count = self.shown.groups[group.index()].len();
                 let ticked = self.ticked_shown[group.index()];
                 let text = match self.choosable {
-                    true => format!("{} · {ticked} of {count}", group.label()),
-                    false => format!("{} · {count}", group.label()),
+                    true => format!("{}, {ticked} of {count}", group.label()),
+                    false => format!("{}, {count}", group.label()),
                 };
                 let content = div().text_body().font_weight(FontWeight::SEMIBOLD).child(text.clone());
                 (text, content, ticked == count, ticked > 0 && ticked < count)
@@ -223,9 +223,9 @@ impl Files {
                     _ => format::bytes(file.bytes),
                 };
                 let why = file.private.map(|why| match (file.group(), file.change) {
-                    (Group::Private, ImportChange::Added) => format!("Added · {why}"),
-                    (Group::Private, ImportChange::Replaced) => format!("Replaced · {why}"),
-                    (Group::Private, ImportChange::Removed) => format!("Removed · {why}"),
+                    (Group::Private, ImportChange::Added) => format!("Added. {why}"),
+                    (Group::Private, ImportChange::Replaced) => format!("Replaced. {why}"),
+                    (Group::Private, ImportChange::Removed) => format!("Removed. {why}"),
                     _ => why.to_string(),
                 });
                 let label = match &why {
