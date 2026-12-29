@@ -73,6 +73,8 @@ impl RenderOnce for TextArea {
             .bordered(false)
             .border_1()
             .rounded(px(10.0))
+            // With what the library leaves inside, the text stands as in a text field.
+            .px(dp(4.0))
             .text_size(dp(15.0))
             .bg(t.button)
             .border_color(t.border_strong)

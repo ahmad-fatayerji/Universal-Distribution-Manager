@@ -1,6 +1,6 @@
 //! The create page as a person uses it.
 
-use gpui_kit::{Entity, TestAppContext};
+use gpui_kit::{ClipboardItem, Entity, TestAppContext};
 use udm_api::{Backend as _, JobKind, JobOutcome, JobState, PatchBase, PatchTarget, Preset};
 
 use super::NewPatchPage;
@@ -306,6 +306,8 @@ async fn what_is_typed_reaches_the_patch_and_whoever_applies_it(cx: &mut TestApp
     let page = page(&app, cx);
     assert_eq!(page.read_with(cx, |page, cx| page.name.read(cx).value().clone()).as_ref(), "Winter");
     app.click(cx, "Done");
+    let said = |cx: &mut _| app.labels(cx).iter().any(|label| label.contains("Called “Winter” in the patch"));
+    assert!(said(cx), "{:?}", app.labels(cx));
     app.press(cx, "enter");
     app.advance(cx, 20.0);
     let jobs = app.backend.jobs().expect("jobs");
@@ -314,6 +316,8 @@ async fn what_is_typed_reaches_the_patch_and_whoever_applies_it(cx: &mut TestApp
         _ => None,
     });
     let patch = patch.expect("made");
+    let named = page.read_with(cx, |page, cx| page.called(super::Which::New, cx));
+    assert_eq!(named.as_deref(), Some("Winter"), "as whoever gets it sees it");
     let told = app.backend.inspect_patch(&patch).expect("opens");
     assert_eq!((told.label.as_deref(), told.notes.as_str()), (Some("Winter"), "Snow on every map."));
     app.go(cx, Place::ApplyPatch { file: Some(patch), folder: None });
@@ -322,6 +326,24 @@ async fn what_is_typed_reaches_the_patch_and_whoever_applies_it(cx: &mut TestApp
         "{:?}",
         app.labels(cx)
     );
+}
+
+/// The engine refuses what is longer, and would do so after all the work.
+#[gpui_kit::test]
+async fn no_more_can_be_typed_than_a_patch_holds(cx: &mut TestAppContext) {
+    let app = App::open(cx, 900.0).await;
+    app.go(cx, both_versions(&app));
+    let page = page(&app, cx);
+    app.click(cx, "Options…");
+    for (field, text) in [("Name of the new version", "é".repeat(130)), ("What’s new", "é\n\u{b}".repeat(10_001))] {
+        app.click(cx, field);
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        app.press(cx, "ctrl-v");
+    }
+    let typed = page.read_with(cx, |page, cx| {
+        (page.name.read(cx).value().chars().count(), page.notes.read(cx).value().chars().count())
+    });
+    assert_eq!(typed, (super::LONGEST_NAME, udm_core::version::MAX_NOTES_CHARS));
 }
 
 #[gpui_kit::test]

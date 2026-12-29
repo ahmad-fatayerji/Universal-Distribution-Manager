@@ -51,6 +51,7 @@ pub fn open(page: Entity<NewPatchPage>, window: &mut Window, cx: &mut App) {
             .child(
                 dialog_body()
                     .pt(dp(8.0))
+                    .gap(dp(22.0))
                     .child(FormField::new("Speed or size").child(preset.name("Speed or size").wide()).child(means))
                     .child(FormField::new(NAME).child(text_input(&name, NAME)))
                     .child(FormField::new(NEWS).child(text_area(&notes, NEWS))),
