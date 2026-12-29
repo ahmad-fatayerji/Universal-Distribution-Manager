@@ -54,9 +54,12 @@ fn the_menu_has_what_makes_sense_for_whom_it_is() {
         names(&entries(&Whom::Group(group.clone()), None, Vec::new())),
         ["Who is in it…", "Invite people…", "-", "Leave group…"]
     );
-    // The owner of an empty group cannot hand it to anybody.
+    // The owner of an empty group cannot hand it to anybody, and deletes it.
     group.members.retain(|member| member.is_me);
-    assert_eq!(names(&entries(&Whom::Group(group), None, Vec::new())), ["Who is in it…", "Invite people…"]);
+    assert_eq!(
+        names(&entries(&Whom::Group(group), None, Vec::new())),
+        ["Who is in it…", "Invite people…", "-", "Delete group…"]
+    );
 }
 
 #[test]
@@ -241,6 +244,16 @@ async fn a_group_needs_a_name_and_leaving_it_asks_first(cx: &mut TestAppContext)
     assert!(app.shows(cx, "Nobody is in Book club yet"));
 
     assert!(!app.shows(cx, "Leave group…"), "a group needs an owner, and there is nobody else");
+    app.click(cx, "Delete group…");
+    app.press(cx, "enter");
+    assert_eq!(groups(&app).len(), before + 1, "Enter goes back");
+    app.click(cx, "Delete group…");
+    app.click(cx, "Delete group");
+    assert_eq!(groups(&app).len(), before, "with nobody else in it, leaving ends it");
+    app.dialog(cx, Dialog::Group { id: None });
+    app.input(cx, "Book club");
+    app.press(cx, "enter");
+    let made = groups(&app);
 
     let theirs = made.iter().find(|group| group.my_role == Role::Member).expect("a member of one").id;
     app.dialog(cx, Dialog::Group { id: Some(theirs) });

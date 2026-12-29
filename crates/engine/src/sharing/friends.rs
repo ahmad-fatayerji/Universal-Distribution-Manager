@@ -194,11 +194,35 @@ pub(super) fn remove_member(engine: &Inner, group: GroupId, device: DeviceId) ->
 pub(super) fn leave_group(engine: &Inner, group: GroupId) -> Result<()> {
     let state = mine(engine, group)?;
     let identity = identity(engine)?;
+    // Whoever is alone in it is its owner, with nobody to hand it on to.
+    if state.members().keys().all(|member| *member == identity.device_id()) {
+        return delete_group(engine, group);
+    }
     groups::append(engine, &identity, group, Action::Leave)?;
     let mut others: BTreeSet<DeviceId> = state.members().keys().copied().collect();
     others.remove(&identity.device_id());
     partings::note(engine, group, &others)?;
     // Nothing is shared with the group from here on.
+    refresh(engine)?;
+    engine.emit(Event::SharingChanged);
+    Ok(())
+}
+
+/// Ends a group that nobody else is in: its history, what was arranged with it
+/// and the invitations into it.
+fn delete_group(engine: &Inner, group: GroupId) -> Result<()> {
+    engine.db.batch(|| {
+        for collection in engine.db.collections_shared_with(SharedWith::Group(group))? {
+            engine.db.stop_sharing_with(collection, SharedWith::Group(group))?;
+        }
+        Ok(())
+    })?;
+    offers::retain(engine, |_, to| to != To::Group(group))?;
+    groups::remove(engine, group)?;
+    book(engine).change(|records| {
+        records.trusted_groups.retain(|(known, _)| *known != group);
+        records.partings.retain(|(_, known), _| *known != group);
+    })?;
     refresh(engine)?;
     engine.emit(Event::SharingChanged);
     Ok(())

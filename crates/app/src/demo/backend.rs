@@ -694,7 +694,8 @@ impl Backend for DemoBackend {
 
     fn leave_group(&self, group: GroupId) -> Result<()> {
         self.change(|s, events| {
-            if s.group_mut(group)?.my_role == Role::Owner {
+            let known = s.group_mut(group)?;
+            if known.my_role == Role::Owner && known.members.len() > 1 {
                 return Err(may_not());
             }
             s.groups.retain(|g| g.id != group);

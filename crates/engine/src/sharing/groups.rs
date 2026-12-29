@@ -132,6 +132,15 @@ pub(super) fn create(engine: &Inner, identity: &Identity, name: &str) -> Result<
     Ok(group)
 }
 
+/// Forgets a group and its history.
+pub(super) fn remove(engine: &Inner, group: GroupId) -> Result<()> {
+    let mut logs = held(engine)?;
+    // The founding hash first: a history without it is not read again.
+    book(engine).change(|records| _ = records.groups.remove(&group))?;
+    logs.get_or_insert_default().remove(&group);
+    engine.db.remove_group(group)
+}
+
 /// Runs a change of this device on a group's log and stores what it added.
 fn change<T>(engine: &Inner, group: GroupId, work: impl FnOnce(&mut GroupLog) -> Result<T>) -> Result<T> {
     let mut logs = held(engine)?;
