@@ -38,6 +38,13 @@ impl Asked {
         Self { source, change, _changed }
     }
 
+    /// It is the way back to what was in the folder before another program changed
+    /// it, and is called that.
+    pub fn going_back(self, cx: &mut App) -> Self {
+        self.change.update(cx, |change, _| change.goes_back = true);
+        self
+    }
+
     /// The same change for another page, which is told from now on.
     pub fn handed_to<V: 'static>(
         self,

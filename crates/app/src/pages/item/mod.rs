@@ -23,7 +23,8 @@ use gpui_kit::component::button::Button;
 use gpui_kit::component::input::InputState;
 use gpui_kit::*;
 use udm_api::{
-    BuildId, CollectionId, FriendVersion, ItemDetail, JobInfo, JobKind, LibraryItem, PackageInfo, UpdateSource,
+    BuildId, CollectionId, FriendVersion, ItemDetail, JobInfo, JobKind, JobOutcome, JobState, LibraryItem, PackageInfo,
+    UpdateSource,
 };
 
 use self::not_here::{Linked, NotHere};
@@ -114,7 +115,7 @@ pub struct ItemPage {
     work: Work,
     /// The folder is not in the library, but somebody offers it.
     not_here: Option<(Entity<NotHere>, [Subscription; 2])>,
-    /// That a launcher updated the folder was already said.
+    /// That a launcher updated the folder was already said, until that is settled.
     told_update: bool,
     /// What to get as soon as the library has the folder.
     wanted: Option<BuildId>,
@@ -255,7 +256,8 @@ impl ItemPage {
 
     /// Whether the page shows that work itself, so that no toast has to.
     pub fn tells(&self, job: &JobInfo) -> bool {
-        let here = is_change(job.kind) || job.kind == JobKind::KeepCopy;
+        let recorded = matches!(job.state, JobState::Completed(JobOutcome::Scanned { changed: true, .. }));
+        let here = is_change(job.kind) || job.kind == JobKind::KeepCopy || recorded;
         self.tab == ItemTab::Versions && job.collection == Some(self.id) && here
     }
 

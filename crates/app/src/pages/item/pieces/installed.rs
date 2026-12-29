@@ -4,8 +4,9 @@
 use gpui_kit::*;
 use udm_api::{ItemDetail, ItemStatus, UpdateSource};
 
+use super::super::keep::{self, WayBack};
 use super::super::words::{self, Damage};
-use super::super::{ItemPage, Packages, keep};
+use super::super::{ItemPage, Packages};
 use super::next::beside_words;
 use super::{Scene, warned};
 use crate::flows::parts::join_names;
@@ -52,6 +53,10 @@ impl ItemPage {
                 })
                 .into_any_element()
         };
+        let problem = || {
+            let installed = scene.installed?.build;
+            keep::copy_problem(&scene.data.copy, installed, item.origin.as_deref())
+        };
         let settled = |lines: Lines, note: Option<String>, buttons: Vec<AnyElement>| {
             let lines = match note {
                 Some(note) => lines.note_plain(&note),
@@ -67,11 +72,11 @@ impl ItemPage {
             let record = item.clone();
             let keep = big(main_button("record", "Keep as a new version"))
                 .on_click(move |_, window, cx| record_changes(&record, window, cx));
-            // A launcher has replaced the files, so going back needs them kept.
-            let can_restore = item.origin.is_none() || scene.installed.is_some_and(|version| version.kept_bytes > 0);
+            // While nobody can say, a launcher is thought to have replaced everything.
+            let can_restore = WayBack::of(scene.data).is_open().unwrap_or(item.origin.is_none());
             let buttons = [keep.into_any_element()].into_iter().chain(can_restore.then(restore));
             let lines = scene.installed_lines(SharedString::from(label), cx);
-            return Installed { lines: settled(lines, damage, buttons.collect()), leads: true };
+            return Installed { lines: settled(lines, damage.or_else(problem), buttons.collect()), leads: true };
         }
         if damage.is_some() {
             let lines = scene.installed_lines(warned("Some files are different", cx), cx);
@@ -85,15 +90,11 @@ impl ItemPage {
                 .on_click(move |_, window, cx| nav::go(Place::Folder { id, tab: ItemTab::Profiles }, window, cx));
             return Installed { lines: settled(lines, Some(off), vec![review.into_any_element()]), leads: false };
         }
-        let (controls, friends) = self.who_gets_it(scene, cx);
+        let (mut controls, friends) = self.who_gets_it(scene, cx);
+        controls.extend(keep::copy_again(item, &scene.data.copy, cx).map(IntoElement::into_any_element));
         // Where a line about friends stands in the size's place, a copy that is
         // behind still says so.
-        let problem = keep::copy_problem(&scene.data.copy, item.origin.as_deref()).filter(|_| friends);
-        let lines = match problem {
-            Some(problem) => lines.note_plain(&problem),
-            None => lines,
-        };
-        Installed { lines: lines.action(controls), leads: false }
+        Installed { lines: settled(lines, problem().filter(|_| friends), controls), leads: false }
     }
 
     /// *Offer…* and one line about friends while there is somebody, else how much

@@ -23,7 +23,24 @@ impl ItemPage {
     /// The sides of a patch of this folder, as far as they are certain.
     pub fn sides(&self, cx: &App) -> PatchSides {
         let idle = crate::app::store(cx).read(cx).item(self.id).is_some_and(|item| words::is_idle(&item.status));
-        self.detail.read(cx).ready().filter(|_| idle).map(|data| patch_sides(data)).unwrap_or_default()
+        self.detail.read(cx).ready().filter(|_| idle).map(|data| self.sides_of(data)).unwrap_or_default()
+    }
+
+    /// From the version before the installed one to that. After a launcher's update
+    /// that is not recorded yet, from what was recorded to what is there now.
+    fn sides_of(&self, data: &ItemDetail) -> PatchSides {
+        let item = data.item.id;
+        let version = |build| PatchBase::KnownVersion { item, build };
+        let Some(installed) = data.versions.iter().find(|version| version.is_current).map(|version| version.build)
+        else {
+            return PatchSides::default();
+        };
+        if data.changes.as_ref().is_some_and(|changes| changes.updated_by.is_some()) {
+            let now = PatchTarget::Folder(data.item.path.clone());
+            return PatchSides { from: Some(version(installed)), to: Some(now) };
+        }
+        let before = self.work.just_replaced().or_else(|| version_before(&data.versions).map(|version| version.build));
+        PatchSides { from: before.map(version), to: Some(PatchTarget::KnownVersion { item, build: installed }) }
     }
 
     /// The parts, then *Create patch* and the menu.
@@ -38,7 +55,7 @@ impl ItemPage {
         let data = self.detail.read(cx).ready();
         let empty = data.is_some_and(|data| words::is_still_empty(data));
         let idle = words::is_idle(&item.status) && !empty;
-        let sides = data.map(|data| patch_sides(data)).unwrap_or_default();
+        let sides = data.map(|data| self.sides_of(data)).unwrap_or_default();
         let parts = if room.narrow() {
             self.parts_menu(window, cx).into_any_element()
         } else {
@@ -216,16 +233,6 @@ fn publishers(data: Option<&ItemDetail>, item: udm_api::CollectionId, cx: &App) 
         }
     }
     all
-}
-
-/// From the version before the installed one to that.
-pub(super) fn patch_sides(data: &ItemDetail) -> PatchSides {
-    let item = data.item.id;
-    let installed = data.versions.iter().find(|version| version.is_current);
-    PatchSides {
-        from: version_before(&data.versions).map(|version| PatchBase::KnownVersion { item, build: version.build }),
-        to: installed.map(|version| PatchTarget::KnownVersion { item, build: version.build }),
-    }
 }
 
 fn entries(

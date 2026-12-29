@@ -3,7 +3,8 @@
 use gpui_kit::test::{TestEventExt as _, TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{MouseButton, TestAppContext, Window, px};
 use udm_api::{
-    Backend, BuildId, CollectionId, CopyState, PatchBase, PatchTarget, ProfileInfo, Relationship, RetentionPolicy,
+    Availability, Backend, BuildId, CollectionId, CopyState, PatchBase, PatchTarget, ProfileInfo, Relationship,
+    RetentionPolicy,
 };
 use udm_core::version::RelationBasis;
 
@@ -119,10 +120,7 @@ async fn changed_files_can_be_recorded_or_put_back(cx: &mut TestAppContext) {
     cx.run_until_parked();
     // A launcher's folder offers *Restore* only once the version is kept here.
     assert!(!app.shows(cx, "Restore files"));
-    app.backend.edit_versions(id, |versions| {
-        versions.iter_mut().filter(|version| version.is_current).for_each(|version| version.kept_bytes = 1);
-    });
-    cx.run_until_parked();
+    store_installed(&app, id, cx);
     app.click(cx, "Restore files");
     assert!(app.has_dialog(cx), "shows first what is put back");
     app.press(cx, "escape");
@@ -143,6 +141,19 @@ async fn a_folder_that_its_launcher_updated_says_so_and_keeps_the_state_in_one_c
     assert!(!app.shows(cx, "Go back to Build 2231"));
     assert!(app.shows(cx, "Keep a copy next time…"), "the message offers it");
     assert_eq!(app.toasts(cx), 1);
+    // From what was recorded to what is there now, also before that is recorded.
+    let from = Some(PatchBase::KnownVersion { item: id, build: installed(&app, id) });
+    let to = Some(PatchTarget::Folder(app.backend.item(id).expect("item").item.path));
+    for button in ["Create patch from Build 2231", "Create patch"] {
+        app.click(cx, button);
+        assert_eq!(app.place(cx), Place::NewPatch(PatchSides { from: from.clone(), to: to.clone() }), "{button}");
+        assert!(app.labels(cx).iter().any(|label| label.contains("What is installed now")), "{:?}", app.labels(cx));
+        // The offer would lie on the button of this page. It is made once.
+        cx.executor().advance_clock(std::time::Duration::from_secs(1));
+        app.act(cx, |_, _| ());
+        assert_eq!(app.toasts(cx), 0, "{button}");
+        app.go(cx, Place::Folder { id, tab: ItemTab::Versions });
+    }
     // One click, without a question.
     app.click(cx, "Keep as a new version");
     assert!(!app.has_dialog(cx));
@@ -150,22 +161,58 @@ async fn a_folder_that_its_launcher_updated_says_so_and_keeps_the_state_in_one_c
     assert_eq!(app.backend.versions(id).expect("versions").len(), before + 1);
     assert!(app.shows(cx, "Installed by Steam") && app.shows(cx, "Create patch from Build 2231"));
     assert!(!app.shows(cx, "Keep as a new version"));
-    app.click(cx, "Create patch from Build 2231");
-    let Place::NewPatch(sides) = app.place(cx) else { panic!("the patch page") };
-    assert!(sides.from.is_some() && sides.to.is_some(), "filled in already");
+    assert!(!app.shows(cx, "Remembered the files of Hollow Reach as a version"), "the page shows it");
+    let to = Some(PatchTarget::KnownVersion { item: id, build: installed(&app, id) });
+    app.click(cx, "Create patch");
+    assert_eq!(app.place(cx), Place::NewPatch(PatchSides { from: from.clone(), to: to.clone() }));
+    app.go(cx, Place::Folder { id, tab: ItemTab::Versions });
+    assert!(!app.shows(cx, "Installed by Steam"), "nobody says so any more");
+}
+
+fn installed(app: &App, id: CollectionId) -> BuildId {
+    app.backend.item(id).expect("item").item.version.expect("installed").build
+}
+
+/// All files of the installed version are kept here.
+fn store_installed(app: &App, id: CollectionId, cx: &mut TestAppContext) {
+    app.backend.edit_versions(id, |versions| {
+        versions.iter_mut().filter(|version| version.is_current).for_each(|version| version.kept_bytes = 1);
+    });
+    cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+async fn a_version_that_is_got_over_changed_files_is_not_the_launchers(cx: &mut TestAppContext) {
+    let (app, id) = open(cx, 1, ItemTab::Versions).await;
+    app.backend.edit_versions(id, |versions| {
+        let mut other = versions[0].clone();
+        (other.build, other.is_current, other.title) = (BuildId([77; 32]), false, Some("Build 2300".into()));
+        (other.availability, other.relationship) = (Availability::Offline, Relationship::Unknown);
+        other.kept_bytes = 1;
+        versions.push(other);
+    });
+    cx.run_until_parked();
+    assert!(app.shows(cx, "Installed by Steam"));
+    app.click(cx, "Switch: Build 2300");
+    app.advance(cx, 3.0);
+    assert!(app.has_dialog(cx), "{:?}", app.labels(cx));
+    app.click(cx, "Switch");
+    app.advance(cx, 60.0);
+    assert_eq!(installed(&app, id), BuildId([77; 32]));
+    assert!(!app.shows(cx, "Installed by Steam"), "{:?}", app.labels(cx));
 }
 
 #[gpui_kit::test]
 async fn with_the_version_stored_one_can_go_back_from_an_update(cx: &mut TestAppContext) {
     let (app, id) = open(cx, 1, ItemTab::Versions).await;
-    app.backend.edit_versions(id, |versions| {
-        versions.iter_mut().filter(|version| version.is_current).for_each(|version| version.kept_bytes = 1);
-    });
-    cx.run_until_parked();
+    store_installed(&app, id, cx);
     app.click(cx, "Go back to Build 2231");
     app.advance(cx, 3.0);
     assert!(app.has_dialog(cx), "shows first what is lost");
     assert!(app.shows(cx, "Steam may update it again the next time it runs."), "{:?}", app.labels(cx));
+    // The files that go are not the user's own.
+    assert!(app.labels(cx).iter().any(|label| label.starts_with("What is installed now is not kept")));
+    assert!(!app.labels(cx).iter().any(|label| label.contains("Your changes")), "{:?}", app.labels(cx));
 }
 
 /// The Steam game of the sample that is as it was recorded.
@@ -204,17 +251,29 @@ async fn a_copy_is_asked_for_made_and_gone_back_to_after_an_update(cx: &mut Test
     assert!(!app.shows(cx, "Keep a copy next time…"));
     app.click(cx, "Keep as a new version");
     app.advance(cx, 120.0);
+    // Then the new version is copied.
+    app.advance(cx, 20.0);
+    assert!(matches!(copy(&app), CopyState::Complete(label) if label.title.is_none()));
     app.click(cx, "Go back to Season 3");
-    assert!(app.has_dialog(cx) && app.shows(cx, "Go back to Season 3?"));
-    assert!(app.labels(cx).iter().any(|label| label.contains("Steam may update it again")), "{:?}", app.labels(cx));
-    app.click(cx, "Go back");
     app.advance(cx, 3.0);
-    // Which of them is newer is not known, and keeping what is there is a choice.
-    app.click(cx, "Switch");
+    // One question, though nobody knows which of the two is newer.
+    assert!(app.has_dialog(cx) && app.shows(cx, "Steam may update it again the next time it runs."));
+    app.click(cx, "Cancel");
+    assert!(app.shows(cx, "Before"), "nothing was done: {:?}", app.labels(cx));
+    app.click(cx, "Go back to Season 3");
+    app.advance(cx, 3.0);
+    app.click(cx, "Go back");
     app.advance(cx, 60.0);
+    assert!(!app.has_dialog(cx));
     let library = app.backend.library().expect("library");
     let installed = library.iter().find(|item| item.id == id).and_then(|item| item.version.as_ref());
     assert_eq!(installed.and_then(|version| version.title.as_deref()), Some("Season 3"));
+    // What Steam brought stays, and what is installed now is copied in its turn.
+    let versions = app.backend.versions(id).expect("versions");
+    assert!(versions.iter().any(|version| version.title.is_none() && version.availability == Availability::Offline));
+    app.advance(cx, 20.0);
+    app.advance(cx, 20.0);
+    assert!(matches!(copy(&app), CopyState::Complete(label) if label.title() == "Season 3"), "{:?}", copy(&app));
 }
 
 #[gpui_kit::test]
@@ -247,6 +306,58 @@ async fn a_cancelled_first_copy_and_a_copy_switched_off(cx: &mut TestAppContext)
 }
 
 #[gpui_kit::test]
+async fn a_copy_that_was_stopped_or_failed_can_be_made_again(cx: &mut TestAppContext) {
+    let (app, id) = racers(cx).await;
+    let copy = |app: &App| app.backend.item(id).expect("item").copy;
+    switch_on(&app, cx);
+    app.backend.break_latest();
+    app.advance(cx, 20.0);
+    assert!(app.shows(cx, "64 GB on this PC. The copy could not be made. Activity says why."), "{:?}", app.labels(cx));
+    app.click(cx, "Copy again");
+    app.advance(cx, 20.0);
+    let CopyState::Complete(_) = copy(&app) else { panic!("{:?}", copy(&app)) };
+}
+
+#[gpui_kit::test]
+async fn a_later_copy_that_is_cancelled_leaves_the_first_one(cx: &mut TestAppContext) {
+    let (app, id) = racers(cx).await;
+    switch_on(&app, cx);
+    app.advance(cx, 20.0);
+    app.advance(cx, 30.0);
+    app.click(cx, "Keep as a new version");
+    let begun = (0..60).any(|_| {
+        app.advance(cx, 1.0);
+        matches!(app.backend.item(id).expect("item").copy, CopyState::Making { complete: Some(_), .. })
+    });
+    assert!(begun);
+    app.click(cx, "Cancel this task");
+    app.advance(cx, 1.0);
+    let CopyState::Behind { complete: Some(first), .. } = app.backend.item(id).expect("item").copy else {
+        panic!("it stays on, with the copy of before")
+    };
+    assert_eq!(first.title(), "Season 3");
+    assert!(app.shows(cx, "Go back to Season 3") && app.shows(cx, "64 GB on this PC. Not copied yet."));
+    app.click(cx, "Copy now");
+    app.advance(cx, 20.0);
+    assert!(app.shows(cx, "64 GB on this PC, and a copy"), "{:?}", app.labels(cx));
+}
+
+#[gpui_kit::test]
+async fn a_copy_switched_on_after_an_update_says_when_it_is_made(cx: &mut TestAppContext) {
+    let (app, id) = open(cx, 1, ItemTab::Versions).await;
+    app.click(cx, "Keep a copy next time…");
+    let asks = app.labels(cx).into_iter().any(|label| label.contains("once you keep what is installed now"));
+    assert!(asks, "{:?}", app.labels(cx));
+    app.click(cx, "Keep a copy");
+    app.advance(cx, 1.0);
+    assert!(app.shows(cx, "Not kept as a version or copied yet"));
+    // Without the launcher's word it is one of several things to be said.
+    app.backend.launcher_says_nothing(id);
+    cx.run_until_parked();
+    assert!(app.shows(cx, "The copy waits until you keep or restore the changed files."), "{:?}", app.labels(cx));
+}
+
+#[gpui_kit::test]
 async fn a_folder_without_another_program_has_no_copy_entry(cx: &mut TestAppContext) {
     let (app, _) = open(cx, 0, ItemTab::Versions).await;
     app.click(cx, "More actions");
@@ -270,6 +381,11 @@ async fn a_long_name_leaves_the_menu_in_a_narrow_window(cx: &mut TestAppContext)
     app.go(cx, Place::Folder { id, tab: ItemTab::Versions });
     let more = app.find(cx, "More actions").expect("the menu").bounds();
     assert!(more.right() <= px(760.0), "{more:?}");
+    // Nor does the menu lose its last entry below the edge.
+    app.click(cx, "More actions");
+    let (first, last) = ("Open in Explorer", "Remove from library…");
+    let [first, last] = [first, last].map(|label| app.find(cx, label).expect("in the menu").bounds());
+    assert!(first.top() >= px(0.0) && last.bottom() <= px(560.0), "{first:?} {last:?}");
 }
 
 /// The two versions of the sample folder that stand in it, and one below.

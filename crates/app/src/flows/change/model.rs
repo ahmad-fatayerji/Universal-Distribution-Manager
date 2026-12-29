@@ -197,6 +197,14 @@ pub fn action_label(preview: &UpdatePreview, switch: Option<&Switch>) -> &'stati
     }
 }
 
+/// The title for going back, whatever is known about the order of the two.
+pub fn back_title(preview: &UpdatePreview) -> String {
+    match &preview.to.title {
+        Some(name) => format!("Go back to {name}"),
+        None => "Go back to this version".into(),
+    }
+}
+
 /// The title of the dialog, which says it all.
 pub fn title(preview: &UpdatePreview, switch: Option<&Switch>) -> String {
     let named = preview.to.title.as_deref();
@@ -213,7 +221,7 @@ pub fn title(preview: &UpdatePreview, switch: Option<&Switch>) -> String {
         },
         UpdateSource::Restore { .. } => format!("Restore {}", preview.item_name),
         _ => match action_label(preview, switch) {
-            "Go back" => with("Go back to", "Go back to this version"),
+            "Go back" => back_title(preview),
             "Update" => with("Update to", "Update"),
             "Get it" => with("Get", "Get this version"),
             "Apply" => with("Apply", "Apply the patch"),

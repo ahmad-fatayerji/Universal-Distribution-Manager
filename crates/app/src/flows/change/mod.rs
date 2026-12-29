@@ -60,6 +60,9 @@ pub struct Change {
     stage: Stage,
     /// The two profiles, for a change of profile.
     switch: Option<Switch>,
+    /// Back to what the folder held until another program changed it. Which of the
+    /// two is newer may not be known.
+    goes_back: bool,
     /// The user's own choice, which a new comparison leaves alone.
     keep_previous: Option<bool>,
     conflicts: ConflictChoice,
@@ -117,6 +120,7 @@ impl Change {
             name: if name.is_empty() { "Review changes".into() } else { name.into() },
             stage: Stage::Comparing(None),
             switch: None,
+            goes_back: false,
             keep_previous: None,
             conflicts: ConflictChoice::Stop,
             decided_for: Vec::new(),
@@ -284,7 +288,7 @@ impl Change {
             self.conflicts = ConflictChoice::Stop;
             self.decided_for = preview.conflicts.clone();
         }
-        self.conflict_list = (!preview.conflicts.is_empty())
+        self.conflict_list = (!preview.conflicts.is_empty() && !self.undoes_an_update(&preview))
             .then(|| cx.new(|cx| FileList::of_conflicts("Your files that are in the way", &preview.conflicts, cx)));
         self.stage = Stage::Ready(preview);
         // Enter does the main thing once there is one and nothing stands in its way.
@@ -298,8 +302,15 @@ impl Change {
     fn choices(&self, preview: &UpdatePreview) -> Choices {
         Choices {
             keep_previous: can_choose_history(preview) && self.keep_previous.unwrap_or(preview.keep_previous_default),
-            conflicts: self.conflicts,
+            conflicts: if self.undoes_an_update(preview) { ConflictChoice::Overwrite } else { self.conflicts },
         }
+    }
+
+    /// Going back while what the other program installed is not recorded. Its files
+    /// are all in the way then: they are what one goes back from, not the user's
+    /// own, and copies of each of them would be of no use to anybody.
+    fn undoes_an_update(&self, preview: &UpdatePreview) -> bool {
+        self.goes_back && matches!(preview.source, UpdateSource::Restore { .. })
     }
 
     fn ready_to_install(&self) -> Option<&UpdatePreview> {
@@ -351,6 +362,7 @@ impl Change {
     /// The title of the dialog around this.
     fn title(&self) -> SharedString {
         match &self.stage {
+            Stage::Ready(preview) if self.goes_back => model::back_title(preview).into(),
             Stage::Ready(preview) => model::title(preview, self.switch.as_ref()).into(),
             _ => self.name.clone(),
         }
@@ -374,9 +386,10 @@ impl Change {
             Stage::Ready(preview) if nothing_to_do(preview) => vec![leave("Close").primary()],
             Stage::Ready(preview) => {
                 let blocked = blocker(preview, self.choices(preview)).is_some();
+                let verb = if self.goes_back { "Go back" } else { action_label(preview, self.switch.as_ref()) };
                 let install = Button::new("preview-install")
                     .primary()
-                    .caption(action_label(preview, self.switch.as_ref()))
+                    .caption(verb)
                     .track_focus(&self.primary)
                     .loading(self.installing)
                     .main_off(self.installing || blocked, &tokens(cx))

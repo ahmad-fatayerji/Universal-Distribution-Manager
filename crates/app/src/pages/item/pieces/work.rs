@@ -5,26 +5,25 @@
 use gpui_kit::assets::IconName;
 use gpui_kit::*;
 use udm_api::{
-    BuildId, Failure, ItemDetail, ItemStatus, JobId, JobInfo, JobKind, JobState, PatchBase, PatchTarget, PeerRef,
-    RecoveryAction, Relationship, UpdateSource, VersionInfo, peer_names,
+    BuildId, Failure, ItemDetail, ItemStatus, JobId, JobInfo, JobKind, JobState, PatchTarget, PeerRef, RecoveryAction,
+    Relationship, UpdateSource, VersionInfo, peer_names,
 };
 
 use super::super::ItemPage;
 use super::super::versions::files_here;
 use super::installed::size_words;
-use super::launcher::gone_words;
+use super::launcher::{gone_words, patch_from};
 use super::next::get_label;
 use super::{Folded, Scene, muted, named, plain_name, small_work};
 use crate::flows::change::{Asked, Next};
 use crate::flows::on_page;
-use crate::nav::{self, PatchSides};
 use crate::store::perform;
 use crate::theme::{dp, tokens};
 use crate::ui::folder::lines::said;
 use crate::ui::folder::{Lines, Piece};
 use crate::ui::person::{Disc, discs, person_label};
 use crate::ui::seam::SeamState;
-use crate::ui::{big, confirm, failure_dialog, icon, neutral_button, progress_line, quiet_button};
+use crate::ui::{big, failure_dialog, icon, neutral_button, progress_line, quiet_button};
 
 /// What could not be done, and how to try it again.
 struct Failed {
@@ -76,7 +75,8 @@ impl Work {
         if self.installed != installed {
             self.before = self.installed;
             self.installed = installed;
-            self.replaced = self.changed_by.take();
+            // What this app put in the place of the changed files is nobody else's.
+            self.replaced = self.changed_by.take().filter(|_| is_recorded(data));
             self.failed = None;
         }
         match &data.changes {
@@ -87,10 +87,23 @@ impl Work {
         }
     }
 
+    /// The version whose files another program replaced, just after what came in
+    /// their place was recorded.
+    pub fn just_replaced(&self) -> Option<BuildId> {
+        self.before.filter(|_| self.replaced.is_some())
+    }
+
     /// "Installed by Steam", just after its update was recorded.
     pub(super) fn installed_by(&self) -> Option<String> {
         self.replaced.clone().flatten().map(|launcher| format!("Installed by {launcher}"))
     }
+}
+
+/// Whether the installed version was found in the folder, and not installed by this
+/// app.
+fn is_recorded(data: &ItemDetail) -> bool {
+    let installed = data.versions.iter().find(|version| version.is_current);
+    installed.is_some_and(|version| version.dates.scanned > version.dates.installed)
 }
 
 /// The kinds of work that the seam of the folder page is sewn for.
@@ -135,13 +148,23 @@ impl ItemPage {
     /// *Get*, *Update*, *Go back*, *Switch*: compare, then go ahead, or show the
     /// decision.
     pub(crate) fn start(&mut self, source: UpdateSource, window: &mut Window, cx: &mut Context<Self>) {
+        self.ask(Asked::new(source, window, cx, |page: &mut Self, window, cx| page.go_on(window, cx)), window, cx);
+    }
+
+    /// *Go back* to what was in the folder before another program changed it. That
+    /// it was there before is certain, also where nobody knows which is newer.
+    pub(super) fn go_back(&mut self, source: UpdateSource, window: &mut Window, cx: &mut Context<Self>) {
+        let asked = Asked::new(source, window, cx, |page: &mut Self, window, cx| page.go_on(window, cx));
+        self.ask(asked.going_back(cx), window, cx);
+    }
+
+    fn ask(&mut self, asked: Asked, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(failed) = self.work.failed.take()
             && let Some(job) = failed.job
         {
             perform(window, cx, None, move |backend| backend.dismiss_job(job));
         }
-        self.work.before = None;
-        self.work.asked = Some(Asked::new(source, window, cx, |page: &mut Self, window, cx| page.go_on(window, cx)));
+        self.work.asked = Some(asked);
         cx.notify();
     }
 
@@ -360,33 +383,20 @@ impl ItemPage {
                     true => get_label(before, "Update", "to "),
                     false => ("Go back".to_string(), format!("Go back to {title}")),
                 };
-                // Where a launcher updates the folder, going back is asked about first.
-                let ask = self.go_back_question(scene, before).filter(|_| !gone_back);
                 let button = big(neutral_button("go-back", label)).accessibility_label(spoken).on_click(cx.listener(
                     move |page, _, window, cx| {
                         let source = UpdateSource::Version { item, build };
-                        let Some(spec) = ask.clone() else {
-                            return page.start(source, window, cx);
-                        };
-                        let page = cx.weak_entity();
-                        confirm(spec, window, cx, move |window, cx| {
-                            let _ = page.update(cx, |page, cx| page.start(source.clone(), window, cx));
-                        });
+                        match gone_back {
+                            true => page.start(source, window, cx),
+                            false => page.go_back(source, window, cx),
+                        }
                     },
                 ));
                 lines.date(scene.date(before, cx)).action([button.into_any_element()])
             }
-            // Its description is enough for a patch from it.
             (Some(by), false) => {
-                let why = gone_words(by.as_deref());
-                let sides = PatchSides {
-                    from: Some(PatchBase::KnownVersion { item, build }),
-                    to: scene.installed.map(|to| PatchTarget::KnownVersion { item, build: to.build }),
-                };
-                let patch = big(neutral_button("patch-from-before", "Create patch"))
-                    .accessibility_label(format!("Create patch from {title}"))
-                    .on_click(move |_, window, cx| nav::new_patch(sides.clone(), window, cx));
-                lines.date(muted(why, cx)).action([patch.into_any_element()])
+                let to = scene.installed.map(|to| PatchTarget::KnownVersion { item, build: to.build })?;
+                lines.date(muted(gone_words(by.as_deref()), cx)).action([patch_from(scene, before, to, cx)])
             }
             (None, false) => lines.date(scene.date(before, cx)),
         };

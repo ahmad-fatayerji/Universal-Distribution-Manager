@@ -22,6 +22,7 @@ use crate::shell::{Start, View};
 use crate::testing::App;
 
 mod ends;
+mod launcher;
 mod sharing;
 mod space;
 

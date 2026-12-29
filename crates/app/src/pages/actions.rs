@@ -77,15 +77,16 @@ pub fn locate(item: &LibraryItem, window: &mut Window, cx: &mut App) {
 /// Cancels a task. A safety copy that was never complete is switched off with it:
 /// it would otherwise stay on with nothing behind it.
 pub fn cancel_job(backend: &dyn Backend, job: JobId) -> udm_core::Result<()> {
-    let copies = backend.jobs()?.into_iter().find(|info| info.id == job && info.kind == JobKind::KeepCopy);
-    let first = copies.and_then(|info| info.collection).filter(|&id| {
-        backend.item(id).is_ok_and(|data| {
-            matches!(data.copy, CopyState::Making { complete: None, .. } | CopyState::Behind { complete: None, .. })
-        })
-    });
+    let info = backend.jobs()?.into_iter().find(|info| info.id == job);
     backend.cancel_job(job)?;
-    match first {
-        Some(id) => backend.set_keep_copy(id, false),
-        None => Ok(()),
+    let Some(folder) = info.filter(|info| info.kind == JobKind::KeepCopy).and_then(|info| info.collection) else {
+        return Ok(());
+    };
+    // Looked at afterwards: it may have been finished at that very moment.
+    match backend.item(folder)?.copy {
+        CopyState::Making { complete: None, .. } | CopyState::Behind { complete: None, .. } => {
+            backend.set_keep_copy(folder, false)
+        }
+        _ => Ok(()),
     }
 }

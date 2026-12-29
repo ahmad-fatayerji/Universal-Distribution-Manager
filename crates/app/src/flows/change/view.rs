@@ -114,7 +114,11 @@ impl Change {
                 .caption("Check again")
                 .on_click(cx.listener(|change, _, window, cx| change.compare_again(window, cx)))
         };
-        let notice = match model::issue(preview, choices)? {
+        let issue = match model::issue(preview, choices)? {
+            Issue::Conflicts if self.undoes_an_update(preview) => Issue::LosesEdits,
+            issue => issue,
+        };
+        let notice = match issue {
             Issue::Programs => {
                 let names = join_names(&preview.blocked_by);
                 Notice::warning("preview-blocked", format!("Close {names} first"))
@@ -140,6 +144,11 @@ impl Change {
                     )
             }
             Issue::Conflicts => return Some(self.conflict_choice(preview, cx)),
+            Issue::LosesEdits if self.goes_back => {
+                Notice::warning("preview-loses", "What is installed now is not kept").text(
+                    "Files that you changed are replaced too. Keep it as a new version first if you may want it back.",
+                )
+            }
             Issue::LosesEdits => Notice::warning("preview-loses", "Your changes will be lost")
                 .text("Keep them as a new version first if you need them."),
             Issue::DroppedAddons => {

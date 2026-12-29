@@ -10,7 +10,6 @@ use crate::ui::folder::lines::said;
 use crate::ui::{ButtonExt as _, dialog_footer, dialog_frame, dialog_title};
 
 /// A short decision. The button says what happens ("Stop sharing"), never "OK".
-#[derive(Clone)]
 pub struct ConfirmSpec {
     pub title: SharedString,
     pub message: SharedString,

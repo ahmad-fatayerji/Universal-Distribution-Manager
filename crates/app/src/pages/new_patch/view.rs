@@ -42,9 +42,15 @@ impl NewPatchPage {
     fn called(&self, which: Which, cx: &App) -> Option<SharedString> {
         match &self.side(which)?.source {
             Source::Version { .. } => self.version_of(which, cx)?.1.title.clone().map(Into::into),
+            Source::Folder(path) if self.is_library_folder(path, cx) => Some("what is installed now".into()),
             Source::Folder(path) => Some(super::file_title(path).into()),
             Source::List(path) => Some(stem(path).into()),
         }
+    }
+
+    /// The folder of a program as it is, of which no version was kept yet.
+    fn is_library_folder(&self, path: &Path, cx: &App) -> bool {
+        self.library.read(cx).ready().is_some_and(|folders| folders.iter().any(|folder| folder.path == path))
     }
 
     fn words(&self, which: Which, cx: &App) -> Words {
@@ -61,7 +67,10 @@ impl NewPatchPage {
             Source::Folder(path) => Words {
                 glyph: IconName::Folder,
                 name: super::file_title(path).into(),
-                place: "Another folder on this PC".into(),
+                place: match self.is_library_folder(path, cx) {
+                    true => "What is installed now".into(),
+                    false => "Another folder on this PC".into(),
+                },
                 line: path.display().to_string().into(),
                 problem,
             },
