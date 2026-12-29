@@ -419,10 +419,13 @@ async fn early_versions_are_one_switch(cx: &mut TestAppContext) {
     let app = settings(cx, "about").await;
     let channel = |app: &App| app.backend.settings().expect("settings").app_channel;
     assert_eq!(channel(&app), None, "as the running version has it, until somebody chooses");
+    let early = app.backend.app_update().expect("status").early;
+    let (first, then) =
+        if early { (Channel::Stable, Channel::Development) } else { (Channel::Development, Channel::Stable) };
     app.click(cx, "Get early versions");
-    assert_eq!(channel(&app), Some(Channel::Development));
+    assert_eq!(channel(&app), Some(first));
     app.click(cx, "Get early versions");
-    assert_eq!(channel(&app), Some(Channel::Stable));
+    assert_eq!(channel(&app), Some(then));
 }
 
 #[gpui_kit::test]
