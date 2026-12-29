@@ -1,5 +1,6 @@
 //! Add a folder or a single file: choose or drop it, and press *Add*. Nothing is
-//! moved or copied; everything else can be set later in the folder's tab.
+//! moved or copied; the dialog closes and the first reading goes on in the
+//! folder's row on Home. Everything else can be set later on the folder's page.
 
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -12,17 +13,16 @@ use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use udm_api::{
-    AddFolder, Audience, Backend, CollectionId, DiscoveredGame, ErrorKind, Failure, FolderSuggestion, JobId,
-    JobOutcome, PeerRef, format,
+    AddFolder, Audience, Backend, CollectionId, DiscoveredGame, ErrorKind, Failure, FolderSuggestion, JobId, PeerRef,
+    format,
 };
 
 use super::choose::{Choice, ChoiceList, Chosen};
 use super::parts::{muted, show_folder};
 use super::pick::{Pick, pick};
-use super::run::{Expected, JobRun, RunEvent};
 use crate::dialogs::{DialogView, close_button};
-use crate::nav::{self, Dialog};
-use crate::store::{perform, run_in};
+use crate::nav::{self, Dialog, Place};
+use crate::store::run_in;
 use crate::theme::{TextRole as _, dp, tokens};
 use crate::ui::person::Disc;
 use crate::ui::room::Room;
@@ -30,17 +30,6 @@ use crate::ui::{
     ButtonExt as _, ErrorNotice, FormField, IconButton, Tile, advice, answer_footer, dialog_body, dialog_footer,
     text_input,
 };
-
-enum Stage {
-    Choosing,
-    /// Added; the first scan is running.
-    Scanning {
-        item: CollectionId,
-        /// The name it was added with.
-        name: SharedString,
-        run: Entity<JobRun>,
-    },
-}
 
 pub struct AddFolderDialog {
     path: Option<PathBuf>,
@@ -51,7 +40,6 @@ pub struct AddFolderDialog {
     /// How many of them are not in the library yet.
     new_games: usize,
     show_games: bool,
-    stage: Stage,
     refused: Option<Failure>,
     adding: bool,
     _inspecting: Option<Task<()>>,
@@ -60,7 +48,6 @@ pub struct AddFolderDialog {
     _looking: Task<()>,
     choose: FocusHandle,
     close: FocusHandle,
-    _run_events: Option<Subscription>,
     _games: Option<Subscription>,
     _name_changed: Subscription,
 }
@@ -106,7 +93,6 @@ impl AddFolderDialog {
             games: None,
             new_games: 0,
             show_games: false,
-            stage: Stage::Choosing,
             refused: None,
             adding: false,
             _inspecting: None,
@@ -115,7 +101,6 @@ impl AddFolderDialog {
             _looking,
             choose: cx.focus_handle(),
             close: cx.focus_handle(),
-            _run_events: None,
             _games: None,
             _name_changed,
         };
@@ -174,13 +159,12 @@ impl AddFolderDialog {
     }
 
     fn add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.adding || !matches!(self.stage, Stage::Choosing) {
+        if self.adding {
             return;
         }
         let Some(request) = self.request(cx) else { return };
         self.adding = true;
         self.refused = None;
-        let name = SharedString::from(request.name.clone());
         self._working = Some(run_in(
             window,
             cx,
@@ -188,59 +172,18 @@ impl AddFolderDialog {
             |dialog, added, window, cx| {
                 dialog.adding = false;
                 match added {
-                    Ok((item, job)) => dialog.follow(item, name, job, window, cx),
+                    // The reading goes on in the folder's row on Home, which
+                    // also has the way to stop it.
+                    Ok(_) => {
+                        window.close_dialog(cx);
+                        nav::go(Place::Home, window, cx);
+                    }
                     Err(failure) => dialog.refused = Some(failure),
                 }
                 cx.notify();
             },
         ));
         cx.notify();
-    }
-
-    fn follow(
-        &mut self,
-        item: CollectionId,
-        name: SharedString,
-        scan: JobId,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let expected = Expected { retry: true, ..Expected::default() };
-        let run = cx.new(|cx| JobRun::new(scan, expected, window, cx));
-        self._run_events = Some(cx.subscribe_in(&run, window, |dialog, _, event: &RunEvent, window, cx| match event {
-            RunEvent::State => dialog.on_scan(window, cx),
-            RunEvent::Retry => dialog.scan_again(window, cx),
-        }));
-        self.stage = Stage::Scanning { item, name, run };
-        self.close.focus(window, cx);
-        cx.notify();
-    }
-
-    fn on_scan(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Stage::Scanning { item, name, run } = &self.stage else { return };
-        if matches!(run.read(cx).outcome(), Some(JobOutcome::Scanned { .. })) {
-            crate::nav::report(format!("Added {name}"), window, cx);
-            show_folder(*item, window, cx);
-        }
-        cx.notify();
-    }
-
-    fn scan_again(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Stage::Scanning { item, name, .. } = &self.stage else { return };
-        let (item, name) = (*item, name.clone());
-        self.refused = None;
-        self._working = Some(run_in(
-            window,
-            cx,
-            move |backend| backend.scan(item),
-            move |dialog, started, window, cx| match started {
-                Ok(job) => dialog.follow(item, name, job, window, cx),
-                Err(failure) => {
-                    dialog.refused = Some(failure);
-                    cx.notify();
-                }
-            },
-        ));
     }
 
     fn browse(&mut self, what: Pick, window: &mut Window, cx: &mut Context<Self>) {
@@ -499,71 +442,42 @@ fn is_bare(found: &FolderSuggestion) -> bool {
 
 impl DialogView for AddFolderDialog {
     fn title(&self, _cx: &App) -> SharedString {
-        match &self.stage {
-            Stage::Choosing => "Add a folder".into(),
-            Stage::Scanning { name, .. } => format!("Adding {name}").into(),
-        }
+        "Add a folder".into()
     }
 
     /// The ways themselves are the buttons.
     fn has_footer(&self) -> bool {
-        self.path.is_some() || self.show_games || matches!(self.stage, Stage::Scanning { .. })
+        self.path.is_some() || self.show_games
     }
 
     fn holds_work(&self, _cx: &App) -> bool {
-        matches!(self.stage, Stage::Choosing) && self.path.is_some()
+        self.path.is_some()
     }
 
     fn footer(&mut self, _: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let refused = self.refused.clone().map(|failure| ErrorNotice::new("add-error", failure));
-        match &self.stage {
-            Stage::Choosing if self.path.is_none() => {
-                let back = Button::new("add-back")
-                    .caption("Back")
-                    .on_click(cx.listener(|dialog, _, window, cx| dialog.hide_games(window, cx)));
-                dialog_footer(None, [back, close_button("Cancel")])
-            }
-            Stage::Choosing => {
-                let main = match self.found().and_then(|found| found.already_added) {
-                    Some(existing) => Button::new("add-open")
-                        .primary()
-                        .caption("Open it")
-                        .on_click(move |_, window, cx| show_folder(existing, window, cx)),
-                    None => {
-                        let ready = self.request(cx).is_some();
-                        Button::new("add-folder")
-                            .primary()
-                            .caption("Add")
-                            .loading(self.adding)
-                            .main_off(!ready || self.adding, &tokens(cx))
-                            .on_click(cx.listener(|dialog, _, window, cx| dialog.add(window, cx)))
-                    }
-                };
-                answer_footer(refused, None, [close_button("Cancel").track_focus(&self.close), main], cx)
-            }
-            Stage::Scanning { item, run, .. } => {
-                let item = *item;
-                let run = run.read(cx);
-                let active = run.is_active();
-                let scan = run.job().map(|job| job.id);
-                let mut buttons = Vec::new();
-                if !run.has_succeeded() {
-                    buttons.push(Button::new("add-stop").caption("Stop adding").on_click(move |_, window, cx| {
-                        window.close_dialog(cx);
-                        // Forgets the item; the files were only read.
-                        perform(window, cx, Some("Stopped. Nothing was changed"), move |backend| {
-                            stop_adding(backend, item, scan.filter(|_| active))
-                        });
-                    }));
-                }
-                let open = Button::new("add-open-item")
-                    .caption(if active { "Hide" } else { "Open folder" })
-                    .track_focus(&self.close)
-                    .on_click(move |_, window, cx| show_folder(item, window, cx));
-                buttons.push(if active { open } else { open.primary() });
-                answer_footer(refused, None, buttons, cx)
-            }
+        if self.path.is_none() {
+            let back = Button::new("add-back")
+                .caption("Back")
+                .on_click(cx.listener(|dialog, _, window, cx| dialog.hide_games(window, cx)));
+            return dialog_footer(None, [back, close_button("Cancel")]);
         }
+        let main = match self.found().and_then(|found| found.already_added) {
+            Some(existing) => Button::new("add-open")
+                .primary()
+                .caption("Open it")
+                .on_click(move |_, window, cx| show_folder(existing, window, cx)),
+            None => {
+                let ready = self.request(cx).is_some();
+                Button::new("add-folder")
+                    .primary()
+                    .caption("Add")
+                    .loading(self.adding)
+                    .main_off(!ready || self.adding, &tokens(cx))
+                    .on_click(cx.listener(|dialog, _, window, cx| dialog.add(window, cx)))
+            }
+        };
+        answer_footer(refused, None, [close_button("Cancel").track_focus(&self.close), main], cx)
     }
 
     fn confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -580,9 +494,6 @@ impl DialogView for AddFolderDialog {
 
 impl Render for AddFolderDialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if let Stage::Scanning { run, .. } = &self.stage {
-            return dialog_body().child(run.clone()).into_any_element();
-        }
         dialog_body()
             .id("add-body")
             // Dropping onto the filled-in dialog replaces the choice.
