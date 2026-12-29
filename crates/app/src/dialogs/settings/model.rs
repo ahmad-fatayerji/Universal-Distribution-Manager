@@ -110,7 +110,8 @@ pub struct FolderSpace {
     pub kept: u64,
     pub full_copies: u64,
     pub addons: u64,
-    /// What the safety copy takes, most of which the kept versions share.
+    /// What the safety copy takes. The kept versions share most of that, and once
+    /// it is finished `kept` has it too.
     pub copy: u64,
 }
 
@@ -119,12 +120,19 @@ impl FolderSpace {
         (self.kept_versions > 0).then(|| format::plural(self.kept_versions.into(), "kept version", "kept versions"))
     }
 
-    /// "3 kept versions use 6.0 GB instead of 93 GB"
+    /// "3 kept versions use 6.0 GB instead of 93 GB", "64 GB copy"
     pub fn kept_words(&self) -> Option<String> {
+        let all = format::bytes(self.kept.max(self.copy));
         let verb = if self.kept_versions == 1 { "uses" } else { "use" };
-        self.versions().map(|versions| {
-            format!("{versions} {verb} {} instead of {}", format::bytes(self.kept), format::bytes(self.full_copies))
-        })
+        match (self.versions(), self.copy) {
+            (None, 0) => None,
+            (None, _) => Some(format!("{all} copy")),
+            (Some(versions), 0) => {
+                Some(format!("{versions} {verb} {all} instead of {}", format::bytes(self.full_copies)))
+            }
+            // As one number: nobody could take apart what they share.
+            (Some(versions), _) => Some(format!("{versions} and a copy use {all}")),
+        }
     }
 }
 
@@ -236,7 +244,7 @@ mod tests {
 
     #[test]
     fn a_copy_counts_once_with_what_it_shares() {
-        let item = |history_bytes, copy_bytes| ItemStorage {
+        let item = |history_bytes, copy_bytes, kept_versions| ItemStorage {
             id: CollectionId::new(),
             name: "a".into(),
             installed_bytes: 100,
@@ -244,13 +252,14 @@ mod tests {
             profile_bytes: 0,
             copy_bytes,
             logical_history_bytes: 0,
-            kept_versions: 0,
+            kept_versions,
         };
-        let overview =
-            StorageOverview { items: vec![item(30, 100), item(0, 7), item(50, 40)], ..StorageOverview::default() };
-        let space = space(&overview);
+        // The first is not finished, the last one is.
+        let items = vec![item(30, 100, 1), item(0, 7, 0), item(50, 40, 2)];
+        let space = space(&StorageOverview { items, ..StorageOverview::default() });
         assert_eq!(space.extra, 30 + 70 + 7 + 50);
-        assert_eq!(space.folders.iter().map(|folder| folder.copy).collect::<Vec<_>>(), [100, 40, 7]);
+        let words = space.folders.iter().map(|folder| folder.kept_words().unwrap_or_default()).collect::<Vec<_>>();
+        assert_eq!(words, ["1 kept version and a copy use 100 B", "2 kept versions and a copy use 50 B", "7 B copy"]);
     }
 
     #[test]

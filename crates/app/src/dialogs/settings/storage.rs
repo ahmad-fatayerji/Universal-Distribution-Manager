@@ -117,9 +117,6 @@ impl StorageSettings {
             .map(|(bytes, what)| format!("{} {what}", format::bytes(*bytes)))
             .collect::<Vec<_>>();
         words.extend(folder.kept_words());
-        if folder.copy > 0 {
-            words.push(format!("{} copy", format::bytes(folder.copy)));
-        }
         let words = words.join(", ");
         let free = (folder.kept_versions > 0).then(|| {
             Button::new(("free", key))
