@@ -8,8 +8,8 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use udm_api::{
-    CollectionId, IncomingOffer, InterruptedUpdate, JobId, JobInfo, JobKind, JobState, LibraryItem, PeerRef,
-    UpdateSource, VersionInfo, format,
+    Backend, CollectionId, IncomingOffer, InterruptedUpdate, ItemStatus, JobId, JobInfo, JobKind, JobState,
+    LibraryItem, PeerRef, UpdateSource, VersionInfo, format,
 };
 
 use super::model::{self, Action, Said, Who, World};
@@ -127,6 +127,25 @@ impl HomePage {
         loaded.read(cx).ready().cloned().unwrap_or_default()
     }
 
+    /// The launcher of a changed folder, if it says that it has updated it. Only
+    /// asked for folders that a launcher has and that are changed.
+    fn updated_by(&mut self, item: &LibraryItem, cx: &mut Context<Self>) -> Option<String> {
+        if item.status != ItemStatus::ChangedLocally || item.origin.is_none() {
+            return None;
+        }
+        let id = item.id;
+        let (loaded, _) = self.updaters.entry(id).or_insert_with(|| {
+            let load =
+                move |backend: &dyn Backend| Ok(backend.item(id)?.changes.and_then(|changes| changes.updated_by));
+            let loaded = Loaded::new(cx, load, move |event| {
+                matches!(event, StoreEvent::Library) || matches!(event, StoreEvent::Item(changed) if *changed == id)
+            });
+            let watch = cx.observe(&loaded, |_, _, cx| cx.notify());
+            (loaded, watch)
+        });
+        loaded.read(cx).ready().cloned().flatten()
+    }
+
     /// A line of the list with the space under it.
     pub(super) fn row(&mut self, place: usize, height: f32, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let room = Room::of(window);
@@ -164,12 +183,14 @@ impl HomePage {
     fn folder(&mut self, item: &LibraryItem, room: &Room, window: &mut Window, cx: &mut Context<Self>) -> Row {
         let id = item.id;
         let versions = self.versions_of(id, cx);
+        let updated_by = self.updated_by(item, cx);
         let (job, people, seen) = {
             let store = crate::app::store(cx).read(cx);
             let job = item.active_job.and_then(|job| store.job(job)).filter(|job| job.state.is_active());
             (job.cloned(), store.is_social().then(|| store.people()), store.seen().to_vec())
         };
-        let world = World { versions: &versions, people: people.as_deref(), seen: &seen };
+        let world =
+            World { versions: &versions, people: people.as_deref(), seen: &seen, updated_by: updated_by.as_deref() };
         let mut said = model::said(item, job.as_ref(), &world);
         let comparing = self.asked.contains_key(&id);
         if comparing {
@@ -201,7 +222,7 @@ impl HomePage {
             Some(job) => {
                 let work: JobId = job.id;
                 let stop = move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
-                    perform(window, cx, None, move |backend| backend.cancel_job(work));
+                    perform(window, cx, None, move |backend| crate::pages::actions::cancel_job(backend, work));
                 };
                 let cancel = job.can_cancel.then(|| cross(id, &item.name).on_click(stop));
                 Some(working(amount(job).1, cancel, cx))

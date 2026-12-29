@@ -5,24 +5,26 @@
 use gpui_kit::assets::IconName;
 use gpui_kit::*;
 use udm_api::{
-    BuildId, Failure, ItemDetail, JobId, JobInfo, JobKind, JobState, PeerRef, RecoveryAction, Relationship,
-    UpdateSource, VersionInfo, peer_names,
+    BuildId, Failure, ItemDetail, ItemStatus, JobId, JobInfo, JobKind, JobState, PatchBase, PatchTarget, PeerRef,
+    RecoveryAction, Relationship, UpdateSource, VersionInfo, peer_names,
 };
 
 use super::super::ItemPage;
 use super::super::versions::files_here;
 use super::installed::size_words;
+use super::launcher::gone_words;
 use super::next::get_label;
 use super::{Folded, Scene, muted, named, plain_name, small_work};
 use crate::flows::change::{Asked, Next};
 use crate::flows::on_page;
+use crate::nav::{self, PatchSides};
 use crate::store::perform;
 use crate::theme::{dp, tokens};
 use crate::ui::folder::lines::said;
 use crate::ui::folder::{Lines, Piece};
 use crate::ui::person::{Disc, discs, person_label};
 use crate::ui::seam::SeamState;
-use crate::ui::{big, failure_dialog, icon, neutral_button, progress_line, quiet_button};
+use crate::ui::{big, confirm, failure_dialog, icon, neutral_button, progress_line, quiet_button};
 
 /// What could not be done, and how to try it again.
 struct Failed {
@@ -42,6 +44,11 @@ pub(in super::super) struct Work {
     installed: Option<BuildId>,
     /// What was installed before the change that was just made.
     before: Option<BuildId>,
+    /// While the files differ from the installed version: who changed them, as far
+    /// as the launcher says.
+    changed_by: Option<Option<String>>,
+    /// The same, once another version has been recorded in their place.
+    replaced: Option<Option<String>>,
     /// The offer that is being got, so that its end can be told.
     offer: Option<(BuildId, PeerRef)>,
     failed: Option<Failed>,
@@ -56,7 +63,11 @@ impl Work {
     /// for goes on.
     pub fn left(&mut self) {
         self.in_front = false;
-        (self.before, self.failed) = (None, None);
+        (self.before, self.replaced, self.failed) = (None, None, None);
+    }
+
+    pub(super) fn is_in_front(&self) -> bool {
+        self.in_front
     }
 
     /// The details were read again.
@@ -65,8 +76,20 @@ impl Work {
         if self.installed != installed {
             self.before = self.installed;
             self.installed = installed;
+            self.replaced = self.changed_by.take();
             self.failed = None;
         }
+        match &data.changes {
+            Some(changes) => self.changed_by = Some(changes.updated_by.clone()),
+            // While the folder is read the old changes still hold.
+            None if data.item.status != ItemStatus::Busy => self.changed_by = None,
+            None => {}
+        }
+    }
+
+    /// "Installed by Steam", just after its update was recorded.
+    pub(super) fn installed_by(&self) -> Option<String> {
+        self.replaced.clone().flatten().map(|launcher| format!("Installed by {launcher}"))
     }
 }
 
@@ -131,6 +154,7 @@ impl ItemPage {
     /// The page is shown: what was asked for may need an answer now.
     pub(in super::super) fn in_front(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.work.in_front = true;
+        self.tell_of_update(window, cx);
         self.go_on(window, cx);
     }
 
@@ -168,7 +192,8 @@ impl ItemPage {
         self.work.offer = offer.map(|offer| (build, offer.from.clone()));
     }
 
-    pub(in super::super) fn work_ended(&mut self, job: &JobInfo) {
+    pub(in super::super) fn work_ended(&mut self, job: &JobInfo, window: &mut Window, cx: &mut Context<Self>) {
+        self.tell_of_copy(job, window, cx);
         if job.collection != Some(self.id) || !is_change(job.kind) {
             return;
         }
@@ -321,28 +346,49 @@ impl ItemPage {
     pub(super) fn afterwards(&self, scene: &Scene, cx: &mut Context<Self>) -> Option<Folded> {
         let before = scene.version(self.work.before?).filter(|version| !version.is_current)?;
         let here = files_here(before);
-        if !here && scene.item.origin.is_none() {
+        let replaced = self.work.replaced.as_ref();
+        if !here && replaced.is_none() {
             return None;
         }
         let (item, build) = (scene.item.id, before.build);
         let gone_back = matches!(before.relationship, Relationship::Newer(_));
         let title = before.title().to_string();
-        let lines = Lines::new("Before", named(before, &scene.room, &scene.page, cx)).date(scene.date(before, cx));
-        let lines = match (&scene.item.origin, here) {
+        let lines = Lines::new("Before", named(before, &scene.room, &scene.page, cx));
+        let lines = match (replaced, here) {
             (_, true) => {
                 let (label, spoken) = match gone_back {
                     true => get_label(before, "Update", "to "),
                     false => ("Go back".to_string(), format!("Go back to {title}")),
                 };
+                // Where a launcher updates the folder, going back is asked about first.
+                let ask = self.go_back_question(scene, before).filter(|_| !gone_back);
                 let button = big(neutral_button("go-back", label)).accessibility_label(spoken).on_click(cx.listener(
-                    move |page, _, window, cx| page.start(UpdateSource::Version { item, build }, window, cx),
+                    move |page, _, window, cx| {
+                        let source = UpdateSource::Version { item, build };
+                        let Some(spec) = ask.clone() else {
+                            return page.start(source, window, cx);
+                        };
+                        let page = cx.weak_entity();
+                        confirm(spec, window, cx, move |window, cx| {
+                            let _ = page.update(cx, |page, cx| page.start(source.clone(), window, cx));
+                        });
+                    },
                 ));
-                lines.action([button.into_any_element()])
+                lines.date(scene.date(before, cx)).action([button.into_any_element()])
             }
-            (Some(launcher), false) => {
-                lines.note_plain(&format!("{launcher} has replaced its files, so you cannot go back to it."))
+            // Its description is enough for a patch from it.
+            (Some(by), false) => {
+                let why = gone_words(by.as_deref());
+                let sides = PatchSides {
+                    from: Some(PatchBase::KnownVersion { item, build }),
+                    to: scene.installed.map(|to| PatchTarget::KnownVersion { item, build: to.build }),
+                };
+                let patch = big(neutral_button("patch-from-before", "Create patch"))
+                    .accessibility_label(format!("Create patch from {title}"))
+                    .on_click(move |_, window, cx| nav::new_patch(sides.clone(), window, cx));
+                lines.date(muted(why, cx)).action([patch.into_any_element()])
             }
-            (None, false) => lines,
+            (None, false) => lines.date(scene.date(before, cx)),
         };
         // With what the change left to settle, e.g. an add-on that was switched off.
         let installed = self.installed(scene, cx).lines;

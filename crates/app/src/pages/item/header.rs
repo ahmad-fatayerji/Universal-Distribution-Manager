@@ -174,6 +174,7 @@ impl ItemPage {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let item = item.clone();
+        let copy = self.detail.read(cx).ready().map(|data| data.copy.clone());
         let kept = self.detail.read(cx).ready().map(|data| keep::Kept::of(data));
         let following = self.detail.read(cx).ready().and_then(|data| data.following);
         let publishers = publishers(self.detail.read(cx).ready().map(|data| data.as_ref()), item.id, cx);
@@ -191,7 +192,7 @@ impl ItemPage {
                 let create = move |window: &mut Window, cx: &mut App| nav::new_patch(sides.clone(), window, cx);
                 row(Icons::FilePlusCorner, "Create patch", create).into()
             });
-            create.into_iter().chain(entries(&item, kept, &publishers, following, &page)).collect()
+            create.into_iter().chain(entries(&item, copy.as_ref(), kept, &publishers, following, &page)).collect()
         };
         commands("folder-menu", trigger, entries, window, cx).anchor(Anchor::TopRight)
     }
@@ -229,6 +230,7 @@ pub(super) fn patch_sides(data: &ItemDetail) -> PatchSides {
 
 fn entries(
     item: &LibraryItem,
+    copy: Option<&udm_api::CopyState>,
     kept: Option<keep::Kept>,
     publishers: &[Publisher],
     following: Option<Following>,
@@ -259,6 +261,9 @@ fn entries(
         let _ = saved.update(cx, |page, cx| page.export_information(&name, window, cx));
     });
     all.extend([save.off(!idle).into(), MenuItem::Line]);
+    if let Some(row) = copy.and_then(|copy| keep::copy_row(item, copy)) {
+        all.extend([row.glyph(Icons::Copy).into(), MenuItem::Line]);
+    }
     // Also for somebody alone: it is the way to the first friend.
     let offer = row(Icons::Share2, "Offer to a friend…", move |window, cx| {
         nav::go(Place::Offer { item: id, build: None, to: None }, window, cx);

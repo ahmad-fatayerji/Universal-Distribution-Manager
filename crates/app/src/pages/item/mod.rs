@@ -22,7 +22,9 @@ use gpui_kit::assets::IconName as Icons;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::input::InputState;
 use gpui_kit::*;
-use udm_api::{BuildId, CollectionId, FriendVersion, ItemDetail, JobInfo, LibraryItem, PackageInfo, UpdateSource};
+use udm_api::{
+    BuildId, CollectionId, FriendVersion, ItemDetail, JobInfo, JobKind, LibraryItem, PackageInfo, UpdateSource,
+};
 
 use self::not_here::{Linked, NotHere};
 use self::pieces::Work;
@@ -112,6 +114,8 @@ pub struct ItemPage {
     work: Work,
     /// The folder is not in the library, but somebody offers it.
     not_here: Option<(Entity<NotHere>, [Subscription; 2])>,
+    /// That a launcher updated the folder was already said.
+    told_update: bool,
     /// What to get as soon as the library has the folder.
     wanted: Option<BuildId>,
     _subscriptions: [Subscription; 4],
@@ -153,7 +157,7 @@ impl ItemPage {
                         return;
                     }
                     StoreEvent::JobFinished(job) => {
-                        page.work_ended(job);
+                        page.work_ended(job, window, cx);
                         return cx.notify();
                     }
                     // What a check found, and what is shown of friends.
@@ -180,10 +184,11 @@ impl ItemPage {
                 }
                 cx.notify();
             }),
-            cx.observe(&detail, |page, detail, cx| {
+            cx.observe_in(&detail, window, |page, detail, window, cx| {
                 if let Some(data) = detail.read(cx).ready() {
                     page.work.known(data);
                 }
+                page.tell_of_update(window, cx);
                 cx.notify();
             }),
             cx.observe(&packages, |_, _, cx| cx.notify()),
@@ -205,6 +210,7 @@ impl ItemPage {
             picking: None,
             work: Work::default(),
             not_here: None,
+            told_update: false,
             wanted: None,
             _subscriptions,
         };
@@ -249,7 +255,8 @@ impl ItemPage {
 
     /// Whether the page shows that work itself, so that no toast has to.
     pub fn tells(&self, job: &JobInfo) -> bool {
-        self.tab == ItemTab::Versions && job.collection == Some(self.id) && is_change(job.kind)
+        let here = is_change(job.kind) || job.kind == JobKind::KeepCopy;
+        self.tab == ItemTab::Versions && job.collection == Some(self.id) && here
     }
 
     fn part_view(&self) -> Option<PartView> {

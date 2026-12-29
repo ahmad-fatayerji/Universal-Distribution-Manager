@@ -6,9 +6,11 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::theme::{TextRole as _, dp, tokens};
+use crate::ui::folder::lines::said;
 use crate::ui::{ButtonExt as _, dialog_footer, dialog_frame, dialog_title};
 
 /// A short decision. The button says what happens ("Stop sharing"), never "OK".
+#[derive(Clone)]
 pub struct ConfirmSpec {
     pub title: SharedString,
     pub message: SharedString,
@@ -50,7 +52,7 @@ pub fn confirm(
         dialog_frame(dialog, false, window, cx)
             .title(dialog_title(spec.title.clone()))
             .w(dp(460.0).to_pixels(window.rem_size()))
-            .child(div().pt(dp(8.0)).text_body().text_color(tokens(cx).fg_muted).child(spec.message.clone()))
+            .child(div().pt(dp(8.0)).text_body().text_color(tokens(cx).fg_muted).child(said(spec.message.clone())))
             .footer(dialog_footer(None, [cancel, button]))
             .on_ok(move |_, window, cx| {
                 if !destructive {

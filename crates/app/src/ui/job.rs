@@ -79,6 +79,10 @@ pub fn done_line(job: &JobInfo) -> String {
         _ => return String::new(),
     };
     let phase = live.progress.phase;
+    // A safety copy says how much of the folder it has.
+    if let (JobKind::KeepCopy, Some(total @ 1..)) = (job.kind, live.progress.total_bytes) {
+        return format::amount(live.progress.done_bytes, total);
+    }
     let amounts = phase_amounts(&live.progress).map(|_| {
         let done = format::bytes(live.progress.done_bytes);
         let total = format::bytes(live.progress.total_bytes.unwrap_or_default());

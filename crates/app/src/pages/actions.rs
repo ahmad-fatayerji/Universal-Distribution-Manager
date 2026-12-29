@@ -2,7 +2,7 @@
 //! its own page.
 
 use gpui_kit::{App, Window};
-use udm_api::{CollectionId, LibraryItem};
+use udm_api::{Backend, CollectionId, CopyState, JobId, JobKind, LibraryItem};
 
 use crate::nav;
 use crate::store::{perform, perform_then};
@@ -72,4 +72,20 @@ pub fn locate(item: &LibraryItem, window: &mut Window, cx: &mut App) {
             }
         })
         .detach();
+}
+
+/// Cancels a task. A safety copy that was never complete is switched off with it:
+/// it would otherwise stay on with nothing behind it.
+pub fn cancel_job(backend: &dyn Backend, job: JobId) -> udm_core::Result<()> {
+    let copies = backend.jobs()?.into_iter().find(|info| info.id == job && info.kind == JobKind::KeepCopy);
+    let first = copies.and_then(|info| info.collection).filter(|&id| {
+        backend.item(id).is_ok_and(|data| {
+            matches!(data.copy, CopyState::Making { complete: None, .. } | CopyState::Behind { complete: None, .. })
+        })
+    });
+    backend.cancel_job(job)?;
+    match first {
+        Some(id) => backend.set_keep_copy(id, false),
+        None => Ok(()),
+    }
 }

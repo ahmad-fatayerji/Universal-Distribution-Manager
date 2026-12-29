@@ -46,6 +46,9 @@ const FREED_STAYS: Duration = Duration::from_secs(60);
 /// The versions of a folder, and what redraws the page when they arrive.
 type Versions = (Entity<Loaded<Vec<VersionInfo>>>, Subscription);
 
+/// The launcher that says it has updated a folder.
+type Updater = (Entity<Loaded<Option<String>>>, Subscription);
+
 /// A line of the list.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Line {
@@ -73,6 +76,8 @@ pub struct HomePage {
     scroll: UniformListScrollHandle,
     /// The versions of the folders that have been drawn, for their chains.
     versions: HashMap<CollectionId, Versions>,
+    /// Who has updated the changed folders of launchers that have been drawn.
+    updaters: HashMap<CollectionId, Updater>,
     /// Reading has taken long enough to show placeholders.
     slow: bool,
     /// Where the rows are, for the folder that grows out of one or goes back.
@@ -132,6 +137,7 @@ impl HomePage {
             selected: None,
             scroll: UniformListScrollHandle::new(),
             versions: HashMap::new(),
+            updaters: HashMap::new(),
             slow: false,
             rows: Rows::default(),
             homecoming: None,

@@ -42,7 +42,7 @@ impl Backend for DemoBackend {
                             .to_vec(),
                     },
                     leave_out: vec!["saves/**".into()],
-                    updated_by: item.info.origin.clone(),
+                    updated_by: item.info.origin.clone().filter(|_| !s.silent_launchers.contains(&item.info.id)),
                 }),
             })
         })
@@ -355,17 +355,14 @@ impl Backend for DemoBackend {
         self.read(|s| {
             let item = &s.items[s.index(id)?];
             let folder = s.settings.history_folder.clone().unwrap_or_else(|| "D:\\UDM".into());
-            Ok(CopyNeeds { bytes: item.info.size, free_bytes: seed::DISK_FREE, folder })
+            Ok(CopyNeeds { bytes: s.copy_needs(item), free_bytes: seed::DISK_FREE, folder })
         })
     }
 
     fn set_keep_copy(&self, id: CollectionId, keep: bool) -> Result<()> {
         self.change(|s, events| {
             s.item_mut(id)?;
-            match keep {
-                true => s.copies.insert(id),
-                false => s.copies.remove(&id),
-            };
+            s.keep_copy(id, keep, events);
             events.push(Event::ItemChanged(id));
             events.push(Event::StorageChanged);
             Ok(())
@@ -393,7 +390,7 @@ impl Backend for DemoBackend {
                     history_bytes: item.info.history_bytes,
                     profile_bytes: item.packages.iter().map(|p| p.stored_bytes).sum(),
                     // The sample stores nothing, so a copy takes its size.
-                    copy_bytes: if s.copies.contains(&item.info.id) { item.info.size } else { 0 },
+                    copy_bytes: s.copy_bytes(item),
                     logical_history_bytes: item.versions.iter().filter(|v| v.kept_bytes > 0).map(|v| v.full_size).sum(),
                     kept_versions: item.versions.iter().filter(|v| v.kept_bytes > 0).count() as u32,
                 })

@@ -28,6 +28,7 @@ pub enum Effect {
     AppCheck,
     AppInstall,
     Summary(InstallSummary),
+    KeepCopy(CollectionId),
     Nothing,
 }
 
@@ -136,7 +137,10 @@ impl State {
                 state: JobState::Queued,
                 started: NOW + self.clock,
                 finished: None,
-                can_pause: matches!(kind, JobKind::Download | JobKind::Upload | JobKind::Scan | JobKind::Check),
+                can_pause: matches!(
+                    kind,
+                    JobKind::Download | JobKind::Upload | JobKind::Scan | JobKind::Check | JobKind::KeepCopy
+                ),
                 can_cancel: kind != JobKind::AppUpdate,
                 can_retry: false,
                 update: None,
@@ -170,6 +174,7 @@ impl State {
                 self.offer_something(events);
             }
         }
+        self.launcher_works(seconds, events);
         self.use_invitations(seconds, events);
         self.tell_of_progress(seconds, events);
         let mut finished = Vec::new();

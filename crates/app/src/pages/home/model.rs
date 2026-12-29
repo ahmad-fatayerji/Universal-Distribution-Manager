@@ -51,6 +51,8 @@ pub struct World<'a> {
     pub people: Option<&'a People>,
     /// Offers whose end was already seen on the page of their folder.
     pub seen: &'a [OfferId],
+    /// The launcher, if it says that it has updated the folder.
+    pub updated_by: Option<&'a str>,
 }
 
 /// The one thing to do from a row.
@@ -326,6 +328,9 @@ pub fn said(item: &LibraryItem, job: Option<&JobInfo>, world: &World) -> Said {
     }
     let changed = item.status == ItemStatus::ChangedLocally;
     let second = match (changed, item.origin.as_deref(), news()) {
+        (true, _, _) if world.updated_by.is_some() => {
+            with(&format!("updated by {}", world.updated_by.unwrap_or_default()))
+        }
         (true, Some(launcher), _) => with(&format!("probably updated by {launcher}")),
         (true, None, _) => with("files changed"),
         (false, _, Some(news)) => with(&news),
@@ -468,6 +473,8 @@ mod tests {
         assert_eq!(said(&folder, None, &nobody).second, "V2, files changed");
         folder.origin = Some("Steam".into());
         assert_eq!(said(&folder, None, &nobody).second, "V2, probably updated by Steam");
+        let told = World { updated_by: Some("Steam"), ..World::default() };
+        assert_eq!(said(&folder, None, &told).second, "V2, updated by Steam");
         folder.status = ItemStatus::NeedsRecovery;
         assert_eq!(said(&folder, None, &nobody).action, Some(Action::Recover));
         assert!(said(&folder, None, &nobody).urgent);
@@ -536,7 +543,7 @@ mod tests {
         let mut offer = received().into_iter().find(|offer| offer.item == item.id).expect("offered");
         let row = |offer: &IncomingOffer, versions: &[VersionInfo]| {
             let people = People { incoming: vec![offer.clone()], ..People::default() };
-            said(item, None, &World { versions, people: Some(&people), seen: &[] })
+            said(item, None, &World { versions, people: Some(&people), ..World::default() })
         };
         assert!(matches!(row(&offer, &versions).who, Some(Who::Has(who)) if who.name == "Robin"));
         offer.state = IncomingState::NotNow;

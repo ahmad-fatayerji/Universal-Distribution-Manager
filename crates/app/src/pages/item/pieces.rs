@@ -4,6 +4,7 @@
 //! table of `docs/design/MASTER.md`.
 
 mod installed;
+mod launcher;
 mod next;
 #[cfg(test)]
 mod tests;
@@ -16,8 +17,8 @@ use gpui_kit::assets::IconName;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use udm_api::{
-    BuildId, InterruptedUpdate, ItemDetail, ItemStatus, JobInfo, JobKind, JobState, LibraryItem, RecoveryAction,
-    TransactionId, VersionInfo,
+    BuildId, CopyState, InterruptedUpdate, ItemDetail, ItemStatus, JobInfo, JobKind, JobState, LibraryItem,
+    RecoveryAction, TransactionId, VersionInfo,
 };
 
 pub(crate) use self::next::is_for;
@@ -27,7 +28,7 @@ pub(crate) use self::work::{Doing, is_change};
 use super::versions::date_line;
 use super::{Below, ItemPage, Surface, faint_logo, words};
 use crate::nav::{self, PatchSides};
-use crate::pages::actions::{locate, remove_from_library};
+use crate::pages::actions::{cancel_job, locate, remove_from_library};
 use crate::store::{People, perform};
 use crate::theme::{TextRole as _, dp, tokens};
 use crate::ui::folder::lines::{Caption, said, version_name};
@@ -160,7 +161,7 @@ fn small_work(job: &JobInfo, id: &'static str, cross: bool, cx: &App) -> Div {
         let job = job.id;
         crate::ui::IconButton::new("cancel-work", IconName::X, "Cancel this task")
             .small()
-            .on_click(move |_, window, cx| perform(window, cx, None, move |b| b.cancel_job(job)))
+            .on_click(move |_, window, cx| perform(window, cx, None, move |b| cancel_job(b, job)))
     });
     div()
         .flex()
@@ -243,7 +244,7 @@ impl ItemPage {
         let other = jobs.iter().find(|job| {
             job.collection == Some(item)
                 && job.state.is_active()
-                && matches!(job.kind, JobKind::CreatePatch | JobKind::Check | JobKind::Export)
+                && matches!(job.kind, JobKind::CreatePatch | JobKind::Check | JobKind::Export | JobKind::KeepCopy)
         });
         // The first reading stands in the folder itself.
         let again = job.filter(|job| job.kind == JobKind::Scan && data.item.status != ItemStatus::Preparing);
@@ -254,6 +255,18 @@ impl ItemPage {
             JobKind::Scan => "Reading files",
             _ => "Checking files",
         };
+        let label: SharedString = match (other.kind, &data.item.version) {
+            (JobKind::KeepCopy, version) => {
+                // It waits while something is in the way, which the folder says.
+                let doing = match data.copy {
+                    CopyState::Behind { .. } => "Waiting to copy",
+                    _ => "Copying",
+                };
+                let what = version.as_ref().and_then(|version| version.title.as_deref());
+                format!("{doing} {}", what.unwrap_or("the files")).into()
+            }
+            _ => label.into(),
+        };
         let line = div()
             .id("below-line")
             .flex()
@@ -263,7 +276,7 @@ impl ItemPage {
             .pl(dp(room.text))
             .pr(dp(room.pad))
             .rounded(px(14.0))
-            .child(div().flex_none().text_item_name().child(label))
+            .child(div().flex_none().text_item_name().child(said(label)))
             .child(small_work(other, "below-seam", true, cx).min_w_0());
         if other.kind != JobKind::CreatePatch {
             return Some(line.into_any_element());
@@ -322,6 +335,9 @@ impl ItemPage {
             return folded;
         }
         if let Some(folded) = self.not_done(scene, cx) {
+            return folded;
+        }
+        if let Some(folded) = self.launcher_updated(scene, cx) {
             return folded;
         }
         if let Some(folded) = self.afterwards(scene, cx) {

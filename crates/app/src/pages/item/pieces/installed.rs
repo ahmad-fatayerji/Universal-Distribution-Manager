@@ -2,10 +2,10 @@
 //! from here.
 
 use gpui_kit::*;
-use udm_api::{ItemDetail, ItemStatus, UpdateSource, format};
+use udm_api::{ItemDetail, ItemStatus, UpdateSource};
 
 use super::super::words::{self, Damage};
-use super::super::{ItemPage, Packages};
+use super::super::{ItemPage, Packages, keep};
 use super::next::beside_words;
 use super::{Scene, warned};
 use crate::flows::parts::join_names;
@@ -24,10 +24,12 @@ pub(super) struct Installed {
     pub leads: bool,
 }
 
-/// "48 GB on this PC"
+/// "48 GB on this PC", and what became of the safety copy.
 pub(super) fn size_words(scene: &Scene, cx: &App) -> AnyElement {
     let size = match scene.installed {
-        Some(_) => format!("{} on this PC", format::bytes(scene.item.size)),
+        Some(installed) => {
+            keep::size_line(scene.item.size, &scene.data.copy, installed.build, scene.item.origin.as_deref())
+        }
         None => String::new(),
     };
     beside_words(size, cx)
@@ -75,13 +77,20 @@ impl ItemPage {
             let lines = scene.installed_lines(warned("Some files are different", cx), cx);
             return Installed { lines: settled(lines, damage, vec![restore()]), leads: false };
         }
-        let lines = scene.installed_lines("Installed", cx);
+        let label = self.work.installed_by();
+        let lines = scene.installed_lines(label.map_or_else(|| "Installed".into(), SharedString::from), cx);
         if let Some(off) = switched_off(scene.data, &self.packages, cx) {
             let review = big(neutral_button("review-addons", "Review"))
                 .accessibility_label("Review add-ons")
                 .on_click(move |_, window, cx| nav::go(Place::Folder { id, tab: ItemTab::Profiles }, window, cx));
             return Installed { lines: settled(lines, Some(off), vec![review.into_any_element()]), leads: false };
         }
+        // Where friends stand in the size's place, a copy that is behind still says so.
+        let problem = keep::copy_problem(&scene.data.copy, item.origin.as_deref()).filter(|_| scene.social);
+        let lines = match problem {
+            Some(problem) => lines.note_plain(&problem),
+            None => lines,
+        };
         Installed { lines: lines.action(self.who_gets_it(scene, cx)), leads: false }
     }
 

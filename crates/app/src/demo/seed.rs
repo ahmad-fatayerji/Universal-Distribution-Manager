@@ -459,11 +459,11 @@ pub fn items(groups: &[GroupInfo]) -> Vec<Item> {
         single(5, Some("Q4 set"), 240 * MB),
     );
 
-    let skyline = item(
+    let mut skyline = item(
         Spec {
             id: 106,
             name: "Skyline Racers",
-            path: "D:\\Games\\Skyline Racers",
+            path: "D:\\Steam\\steamapps\\common\\Skyline Racers",
             size: 64 * GB,
             files: 3_410,
             trouble: Trouble::Interrupted,
@@ -471,6 +471,9 @@ pub fn items(groups: &[GroupInfo]) -> Vec<Item> {
         },
         single(6, Some("Season 3"), 64 * GB),
     );
+
+    // A game of Steam that is as it was recorded: a copy can be tried on it.
+    skyline.info.origin = Some("Steam".into());
 
     let recordings = item(
         Spec {

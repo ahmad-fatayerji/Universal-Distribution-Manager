@@ -4,6 +4,7 @@
 
 mod addons;
 mod backend;
+mod copies;
 mod effects;
 mod history;
 mod imports;
@@ -51,7 +52,8 @@ fn sample_failure() -> Error {
 /// Something in the sample world happens with time: a job, or somebody who is
 /// about to use an invitation.
 fn running(state: &State) -> bool {
-    state.jobs.iter().any(|job| matches!(job.info.state, JobState::Running(_))) || state.awaits_somebody()
+    let busy = state.jobs.iter().any(|job| matches!(job.info.state, JobState::Running(_)));
+    busy || state.awaits_somebody() || state.copies.update_in.is_some()
 }
 
 impl DemoBackend {
@@ -110,6 +112,16 @@ impl DemoBackend {
     pub fn edit_versions(&self, id: CollectionId, edit: impl FnOnce(&mut Vec<VersionInfo>)) {
         self.apply(|state, events| {
             edit(&mut state.item_mut(id).expect("in the sample library").versions);
+            events.push(Event::ItemChanged(id));
+        });
+    }
+
+    /// The changed files of a folder, without its launcher saying that it was
+    /// the one.
+    #[cfg(test)]
+    pub fn launcher_says_nothing(&self, id: CollectionId) {
+        self.apply(|state, events| {
+            state.silent_launchers.insert(id);
             events.push(Event::ItemChanged(id));
         });
     }

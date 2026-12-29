@@ -159,6 +159,19 @@ pub fn toast_warning(window: &mut Window, cx: &mut App, text: impl Into<SharedSt
     Toast { tone: Tone::Warning, title: None, text: text.into(), action: None, passes: false }.show(window, cx);
 }
 
+/// News with one thing that can be done about it. It stays until it is answered:
+/// nothing else offers that.
+pub fn toast_offer(
+    window: &mut Window,
+    cx: &mut App,
+    text: SharedString,
+    label: &'static str,
+    act: impl Fn(&mut Window, &mut App) + 'static,
+) {
+    let action: Act = Rc::new(act);
+    Toast { tone: Tone::Info, title: None, text, action: Some((label, action)), passes: false }.show(window, cx);
+}
+
 /// A failure that stays until the user dismisses it.
 pub fn toast_failure(window: &mut Window, cx: &mut App, failure: &Failure) {
     let title = Some(failure.title.clone().into());

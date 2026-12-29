@@ -18,12 +18,24 @@ impl State {
                 JobOutcome::Installed(self.install(preview, keep_previous, events)?)
             }
             Effect::Scan(id) => {
+                let copied = self.has_copy(id);
                 let item = self.item_mut(id)?;
                 let changed = item.trouble == Trouble::Changed || item.trouble == Trouble::Preparing;
                 if changed {
+                    // What a launcher replaced is gone unless it was copied.
+                    let launcher = item.trouble == Trouble::Changed && item.info.origin.is_some();
+                    let size = item.info.size;
                     for version in &mut item.versions {
+                        let was_current = version.is_current;
                         version.is_current = false;
                         version.availability = Availability::Offline;
+                        if launcher && was_current {
+                            version.relationship = Relationship::Unknown;
+                            match copied {
+                                true => version.kept_bytes = size,
+                                false => version.availability = Availability::Unavailable,
+                            }
+                        }
                     }
                     let index = item.versions.len() as u8;
                     let mut recorded = seed::version(100, index, None, item.info.size);
@@ -108,6 +120,7 @@ impl State {
                     }
                     item.info.history_bytes = item.versions.iter().map(|v| v.kept_bytes).sum();
                 }
+                self.remove_left_copies(only);
                 if only.is_none() {
                     self.temporary_bytes = 0;
                 }
@@ -125,6 +138,10 @@ impl State {
                 events.push(Event::StorageChanged);
                 events.push(Event::LibraryChanged);
                 JobOutcome::CleanedUp { freed_bytes }
+            }
+            Effect::KeepCopy(id) => {
+                self.copied(id);
+                JobOutcome::Done
             }
             Effect::Invitation(invitation) => {
                 self.accept(invitation)?;

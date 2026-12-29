@@ -179,7 +179,7 @@ impl ActivityPage {
             .map(|button| resting(button, busy || !job.can_cancel))
             .when_some(self.handles.get(&id), |button, handle| button.track_focus(handle))
             .on_click(cx.listener(move |page, _, window, cx| {
-                page.act(id, move |b| b.cancel_job(id).map(|()| None), window, cx)
+                page.act(id, move |b| crate::pages::actions::cancel_job(b, id).map(|()| None), window, cx)
             }));
         let name = match Self::folder(job, cx) {
             Some(item) => {

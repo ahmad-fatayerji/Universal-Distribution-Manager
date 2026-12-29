@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use udm_api::*;
 
+use super::copies::Copies;
 use super::invitations::SampleInvite;
 use super::jobs::{Again, Effect, Job};
 use super::seed::{self, DAY, GB, Item, MB, NOW, id};
@@ -33,8 +34,9 @@ pub struct State {
     pub(super) app_update: AppUpdateStatus,
     /// Left over from earlier work, until a cleanup.
     pub(super) temporary_bytes: u64,
-    /// Items with a safety copy.
-    pub(super) copies: HashSet<CollectionId>,
+    pub(super) copies: Copies,
+    /// Changed folders whose launcher says nothing about it.
+    pub(super) silent_launchers: HashSet<CollectionId>,
     /// Orders jobs started within the same instant, and numbers them.
     pub(super) clock: i64,
     /// Seconds of work until a followed friend offers something new.
@@ -85,7 +87,8 @@ impl State {
                 state: AppUpdateState::UpToDate,
             },
             temporary_bytes: if empty { 0 } else { 620 * MB },
-            copies: HashSet::new(),
+            copies: Copies::default(),
+            silent_launchers: HashSet::new(),
             clock: 0,
             offer_in: None,
             share_breaks: true,
@@ -117,6 +120,7 @@ impl State {
             DemoState::Calm => state.seed_finished(),
             _ => {
                 state.seed_activity();
+                state.seed_copies_in_the_way();
                 state.offer_in = (!matches!(mode, DemoState::Private | DemoState::Alone)).then_some(40.0);
             }
         }
@@ -293,7 +297,7 @@ impl State {
         self.jobs.iter().find(|job| {
             job.info.collection == Some(id)
                 && job.info.state.is_active()
-                && !matches!(job.info.kind, JobKind::Upload | JobKind::Preview | JobKind::Export)
+                && !matches!(job.info.kind, JobKind::Upload | JobKind::Preview | JobKind::Export | JobKind::KeepCopy)
         })
     }
 
@@ -334,14 +338,6 @@ impl State {
         }
     }
 
-    /// A copy of the sample is complete as soon as it is asked for.
-    pub(super) fn copy_state(&self, item: &Item) -> CopyState {
-        match item.info.version.clone().filter(|_| self.copies.contains(&item.info.id)) {
-            Some(version) => CopyState::Complete(version),
-            None => CopyState::Off,
-        }
-    }
-
     /// What a cleanup would remove, of one item or of everything.
     pub(super) fn cleanup(&self, only: Option<CollectionId>) -> CleanupPreview {
         let mut preview = CleanupPreview::default();
@@ -354,6 +350,10 @@ impl State {
                 preview.freed_bytes += version.kept_bytes;
                 preview.removed_versions.push((item.info.name.clone(), version.title().into()));
             }
+        }
+        for item in self.left_copies(only) {
+            preview.freed_bytes += item.info.size;
+            preview.removed_copies.push(item.info.name.clone());
         }
         preview
     }
