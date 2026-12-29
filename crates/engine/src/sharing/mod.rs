@@ -53,7 +53,7 @@ mod tests;
 mod wire;
 mod worker;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, OnceLock, Weak};
 
@@ -73,7 +73,7 @@ use udm_sharing::{Evidence, Identity, VerifiedRelease};
 use udm_storage::{Device, SharedWith};
 
 use book::Book;
-use facts::{Facts, NOBODY, Offered};
+use facts::{Facts, NOBODY};
 use ledger::{Ledger, To};
 pub(crate) use serve::ServingPaused;
 
@@ -197,25 +197,8 @@ fn build_facts(engine: &Inner) -> Result<Facts> {
         facts.uploads.extend(shared.into_iter().map(|collection| (group.id(), collection)));
     }
     facts.trusted = facts.uploads.union(&trusted_groups).copied().collect();
-    facts.by_offer = ledger(engine).read(|ledger| {
-        let mut by_offer = BTreeMap::new();
-        // The newest first: it is what counts for somebody whom two are for.
-        for sent in ledger.sent.iter().rev() {
-            // An admin who takes the item out of a group ends it there.
-            let open = |to: &&To| !matches!(to, To::Group(id) if !is_listed(&facts, *id, sent.collection));
-            for device in sent.audience.iter().filter(open).flat_map(|to| to.people(&facts)) {
-                let offered = Offered { id: sent.id, build: sent.build };
-                by_offer.entry((device, sent.collection)).or_insert(offered);
-            }
-        }
-        by_offer
-    })?;
+    facts.by_offer = ledger(engine).read(|ledger| offers::open(&ledger.sent, &facts))?;
     Ok(facts)
-}
-
-/// Whether an item is in the list of a group this device belongs to.
-fn is_listed(facts: &Facts, group: GroupId, collection: CollectionId) -> bool {
-    facts.my_group(group).is_some_and(|group| group.shares(collection))
 }
 
 /// Who may do what, as of the last change.

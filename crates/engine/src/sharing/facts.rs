@@ -4,6 +4,7 @@
 //! consent.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use udm_core::{BuildId, CollectionId, DeviceId, GroupId, OfferId};
 use udm_sharing::{Access, Evidence, Friend, GroupState, VerifiedRelease};
@@ -23,17 +24,22 @@ pub(super) struct Facts {
     pub friends: BTreeMap<DeviceId, Friend>,
     pub blocked: BTreeSet<DeviceId>,
     /// The open offer of an item that counts for each device: of several the
-    /// newest.
+    /// newest. Complete, because this is also what the device is told: put
+    /// together from here and from the ledger, a message could say something
+    /// that was true neither before a change nor after it.
     pub by_offer: BTreeMap<(DeviceId, CollectionId), Offered>,
     /// Sharing is switched on. Without it nothing is served.
     pub enabled: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Offered {
     pub id: OfferId,
     /// The one version it gives.
     pub build: BuildId,
+    pub text: Arc<str>,
+    /// Its place among all that are open: the greater, the newer.
+    pub place: usize,
 }
 
 /// The device id of a device that has no identity yet.
@@ -84,6 +90,14 @@ impl Facts {
     pub(super) fn only(&self, device: DeviceId, collection: CollectionId) -> Option<BuildId> {
         let offered = self.by_offer.get(&(device, collection))?;
         (!self.is_shared(device, collection)).then_some(offered.build)
+    }
+
+    /// The offers that are open to `device`, the newest first.
+    pub(super) fn offered_to(&self, device: DeviceId) -> Vec<(CollectionId, &Offered)> {
+        let theirs = self.by_offer.iter().filter(|((to, _), _)| *to == device);
+        let mut offers: Vec<_> = theirs.map(|((_, collection), offered)| (*collection, offered)).collect();
+        offers.sort_by_key(|(_, offered)| std::cmp::Reverse(offered.place));
+        offers
     }
 
     /// Whether the two share an item, so that each may know which version the

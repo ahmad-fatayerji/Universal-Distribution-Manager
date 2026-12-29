@@ -65,6 +65,15 @@ impl Rate {
     }
 }
 
+/// What a device was told last.
+#[derive(Debug, Clone, Copy)]
+struct Told {
+    /// The number of the message.
+    number: u64,
+    digest: ContentHash,
+    at: Instant,
+}
+
 pub(super) struct State {
     /// Tells the messages of this run from those of others.
     run: u64,
@@ -76,8 +85,7 @@ pub(super) struct State {
     /// Devices whose app did not understand any of this when they were last
     /// here, and whether that is the present connection.
     old: Mutex<HashMap<DeviceId, bool>>,
-    /// What each connected device was told last, and when.
-    told: Mutex<HashMap<DeviceId, (ContentHash, Instant)>>,
+    told: Mutex<HashMap<DeviceId, Told>>,
     /// How much of the offers made from here each device said it has fetched.
     progress: Mutex<HashMap<DeviceId, HashMap<OfferId, u64>>>,
     /// Something that others are told may be different now.
@@ -132,6 +140,21 @@ impl State {
     /// How much of an offer made from here the device said it has.
     pub(super) fn progress(&self, device: DeviceId, offer: OfferId) -> u64 {
         self.progress.lock().get(&device).and_then(|offers| offers.get(&offer)).copied().unwrap_or(0)
+    }
+
+    /// Notes what the message with this number says. The other device goes by
+    /// the message with the greatest number, whichever is ready last.
+    fn says(&self, device: DeviceId, number: u64, digest: ContentHash) {
+        let mut told = self.told.lock();
+        if told.get(&device).is_none_or(|last| last.number < number) {
+            told.insert(device, Told { number, digest, at: Instant::now() });
+        }
+    }
+
+    /// The messages that were begun.
+    #[cfg(test)]
+    pub(super) fn begun(&self) -> u64 {
+        self.count.load(Ordering::Relaxed)
     }
 
     /// Whether this message is newer than all before it, of which it is then
@@ -318,21 +341,19 @@ impl<'a> Here<'a> {
         if !current.is_known(device) || !current.enabled {
             return Ok(None);
         }
-        let (offers, received) = ledger(engine).read(|ledger| {
-            let open = |sent: &&super::ledger::Sent| {
-                current.by_offer.get(&(device, sent.collection)).is_some_and(|offered| offered.id == sent.id)
-            };
-            let sent = ledger.sent.iter().rev().filter(open).take(wire::MAX_OFFERS).map(|sent| WireOffer {
-                id: sent.id,
-                collection: sent.collection,
-                build: sent.build,
-                text: sent.text.clone(),
-                gone: false,
-            });
+        let offered = current.offered_to(device).into_iter().take(wire::MAX_OFFERS);
+        let offered = offered.map(|(collection, offered)| WireOffer {
+            id: offered.id,
+            collection,
+            build: offered.build,
+            text: offered.text.to_string(),
+            gone: false,
+        });
+        let mut offers: Vec<WireOffer> = offered.collect();
+        let received = ledger(engine).read(|ledger| {
             let received = ledger.received.iter().rev().filter(|offer| offer.from == device);
-            (sent.collect::<Vec<_>>(), received.take(wire::MAX_OFFERS).cloned().collect::<Vec<_>>())
+            received.take(wire::MAX_OFFERS).cloned().collect::<Vec<_>>()
         })?;
-        let mut offers = offers;
         // Only while the engine is open; closing, nothing is prepared any more.
         if let Some(shared) = engine.sharing.engine() {
             for offer in &mut offers {
@@ -363,14 +384,17 @@ fn digest(social: &Social) -> Result<ContentHash> {
 }
 
 /// The snapshot for a message that is about to be sent, noted as told.
-fn outgoing(engine: &Inner, device: DeviceId) -> Result<Option<Social>> {
+pub(super) fn outgoing(engine: &Inner, device: DeviceId) -> Result<Option<Social>> {
+    let state = &engine.sharing.social;
+    // Numbered before anything is looked up. Several messages can be prepared
+    // at once, and one that says what was true before a change must not count
+    // for more than one that was begun after it.
+    let number = state.count.fetch_add(1, Ordering::Relaxed) + 1;
     let here = Here::new(engine)?;
     here.keep_up()?;
     let Some(mut social) = here.snapshot(device)? else { return Ok(None) };
-    let state = &engine.sharing.social;
-    state.told.lock().insert(device, (digest(&social)?, Instant::now()));
-    social.run = state.run;
-    social.number = state.count.fetch_add(1, Ordering::Relaxed) + 1;
+    state.says(device, number, digest(&social)?);
+    (social.run, social.number) = (state.run, number);
     Ok(Some(social))
 }
 
@@ -663,13 +687,31 @@ fn catch_up(engine: &Inner, running: &Running) -> Result<()> {
             continue;
         }
         let told = state.told.lock().get(&device).copied();
-        if told.is_some_and(|(_, at)| at.elapsed() < BETWEEN) {
+        if told.is_some_and(|told| told.at.elapsed() < BETWEEN) {
             state.waiting.lock().insert(device);
         } else if let Some(social) = here.snapshot(device)?
-            && told.map(|(hash, _)| hash) != Some(digest(&social)?)
+            && told.map(|told| told.digest) != Some(digest(&social)?)
         {
             engine.sharing.queue.push(Task::Social(device));
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_device_was_told_what_the_message_with_the_greatest_number_says() {
+        let state = State::default();
+        let (device, hash) = (DeviceId([1; 32]), |n: u8| ContentHash([n; 32]));
+        let told = || state.told.lock().get(&device).map(|told| told.digest);
+        state.says(device, 5, hash(5));
+        // Begun before, but ready after the other one, which will replace it.
+        state.says(device, 4, hash(4));
+        assert_eq!(told(), Some(hash(5)));
+        state.says(device, 6, hash(6));
+        assert_eq!(told(), Some(hash(6)));
+    }
 }

@@ -2,6 +2,8 @@
 //! crash leaves behind, and what the network says to people without access. The
 //! rest is in `tests/sharing`.
 
+mod one_state;
+
 use std::collections::BTreeSet;
 use std::sync::Barrier;
 use std::sync::atomic::Ordering;
@@ -878,7 +880,7 @@ fn an_offer_taken_back_leaves_the_list_of_a_group_unless_somebody_else_gives_the
     accept(&alex, &sam, Some(crew));
     let sam_id = id_of(&sam);
     sam.engine.close();
-    let listed = || is_listed(&facts(alex.inner()).unwrap(), crew, item);
+    let listed = || offers::is_listed(&facts(alex.inner()).unwrap(), crew, item);
 
     let offer = offer_to(&alex, item, to_group(crew));
     assert!(listed());
