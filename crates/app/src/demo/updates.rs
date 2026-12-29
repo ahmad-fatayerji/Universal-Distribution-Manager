@@ -67,7 +67,8 @@ impl State {
         };
         let installed_bytes = item.map_or(48 * GB, |item| item.info.size);
         let is_new_folder = item.is_some_and(|item| item.info.size == 0);
-        let keep_previous = item.is_some_and(|item| item.retention != RetentionPolicy::LatestOnly);
+        let keep_previous =
+            item.is_some_and(|item| item.retention != RetentionPolicy::LatestOnly || self.keeps_copy(item));
 
         self.next_preview += 1;
         let mut preview = UpdatePreview {

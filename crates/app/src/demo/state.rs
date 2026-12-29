@@ -8,7 +8,7 @@ use udm_api::*;
 use super::copies::Copies;
 use super::invitations::SampleInvite;
 use super::jobs::{Again, Effect, Job};
-use super::seed::{self, DAY, GB, Item, MB, NOW, id};
+use super::seed::{self, DAY, GB, Item, MB, NOW, Trouble, id};
 use crate::cli::DemoState;
 
 pub struct State {
@@ -257,9 +257,10 @@ impl State {
 
     /// Whether both sides of a patch hold the same files.
     pub(super) fn identical(&self, request: &CreatePatch) -> bool {
-        // A folder holds what is installed in the item that lives there.
+        // A folder holds what is installed in the item that lives there, unless
+        // something has changed it.
         let installed = |folder: &Path| {
-            let item = self.items.iter().find(|item| item.info.path == folder)?;
+            let item = self.items.iter().find(|item| item.info.path == folder && item.trouble != Trouble::Changed)?;
             Some((item.info.id, item.current()?.build))
         };
         let new = match &request.new {
@@ -323,6 +324,11 @@ impl State {
             let is_out_of_reach = version.peers.iter().all(|peer| peer.presence == Presence::Offline);
             if version.availability == Availability::NeedsDownload && is_out_of_reach {
                 version.availability = Availability::Unavailable;
+            }
+            // What a launcher replaced is missing, unless it was copied.
+            let replaced = version.is_current && item.trouble == Trouble::Changed && item.info.origin.is_some();
+            if replaced && version.kept_bytes == 0 && !self.has_copy(item) {
+                version.download_bytes = Some(40 * MB);
             }
         }
         versions

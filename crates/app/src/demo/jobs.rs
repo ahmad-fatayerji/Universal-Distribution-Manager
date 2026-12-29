@@ -174,7 +174,7 @@ impl State {
                 self.offer_something(events);
             }
         }
-        self.launcher_works(seconds, events);
+        self.go_on_with_copies(seconds, events);
         self.use_invitations(seconds, events);
         self.tell_of_progress(seconds, events);
         let mut finished = Vec::new();

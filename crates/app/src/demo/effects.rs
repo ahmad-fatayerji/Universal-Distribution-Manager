@@ -15,10 +15,13 @@ impl State {
                 JobOutcome::Preview(Box::new(preview))
             }
             Effect::Install { preview, keep_previous } => {
-                JobOutcome::Installed(self.install(preview, keep_previous, events)?)
+                let item = self.previews.get(&preview.0).and_then(|preview| self.target(&preview.source));
+                let summary = self.install(preview, keep_previous, events)?;
+                self.copies.is_due = item;
+                JobOutcome::Installed(summary)
             }
             Effect::Scan(id) => {
-                let copied = self.has_copy(id);
+                let copied = self.has_copy(&self.items[self.index(id)?]);
                 let item = self.item_mut(id)?;
                 let changed = item.trouble == Trouble::Changed || item.trouble == Trouble::Preparing;
                 if changed {
@@ -49,7 +52,9 @@ impl State {
                 }
                 item.trouble = Trouble::None;
                 item.last_checked = Some(NOW);
+                item.info.history_bytes = item.versions.iter().map(|v| v.kept_bytes).sum();
                 let build = item.current().map_or(seed::build(0, 0), |v| v.build);
+                self.copies.is_due = Some(id);
                 JobOutcome::Scanned { changed, build }
             }
             Effect::Check(id) => {
@@ -141,7 +146,8 @@ impl State {
             }
             Effect::KeepCopy(id) => {
                 self.copied(id);
-                JobOutcome::Done
+                let version = self.items[self.index(id)?].current().ok_or_else(not_found)?;
+                JobOutcome::CopyKept(version.label())
             }
             Effect::Invitation(invitation) => {
                 self.accept(invitation)?;

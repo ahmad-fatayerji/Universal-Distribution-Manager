@@ -387,7 +387,7 @@ impl Backend for DemoBackend {
                     id: item.info.id,
                     name: item.info.name.clone(),
                     installed_bytes: item.info.size,
-                    history_bytes: item.info.history_bytes,
+                    history_bytes: s.history_bytes(item),
                     profile_bytes: item.packages.iter().map(|p| p.stored_bytes).sum(),
                     // The sample stores nothing, so a copy takes its size.
                     copy_bytes: s.copy_bytes(item),

@@ -83,8 +83,10 @@ async fn it_goes_ahead_without_a_question_where_nothing_is_to_be_decided(cx: &mu
 #[gpui_kit::test]
 async fn whether_the_version_before_stays_can_be_chosen_on_the_page(cx: &mut TestAppContext) {
     let app = App::open(cx, 900.0).await;
-    let nebula = app.backend.library().expect("sample library")[2].path.clone();
-    app.go(cx, Place::ApplyPatch { file: Some("D:/in/update.udmpatch".into()), folder: Some(nebula) });
+    let nebula = app.backend.library().expect("sample library").swap_remove(2);
+    // With a safety copy the version before stays unless one says otherwise.
+    app.backend.set_keep_copy(nebula.id, false).expect("switched off");
+    app.go(cx, Place::ApplyPatch { file: Some("D:/in/update.udmpatch".into()), folder: Some(nebula.path) });
     app.advance(cx, 1.0);
     let before = installs(&app);
     app.click_containing(cx, "will be gone from this PC");

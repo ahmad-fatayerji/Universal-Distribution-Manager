@@ -180,6 +180,9 @@ fn space_is_judged_by_what_is_asked_for_and_history_is_the_real_amount() {
     // Keeping is off by default for this folder, and still the amount is told.
     let single = find(&backend, "studio-reference.mkv").id;
     let build = backend.versions(single).unwrap()[1].build;
+    let with_copies = preview(&backend, UpdateSource::Version { item: single, build });
+    assert!(with_copies.keep_previous_default, "whoever wants copies wants to go back");
+    backend.set_keep_copy(single, false).unwrap();
     let older = preview(&backend, UpdateSource::Version { item: single, build });
     assert!(!older.keep_previous_default && older.disk.kept_history > 0);
     let restore = preview(&backend, UpdateSource::Restore { item: single });

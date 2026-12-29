@@ -3,7 +3,7 @@
 
 use udm_api::*;
 
-use super::seed::{self, GB, MB, NOW, id};
+use super::seed::{self, GB, MB, NOW, Trouble, id};
 use super::state::{State, not_found};
 
 /// How often a progress is told.
@@ -281,8 +281,10 @@ impl State {
 
     /// A made-up but steady estimate for the sides of the sample world.
     pub(super) fn estimate_patch(&self, base: &PatchBase, new: &PatchTarget) -> Result<Option<PatchEstimate>> {
+        // What a changed folder holds is not known before somebody reads it.
         let installed = |folder: &std::path::Path| {
-            self.items.iter().find(|item| item.info.path == folder).and_then(|item| item.current())
+            let item = self.items.iter().find(|item| item.info.path == folder)?;
+            item.current().filter(|_| item.trouble != Trouble::Changed)
         };
         let known = |item: CollectionId, build: BuildId| {
             let versions = &self.items[self.index(item)?].versions;

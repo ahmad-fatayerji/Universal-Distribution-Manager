@@ -53,7 +53,7 @@ fn sample_failure() -> Error {
 /// about to use an invitation.
 fn running(state: &State) -> bool {
     let busy = state.jobs.iter().any(|job| matches!(job.info.state, JobState::Running(_)));
-    busy || state.awaits_somebody() || state.copies.update_in.is_some()
+    busy || state.awaits_somebody() || state.copies.is_waiting()
 }
 
 impl DemoBackend {
