@@ -6,6 +6,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use udm_core::{Error, ErrorKind, Result};
+use udm_platform::file_stamp;
 
 use crate::places::Places;
 use crate::{APP, HELPERS};
@@ -93,11 +94,25 @@ impl Lock {
         let made_folders = work.ancestors().take_while(|path| !path.exists()).map(Path::to_owned).collect();
         let mut lock = Self { file: None, path: work.join("lock"), made_file: false, made_folders };
         fs::create_dir_all(work).map_err(Error::io("could not create", work))?;
-        let new = !lock.path.exists();
-        let file = OpenOptions::new().write(true).create(true).truncate(false).open(&lock.path);
+        let (new, file) = match OpenOptions::new().write(true).create_new(true).open(&lock.path) {
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                (false, OpenOptions::new().write(true).open(&lock.path))
+            }
+            made => (true, made),
+        };
         let file = file.map_err(Error::io("could not open", &lock.path))?;
         if file.try_lock().is_err() {
             return Err(Busy::Changing.error());
+        }
+        // Whoever had it may have removed the file after it was opened here. A
+        // lock on a file that is gone keeps nobody out.
+        let place = |file: &File| file_stamp(file).map(|stamp| (stamp.volume, stamp.file_id));
+        let there = File::open(&lock.path).map_err(Error::io("could not open", &lock.path))?;
+        if place(&there)
+            .and_then(|there| Ok(there != place(&file)?))
+            .map_err(Error::io("could not read", &lock.path))?
+        {
+            return Err(Error::new(ErrorKind::NotFound, "the lock was replaced"));
         }
         lock.made_file = new;
         lock.file = Some(file);
@@ -108,21 +123,24 @@ impl Lock {
     /// something is left in it.
     pub fn remove_at_the_end(&mut self) {
         self.made_file = true;
-        let work = self.path.parent().map(Path::to_owned);
-        if let Some(work) = work.filter(|work| !self.made_folders.contains(work)) {
-            self.made_folders.insert(0, work);
-        }
     }
 }
 
 impl Drop for Lock {
     fn drop(&mut self) {
+        let work = self.path.parent().filter(|_| self.file.is_some());
+        // One that made the file or the folder may not have got the lock, or
+        // could not remove the folder because this one had come.
+        let alone = work.and_then(|work| fs::read_dir(work).ok()).is_some_and(|there| there.count() == 1);
         // While it is still held: whoever opens it later finds none and makes
-        // one, and nobody holds a lock on a file that is gone.
-        if self.made_file {
+        // one, and whoever has just opened it notices that it is gone.
+        if self.made_file || alone {
             let _ = fs::remove_file(&self.path);
         }
         drop(self.file.take());
+        if alone && let Some(work) = self.path.parent() {
+            remove_if_empty(work);
+        }
         for folder in &self.made_folders {
             remove_if_empty(folder);
         }
