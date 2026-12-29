@@ -279,7 +279,7 @@ fn files_of_the_users_own_beside_an_installed_version_are_not_a_change() {
     next.write_to(&folder);
     let found = applied_manifest(&t, id);
     let beside = notes::beside(&found, None, &manifest, &[]);
-    let state = NewState { base: manifest.clone(), profile: None, applied: manifest.clone() };
+    let state = NewState { base: manifest.clone(), profile: None, applied: manifest.clone(), given: manifest.clone() };
     let build = record_state(t.inner(), id, &state, Cause::Installed { beside }, || Ok(())).unwrap();
     assert_eq!(applied_manifest(&t, id).build_id(), build);
 

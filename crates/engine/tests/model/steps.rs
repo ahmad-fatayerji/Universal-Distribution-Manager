@@ -413,10 +413,11 @@ impl World {
         let expected = &self.items[at].expected;
         let goal = expected.goal(Kind::Switch, &expected.base, profile);
         self.compare(at, &preview, &goal);
+        assert_eq!(preview.not_restored.count, 0, "the original files are kept while add-ons hide them");
         if preview.unavailable_bytes == 0 {
             self.install(at, &preview, &goal);
         } else {
-            assert!(!was_intact, "the original files are kept while add-ons hide them");
+            assert!(!was_intact, "the files of add-ons are kept");
         }
     }
 

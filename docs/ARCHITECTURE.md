@@ -209,13 +209,13 @@ Conventions, lock order and the steps of each use case are in `crates/engine/REA
 
 **Tracked files.** The rules of an item say what a scan leaves out. The files of the installed version and of its add-ons are tracked even if a rule matches them (`ScopeMatcher::including`): a version from before the rule, or from somebody without it, would otherwise look damaged as soon as it is installed.
 
-**State of a folder.** Three facts are recorded separately: the *base build* (the version, without add-ons), the *active profile*, and the *applied build* (what the files should be: base plus enabled add-ons). They change together, in one database batch, after a transaction has finished.
+**State of a folder.** Three facts are recorded separately: the *base build* (the version, without add-ons), the *active profile*, and the *applied build* (what the files should be: base plus enabled add-ons). They change together, in one database batch, after a transaction has finished. Where a program had written over a file of an add-on when the folder was recorded, the applied build has that file, and a fourth fact, the *given build*, still says what the add-ons gave: the difference is what a switch asks about.
 
 **Installing.** Previews are held in memory with the manifests and the plan. An update that finished on disk but was not written down is settled first. A version counts as installed when it is the recorded one: if a folder happens to have the files of another version already, installing that version only records it. `install` checks that the folder still is what was previewed, then:
 
 1. `base = managed_base(scan, applied, target)`; `plan = delta::plan(base, target)` (or the plan of the patch file).
 2. Collect what must be stored in addition to the plan's blobs: with a profile, every chunk of the new base version that neither the target folder nor the store has, so that the original files can be restored offline.
-3. Write an *intent* (checkpoint: transaction id, new base, profile, applied build, version to keep) as *Fetching* before the download. It becomes *Applying* right before the transaction starts, when the folder may change.
+3. Write an *intent* (checkpoint: transaction id, new base, profile, applied and given build, version to keep, and some of the files that change with their content before and after) as *Fetching* before the download. It becomes *Applying* right before the transaction starts, when the folder may change.
 4. Data comes from, in this order: the patch file, the chunk store, peers. Peers deliver into the chunk store under the owner `Transaction(id)`, which makes downloads resumable.
 5. `transactions::apply` with a history sink that keeps a disappearing chunk if it belongs to a version that is to be kept, to **any other** version that is already kept, or to the originals of the profile. Leaving out the second case would silently make older kept versions unrestorable.
 6. In one batch: record the new state, the dates and the add-ons that were switched off.
@@ -223,7 +223,7 @@ Conventions, lock order and the steps of each use case are in `crates/engine/REA
 
 A failed or cancelled update leaves the folder as it was. Its intent goes back to *Fetching* and keeps what was downloaded for the next attempt, for 30 days; one that had nothing to download is dropped, at the latest at the next start.
 
-On start, and before any job that relies on what is recorded, an *Applying* intent without an interrupted transaction is settled by comparing the folder with the target: either the state is recorded after all or the update never took place. An interrupted transaction waits for the user's decision (`NeedsRecovery`): continue, or put the originals back. If the intent of a transaction that is over cannot be read, the user can have the folder recorded as it is. If the journal in the folder cannot be read, the app can do neither, and says so.
+On start, and before any job that relies on what is recorded, an *Applying* intent without an interrupted transaction is settled by comparing the folder with those files of the intent: either the state is recorded after all or the update never took place. An interrupted transaction waits for the user's decision (`NeedsRecovery`): continue, or put the originals back. If the intent of a transaction that is over cannot be read, the user can have the folder recorded as it is. If the journal in the folder cannot be read, the app can do neither, and says so.
 
 **Trying again.** Whoever starts a job says how to start it again; that recipe calls the same function, so the request is checked afresh. It is kept in memory only, so tasks of an earlier run cannot be retried. An install is previewed again and goes on only if the version, the folder's part, the conflicts and the add-ons it switches off are what was shown the first time, and if it would not download more. A first install that is undone removes the folders it created, as far as they are empty.
 
@@ -241,7 +241,9 @@ The older versions rely on the folder, and so on the copy of what was in it. Bef
 
 **Freeing space** needs a preview of the same scope and removes no version and no download that it did not list. A stricter setting alone removes nothing until the next update of that item.
 
-**Recording a folder that changed outside the app.** Without a profile the scan is the new base version. With one, a file that still has the add-on's content is not a change of the base: there the original of the previous base is kept, everywhere else the scan counts.
+**Recording a folder that changed outside the app.** Without a profile the scan is the new base version. With one, a file that an add-on brought or replaced is never a change of the base, whatever it holds by now: there the original of the previous base is kept, everywhere else the scan counts.
+
+**Switching add-ons in a changed folder.** A switch touches only the files that the add-ons give differently before and after. All others stay as the folder has them, whatever is recorded about them, because a game writes into its own folder and what it wrote is nowhere else. Such a folder still counts as changed afterwards. Files are compared without regard to the case of their names, as Windows does.
 
 **What others get.** Offers contain only versions of collections that were shared with that person, only complete ones, and always base versions. They are worked out again when the content of the folder or of the chunk store has changed. The blob source given to `network` answers only for chunks of offered versions: an add-on, another collection or a local change is reported as missing. The release record carries the collection's scope; whoever links a folder uses it, because with other exclusions equal folders would have different build ids. Release history overrules statements by people, so the version graph is loaded again with `VersionGraph::from_relations` whenever a signed release arrives. What releases establish is always derived from all stored ones, never from the one that just came, so that a crash or another order of arrival leads to the same result.
 

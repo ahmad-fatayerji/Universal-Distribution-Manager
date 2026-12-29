@@ -31,6 +31,7 @@ use udm_storage::{ChunkStore, Database};
 mod app_update;
 mod config;
 mod diagnostics;
+mod differences;
 mod files;
 mod items;
 mod jobs;

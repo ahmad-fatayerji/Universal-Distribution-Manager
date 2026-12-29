@@ -116,14 +116,18 @@ pub(crate) fn switch(t: &TestEngine, id: CollectionId, how: Switch) -> JobState 
         };
         let report = udm_transactions::apply(request, &job.ctx)?;
         let beside = notes::beside(&found, installed.as_deref(), &applied, &report.kept_copies);
-        let state = NewState { base: base.clone(), profile, applied: applied.clone() };
+        let state = NewState { base: base.clone(), profile, applied: applied.clone(), given: applied.clone() };
         record_state(engine, id, &state, Cause::Installed { beside }, || Ok(()))?;
         if interrupted {
             return Err(Error::Cancelled);
         }
         let previous = item.installation.base_build;
-        let kept = settle(engine, id, transaction, previous, keep_previous)?;
-        assert_eq!(kept, settle(engine, id, transaction, previous, keep_previous)?, "repeating it changes nothing");
+        let kept = settle(engine, id, transaction, previous, keep_previous, &applied)?;
+        assert_eq!(
+            kept,
+            settle(engine, id, transaction, previous, keep_previous, &applied)?,
+            "repeating it changes nothing"
+        );
         engine.db.remove_checkpoint(update::intent_id(transaction))?;
         Ok(JobOutcome::Done)
     });
@@ -220,7 +224,7 @@ fn what_an_update_saved_is_safe_until_it_is_settled() {
     assert_eq!(waiting, t.inner().store().unwrap().transactions().unwrap());
     assert_eq!(update::item_of(t.inner(), waiting[0]).unwrap(), Some(id));
 
-    assert!(settle(t.inner(), id, waiting[0], before, true).unwrap());
+    assert!(settle(t.inner(), id, waiting[0], before, true, &version(2).manifest(TEST_CHUNKING)).unwrap());
     t.inner().db.remove_checkpoint(update::intent_id(waiting[0])).unwrap();
     free_space(&t);
     switched(&t, id, Switch { offline: true, ..Switch::to(&one) });

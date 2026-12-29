@@ -90,8 +90,7 @@ pub(super) fn unwanted(engine: &Inner, item: &ItemRecord) -> Result<Vec<BuildId>
 /// update that has not finished.
 fn originals_are_unused(engine: &Inner, item: &ItemRecord) -> Result<bool> {
     let installation = &item.installation;
-    let gave = installation.applied_build.map(|applied| items::given_build(engine, item, applied));
-    let hidden = installation.base_build != installation.applied_build || installation.base_build != gave;
+    let hidden = [installation.applied_build, item.given_build()].iter().any(|build| *build != installation.base_build);
     Ok(!hidden && engine.db.checkpoints(item.id())?.is_empty())
 }
 

@@ -1073,7 +1073,7 @@ fn how_long_it_takes_to_say_what_a_large_item_offers() {
     installation.chunking = content.chunking;
     alex.inner().db.save_installation(&installation).unwrap();
     alex.inner().db.record_version(item, build, udm_storage::VersionEvent::Installed, now_unix()).unwrap();
-    alex.inner().db.set_installed_state(installation.id, Some(build), None, Some(build)).unwrap();
+    alex.inner().db.set_installed_state(installation.id, Some(build), None, Some(build), None).unwrap();
     let time = |what: &str, work: &dyn Fn()| {
         let started = Instant::now();
         work();

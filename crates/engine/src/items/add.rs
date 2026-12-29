@@ -180,6 +180,7 @@ pub(crate) fn register(engine: &Inner, wanted: Registration) -> Result<ItemRecor
             base_build: None,
             active_profile: None,
             applied_build: None,
+            given_build: None,
             last_scan: None,
             last_check: None,
         };

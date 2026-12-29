@@ -211,6 +211,8 @@ pub(crate) fn leave_download(engine: &Inner, id: CollectionId, transaction: Tran
         has_downloads: true,
         profile: None,
         applied: target,
+        given: target,
+        witnesses: Vec::new(),
         previous: None,
         keep_previous: true,
         patch: None,
@@ -224,9 +226,10 @@ pub(crate) fn leave_download(engine: &Inner, id: CollectionId, transaction: Tran
 }
 
 /// What is recorded about an item's folder.
-fn state_of(item: &items::ItemRecord) -> (Option<BuildId>, Option<BuildId>, Option<ProfileId>, &Path) {
+fn state_of(item: &items::ItemRecord) -> ([Option<BuildId>; 3], Option<ProfileId>, &Path) {
     let installation = &item.installation;
-    (installation.base_build, installation.applied_build, installation.active_profile, item.root())
+    let builds = [installation.base_build, installation.applied_build, installation.given_build];
+    (builds, installation.active_profile, item.root())
 }
 
 /// The content or place of an item's folder changed: previews made from another

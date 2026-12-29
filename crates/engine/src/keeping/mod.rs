@@ -39,6 +39,7 @@ use udm_manifest::FolderBlobs;
 use udm_storage::retention::{Candidate, RetentionPolicy, cost_order, decide};
 use udm_storage::{KeptVersion, Owner, OwnerSink, chunk_set};
 
+use crate::differences::Differences;
 use crate::items::{self, ItemRecord, retention_from_api};
 use crate::jobs::{self, Task};
 use crate::{Inner, versions};
@@ -130,14 +131,14 @@ fn blocks(manifest: &Manifest) -> impl Iterator<Item = BlobRef> {
 }
 
 /// The files of `base` that add-ons, which `gave` this, replace or remove.
-pub(crate) fn hidden_originals<'a>(base: &'a Manifest, gave: &'a Manifest) -> impl Iterator<Item = &'a FileEntry> {
-    base.files.iter().filter(|original| gave.file(&original.path).is_none_or(|file| file.hash != original.hash))
+pub(crate) fn hidden_originals<'a>(base: &'a Manifest, gave: &'a Manifest) -> Vec<&'a FileEntry> {
+    Differences::between(base, gave).sides().filter_map(|(original, _)| original).collect()
 }
 
 /// Every block of [`hidden_originals`], each once.
 pub(crate) fn original_blocks(base: &Manifest, gave: &Manifest) -> Vec<BlobRef> {
     let mut seen = HashSet::new();
-    let chunks = hidden_originals(base, gave).flat_map(|file| &file.chunks);
+    let chunks = hidden_originals(base, gave).into_iter().flat_map(|file| &file.chunks);
     let blocks = chunks.map(|chunk| BlobRef { hash: chunk.hash, len: chunk.len });
     blocks.filter(|blob| seen.insert(blob.hash)).collect()
 }
@@ -273,20 +274,23 @@ pub(crate) fn history_sink(engine: &Inner, change: &Change) -> Result<Option<Arc
 /// a crash would leave blocks that nobody claims.
 ///
 /// Repeating it is harmless. `keep_previous` is the user's choice for this one
-/// update and outranks the policy. Returns whether `previous` can be restored.
+/// update and outranks the policy. `folder` is what the files are now, on which
+/// kept versions can rely: what is recorded is not always there, because a
+/// program may have written over it. Returns whether `previous` can be restored.
 pub(crate) fn settle(
     engine: &Inner,
     id: CollectionId,
     transaction: TransactionId,
     previous: Option<BuildId>,
     keep_previous: bool,
+    folder: &Manifest,
 ) -> Result<bool> {
     let item = items::find(engine, id)?;
-    let (Some(base), Some(applied)) = (items::base(engine, &item)?, items::applied(engine, &item)?) else {
+    let (Some(base), Some(gave)) = (items::base(engine, &item)?, items::given(engine, &item)?) else {
         return Err(Error::internal("an update was settled before its result was recorded"));
     };
     let store = engine.store()?;
-    let folder = InFolder::new(&applied);
+    let folder = InFolder::new(folder);
     let current = base.build_id();
     let previous = previous.filter(|build| *build != current);
 
@@ -324,10 +328,7 @@ pub(crate) fn settle(
         }
     }
     let originals = Owner::ProfileOriginals(id);
-    let mut needed = match items::given(engine, &item)? {
-        Some(gave) => original_blocks(&base, &gave),
-        None => Vec::new(),
-    };
+    let mut needed = original_blocks(&base, &gave);
     if needed.is_empty() {
         store.release_owner(originals)?;
     } else {

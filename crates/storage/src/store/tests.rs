@@ -466,6 +466,7 @@ fn packages_and_profiles_survive_base_updates_and_release_their_content() {
         base_build: Some(manifest.build_id()),
         active_profile: Some(profile),
         applied_build: None,
+        given_build: None,
         last_scan: None,
         last_check: None,
     };
@@ -481,7 +482,7 @@ fn packages_and_profiles_survive_base_updates_and_release_their_content() {
     assert!(fixture.db.profile(profile).unwrap().unwrap().packages[0].switched_off_by_update);
     assert_eq!(fixture.collect().removed_chunks, 0, "a switched-off add-on keeps its content");
 
-    fixture.db.set_installed_state(installation.id, installation.base_build, None, None).unwrap();
+    fixture.db.set_installed_state(installation.id, installation.base_build, None, None, None).unwrap();
     fixture.db.delete_profile(profile).unwrap();
     assert!(fixture.db.package(package.id).unwrap().is_some(), "deleting a profile keeps add-ons");
     fixture.db.delete_package(package.id).unwrap();
