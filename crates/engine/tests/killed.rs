@@ -146,6 +146,7 @@ fn killing_the_app_leaves_one_version_whole_and_all_others_within_reach() {
     }
 }
 
+const WRITING: &str = "saving: ";
 const WRITTEN: &str = "saved: ";
 /// Files that the game writes, each longer than one block.
 const SAVES: u64 = 3;
@@ -181,9 +182,11 @@ fn the_app_that_is_killed_while_a_game_is_played() {
     let mut profiles: Vec<_> = t.engine.profiles(id).unwrap().iter().map(|profile| Some(profile.id)).collect();
     profiles.push(None);
     let last = (0..SAVES).map(|slot| std::fs::read(folder.join("folders/App").join(save(slot))).unwrap());
-    let last = last.map(|bytes| u64::from_le_bytes(bytes[..8].try_into().unwrap())).max().unwrap();
+    // One of them may be cut off, as the game was killed while it wrote it.
+    let last = last.filter_map(|bytes| Some(u64::from_le_bytes(*bytes.first_chunk()?))).max().unwrap();
     println!("{STARTED}");
     for count in last + 1.. {
+        println!("{WRITING}{count}");
         std::fs::write(folder.join("folders/App").join(save(count % SAVES)), saved(count)).unwrap();
         println!("{WRITTEN}{count}");
         let to = profiles[chance(profiles.len() as u32) as usize];
@@ -196,34 +199,48 @@ fn the_app_that_is_killed_while_a_game_is_played() {
 #[test]
 fn killing_the_app_while_it_switches_add_ons_costs_nothing_that_the_game_wrote() {
     let mut t = TestEngine::new();
-    let with_saves = |mut tree: Tree, counts: &[u64]| {
-        tree.0.extend(counts.iter().map(|count| (save(count % SAVES), saved(*count))));
+    let with_saves = |mut tree: Tree, saves: &[Vec<u8>]| {
+        tree.0.extend((0..).map(save).zip(saves.iter().cloned()));
         tree
     };
-    let mut counts: Vec<u64> = (0..SAVES).collect();
-    let recorded = with_saves(large(1), &counts);
+    let mut saves: Vec<Vec<u8>> = (0..SAVES).map(saved).collect();
+    let recorded = with_saves(large(1), &saves);
     let id = t.add(&t.folder("App", &recorded));
     let mut sides = vec![(None, large(1))];
     for (number, tree) in choices().into_iter().enumerate() {
         let name = format!("Choice {number}");
-        let copy = t.folder(&name, &with_saves(tree.clone(), &counts));
+        let copy = t.folder(&name, &with_saves(tree.clone(), &saves));
         let package = import(&t, id, &name, PackageSource::ModifiedCopy(copy));
         sides.push((Some(t.engine.create_profile(id, &name, &[package]).unwrap()), tree));
     }
-    let mut interrupted = 0;
+    let (mut interrupted, mut cut_off, mut written) = (0, 0, 0);
     for round in 0..12 {
         t.engine.close();
+        let mut writing = None;
         for line in kill("the_app_that_is_killed_while_a_game_is_played", t.temp.path(), STARTED, 400_000) {
-            if let Some(count) = line.strip_prefix(WRITTEN) {
+            if let Some(count) = line.strip_prefix(WRITING) {
+                writing = Some(count.parse::<u64>().unwrap());
+            } else if let Some(count) = line.strip_prefix(WRITTEN) {
                 let count: u64 = count.parse().unwrap();
-                counts[(count % SAVES) as usize] = count;
+                saves[(count % SAVES) as usize] = saved(count);
+                written = count;
+                writing = None;
             }
         }
-        // One more may have been written before that was said.
-        let next = counts.iter().max().unwrap() + 1;
-        let there = std::fs::read(t.path("App").join(save(next % SAVES))).unwrap();
-        if there == saved(next) {
-            counts[(next % SAVES) as usize] = next;
+        let there = |slot: usize| std::fs::read(t.path("App").join(save(slot as u64))).unwrap();
+        // The game was killed while it wrote: the file is as it was, or holds as
+        // much of the new one as the game got done.
+        if let Some(count) = writing {
+            let slot = (count % SAVES) as usize;
+            let found = there(slot);
+            assert!(found == saves[slot] || saved(count).starts_with(&found), "save {count} is neither old nor new");
+            cut_off += usize::from(found != saves[slot] && found != saved(count));
+            saves[slot] = found;
+        }
+        // Nothing was lost before the kill, so what is missing below was lost
+        // by going on after it.
+        for (slot, bytes) in saves.iter().enumerate() {
+            assert!(there(slot) == *bytes, "round {round}: save {slot} was lost before the app was killed");
         }
         t.reopen();
         wait_for("what the start found to do", || {
@@ -237,13 +254,15 @@ fn killing_the_app_while_it_switches_add_ons_costs_nothing_that_the_game_wrote()
         preview(&t, UpdateSource::Restore { item: id });
         let active = t.engine.profiles(id).unwrap().into_iter().find(|profile| profile.is_active).map(|p| p.id);
         let (_, tree) = sides.iter().find(|(profile, _)| *profile == active).unwrap();
-        assert_folder(&t.path("App"), &with_saves(tree.clone(), &counts));
+        assert_folder(&t.path("App"), &with_saves(tree.clone(), &saves));
         assert_eq!(current(&t, id), build(&recorded));
     }
-    println!("{interrupted} of 12 left a switch for the user to decide, after {counts:?}");
+    println!(
+        "{interrupted} of 12 left a switch for the user to decide, {cut_off} a save cut off, after {written} saves"
+    );
     for (profile, tree) in &sides {
         switch(&t, id, *profile);
-        assert_folder(&t.path("App"), &with_saves(tree.clone(), &counts));
+        assert_folder(&t.path("App"), &with_saves(tree.clone(), &saves));
     }
 }
 
