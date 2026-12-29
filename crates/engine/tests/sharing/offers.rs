@@ -226,6 +226,8 @@ fn progress_is_told_and_taking_an_offer_back_stops_the_download() {
     link(&sam, &got, &sam.path("Big"));
     // It would take most of a minute, so it is not over before it was looked at.
     limit_download(&sam, Some(128 * 1024));
+    // An upload shows while something is read for it, not all the time.
+    let mut events = alex.engine.subscribe();
     let job = start_install(&sam, item, got.version.build);
 
     wait_for("the progress of the offer", || match state_of(&alex, id, &sam)? {
@@ -236,11 +238,17 @@ fn progress_is_told_and_taking_an_offer_back_stops_the_download() {
     });
     assert_eq!(incoming(&sam).state, IncomingState::Getting);
     wait_for("an upload that names the friend", || {
-        let jobs = alex.engine.jobs().unwrap();
-        let upload = jobs.iter().find(|job| job.kind == JobKind::Upload && job.state.is_active())?;
-        let to = upload.person.as_ref()?;
-        let JobState::Running(live) = &upload.state else { return None };
-        (to.id == id_of(&sam) && to.name == "Sam" && live.progress.total_bytes == Some(6_000_000)).then_some(())
+        let told: Vec<Event> = std::iter::from_fn(|| events.try_recv().ok()).collect();
+        let OfferState::Getting { done_bytes, .. } = state_of(&alex, id, &sam)? else { return None };
+        let is_it = |job: &udm_api::JobInfo| {
+            let JobState::Running(live) = &job.state else { return false };
+            // One that begins later shows what was still missing then.
+            let all =
+                live.progress.total_bytes.is_some_and(|total| (6_000_000 - done_bytes..=6_000_000).contains(&total));
+            let to = job.person.as_ref().is_some_and(|to| to.id == id_of(&sam) && to.name == "Sam");
+            job.kind == JobKind::Upload && to && all
+        };
+        told.iter().any(|event| matches!(event, Event::JobChanged(job) if is_it(job))).then_some(())
     });
 
     alex.engine.withdraw_offer(id).unwrap();
