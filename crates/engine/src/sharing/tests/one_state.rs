@@ -197,14 +197,40 @@ fn an_offer_that_was_left_out_for_a_moment_comes_back_as_it_was() {
     says(&sam, eve, 6, offers_this(item, build(2), ""));
     says(&sam, eve, 7, offers_this(item, build(1), ""));
     assert_eq!((only().state, notes(&mut events)), (IncomingState::Open, 2));
+    // Also if nothing was offered in between.
+    sam.engine.answer_offer(only().id, OfferAnswer::NotNow).unwrap();
+    says(&sam, eve, 8, wire::Social::default());
+    says(&sam, eve, 9, offers_this(item, build(2), ""));
+    says(&sam, eve, 10, offers_this(item, build(1), ""));
+    assert_eq!((only().state, notes(&mut events)), (IncomingState::Open, 2));
 
     // Nothing is remembered of somebody who was blocked.
     sam.engine.answer_offer(only().id, OfferAnswer::NotNow).unwrap();
-    says(&sam, eve, 8, wire::Social::default());
+    says(&sam, eve, 11, wire::Social::default());
     sam.engine.set_blocked(eve, true).unwrap();
     sam.engine.set_blocked(eve, false).unwrap();
-    says(&sam, eve, 9, offers_this(item, build(1), ""));
+    says(&sam, eve, 12, offers_this(item, build(1), ""));
     assert_eq!(only().state, IncomingState::Open);
+}
+
+#[test]
+fn an_answer_is_not_lost_with_a_message_that_could_not_be_written_down() {
+    let (sam, item, build) = listener();
+    let eve = absent_friend(&sam, "Eve");
+    says(&sam, eve, 1, offers_this(item, build(1), ""));
+    let first = sam.engine.incoming_offers().unwrap().remove(0);
+    sam.engine.answer_offer(first.id, OfferAnswer::NotNow).unwrap();
+    says(&sam, eve, 2, wire::Social::default());
+    // It is in the way of every new file.
+    let in_the_way = sam.config.data_dir.join("offers.tmp");
+    std::fs::create_dir(&in_the_way).unwrap();
+    let again = offers_this(item, build(1), "");
+    assert!(matches!(says(&sam, eve, 3, again.clone()), wire::Reply::Later));
+    std::fs::remove_dir(&in_the_way).unwrap();
+    // Eve tries once more.
+    says(&sam, eve, 4, again);
+    let offers = sam.engine.incoming_offers().unwrap();
+    assert_eq!((offers[0].id, offers[0].state), (first.id, IncomingState::NotNow));
 }
 
 #[test]

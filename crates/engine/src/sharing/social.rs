@@ -179,12 +179,12 @@ impl State {
         missing.drain(..excess);
     }
 
-    /// One of them that is mentioned again soon enough.
+    /// One of them that is mentioned again soon enough. It stays remembered: that
+    /// it is back may fail to be written down.
     fn is_back(&self, is_it: impl Fn(&Received) -> bool) -> Option<Received> {
         let mut missing = self.missing.lock();
         missing.retain(|past| Instant::now() < past.until);
-        let at = missing.iter().position(|past| is_it(&past.offer))?;
-        Some(missing.remove(at).offer)
+        missing.iter().map(|past| &past.offer).find(|offer| is_it(offer)).cloned()
     }
 
     /// As if those that are missing had been for long.
@@ -543,9 +543,14 @@ pub(super) fn apply(engine: &Inner, device: DeviceId, social: Social) -> Result<
             });
             mine.push(Received { theirs: offer.id, text: wire::clean_text(&offer.text), gone: offer.gone, ..known });
         }
-        // Another version in its place is a new word about the item. Without
-        // one it may be back in a moment.
-        kept.retain(|seen| wanted.iter().all(|offer| offer.collection != seen.collection));
+        // Another version in its place is a new word about the item, now or
+        // while it was missing. Without one it may be back in a moment.
+        let is_replaced = |past: &Received| {
+            let other = |offer: &&WireOffer| offer.collection == past.collection && offer.build != past.build;
+            past.from == device && wanted.iter().any(other)
+        };
+        kept.retain(|seen| !is_replaced(seen));
+        state.missing.lock().retain(|past| !is_replaced(&past.offer));
         state.miss(kept);
         mine.sort_by_key(|offer| offer.received);
         let mut different = mine != before;
