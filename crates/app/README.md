@@ -94,7 +94,7 @@ with `cx.stop_propagation()` on the root of such a page if that is not wanted.
 | `pages/home/` | Home: a row for each folder (`model.rs` decides, `rows.rs` and `mod.rs` draw) |
 | `pages/new_patch/`, `pages/apply_patch/`, `pages/sides.rs` | The two patch pages: two sides on one page, work and result in place |
 | `flows/change/` | What a version, add-on, restore or patch change would do, then doing it. A dialog (`Dialog::Preview`) and the *Apply a patch* page show the same `Change` |
-| `pages/item/` | A folder's page: header with its menu (`keep.rs`: *Keep previous versions*), one notice, Versions, Add-ons and Files. *Add-ons* (`profiles/`) and *Files* (`files.rs`) give the page a `Part` through `part(window, cx)`: what stands in the folder, and its foot |
+| `pages/item/` | A folder's page: header with its menu (`keep.rs`: *Keep previous versions*), one notice, Versions, Add-ons and Files. *Add-ons* (`profiles/`) and *Files* (`files.rs`) give the page a `Part` through `part(room, window, cx)`: what stands in the folder, and its foot |
 | `panels/people/`, `panels/activity/` | The former Friends page, and the Activity page: the rows of one folder |
 | `flows/add_folder.rs` | Every way to add a folder, also offered folders and *Paste invitation* |
 | `dialogs/accept_invitation.rs`, `dialogs/invite.rs`, `dialogs/group.rs` | Invitations, which are pasted and copied and never shown, and groups |
@@ -123,7 +123,9 @@ ticked versions gets its direction from `patch_order` in `pages/item/versions/mo
 
 **Friends stay out of the way.** What is about them shows only while
 `AppStore::is_social()` is true: sharing is on, and there is a friend, a group or an
-open invitation. `store.people()` has all of them. The pages that are still the former
+open invitation. `store.people()` has all of them; `store.people_state()` also tells
+whether they are still being read or could not be, for a page that would otherwise say
+that there is nobody. The pages that are still the former
 ones ask `panels::people::sharing_is_on` instead.
 
 ## Fill in a screen
@@ -195,7 +197,8 @@ implements `dialogs::DialogView`:
   `ui::dialog_footer(back, [close_button("Cancel"), primary])`;
   `ui::answer_footer(failure, reason, buttons, cx)` also says why the main button
   cannot be pressed yet. A dialog with nothing to answer sets
-  `const HAS_FOOTER: bool = false` and gets an X in its title row instead.
+  `const HAS_FOOTER: bool = false` and gets an X in its title row instead. One that
+  has nothing to answer in some of its steps only, says so with `has_footer(&self)`.
 - `initial_focus` names what has the focus at first: the first field, else the
   primary button, or Cancel if it destroys something.
 - `confirm` runs when Enter is pressed outside a button. It only does so in a
@@ -234,6 +237,7 @@ nav::go(Place::Offer { item, build, to }, window, cx);         // whom: `OfferTo
 nav::open_settings(SettingsSection::Storage, window, cx);     // over the page, which stays
 nav::page_shows(cx.entity_id(), Place::ApplyPatch { file }, window, cx); // your own page, once it shows something else
 nav::report("Renamed", window, cx);                           // a toast
+nav::report_with("Ada is your friend now", "V1.4.1 is offered to Ada", window, cx); // with a second, muted line
 ui::confirm(ConfirmSpec { title, message, action, destructive }, window, cx, |window, cx| { .. });
 ```
 
@@ -281,7 +285,8 @@ on screen shows it.
   }));
   ```
 
-- What cancelling means differs: say it with `ui::cancelled_words`.
+- What cancelling means differs: say it with `ui::cancelled_words`. The words of a job
+  are in `ui/job.rs`, and nowhere else: `job_title`, `step_label`, `done_line`, `time_left`.
 - Show a job until it ends with `flows::run::JobRun`, an entity. Make it once and
   keep it: it follows its job by itself. The *Activity* page draws its own lines.
 - A bar shows `LiveProgress::overall`, which never goes back, and the phase in
@@ -324,7 +329,12 @@ a failure is a `ui::Notice`.
 - Also: `ui::link`, `Disclosure`, `Notice` (callout), `dot`, `key_hint`,
   `section_label`, `Tile`, `surface`/`Row`, `ui::menu`, `neutral_button`,
   `Toggle`, `DropZone`, `text_input`, `text_area`,
-  `PathField`, `FormField`, `JobProgressBar`, `DataBar`.
+  `PathField`, `FormField` (its fields are 40 high; `date_field`, `answer_option`),
+  `JobProgressBar`, `DataBar` (`.line(..)` puts one sentence below it instead of an
+  amount for each part).
+- A menu is `ui::menu` with a `MenuRow` for each choice, never the library's, which
+  covers its own button. A row that cannot be chosen now is `.off(true)` and says why in
+  its `.value(..)`; for the reader of a screen its name is all of it, joined by commas.
 - `Home`, `End` and the `Page` keys in a list: `ui::far_step`.
 - `Segmented` is one tab stop, and the arrow keys choose. It takes `.name(..)`
   where several are on one page, and `.track_focus(..)` where a choice moves it to
