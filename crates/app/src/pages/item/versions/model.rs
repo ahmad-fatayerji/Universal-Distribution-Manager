@@ -14,7 +14,6 @@ use crate::ui::{date_words, local_day, local_offset_seconds, time_at};
 pub enum Line {
     /// Loading, or why it failed.
     Waiting,
-    Empty,
     /// The details of a version that stands in the folder.
     Piece {
         build: BuildId,
@@ -26,6 +25,9 @@ pub enum Line {
     Version {
         build: BuildId,
         at: usize,
+        /// The first of those whose place in the history is not known: a little
+        /// apart from the rest.
+        apart: bool,
     },
 }
 
@@ -43,18 +45,18 @@ impl Line {
 /// What stands below the folder: the details of a version in it that are open,
 /// then every version that is not in it.
 pub fn lines(versions: &[VersionInfo], in_folder: &[BuildId], open: Option<BuildId>) -> Vec<Line> {
-    if versions.is_empty() {
-        return vec![Line::Empty];
-    }
     let piece = open.filter(|open| in_folder.contains(open));
     let piece = piece.and_then(|build| {
         let at = versions.iter().position(|version| version.build == build)?;
         Some(Line::Piece { build, at })
     });
-    let others: Vec<Line> = order(versions)
-        .into_iter()
-        .filter(|&at| !in_folder.contains(&versions[at].build))
-        .map(|at| Line::Version { build: versions[at].build, at })
+    let others: Vec<usize> =
+        order(versions).into_iter().filter(|&at| !in_folder.contains(&versions[at].build)).collect();
+    let first_apart = others.iter().position(|&at| !has_a_place(&versions[at])).filter(|&place| place > 0);
+    let others: Vec<Line> = others
+        .iter()
+        .enumerate()
+        .map(|(place, &at)| Line::Version { build: versions[at].build, at, apart: Some(place) == first_apart })
         .collect();
     let label = (!others.is_empty()).then_some(Line::Other);
     piece.into_iter().chain(label).chain(others).collect()
@@ -67,17 +69,34 @@ pub fn changed_range(old: &[Line], new: &[Line]) -> (Range<usize>, usize) {
     (start..old.len() - end, new.len() - end - start)
 }
 
-/// Positions in `versions`, latest release first and unknown dates last. Those on
-/// a separate line of development come after all others: among them a date would
-/// look like a place in the same history.
+/// Whether the place of a version among the others is known.
+fn has_a_place(version: &VersionInfo) -> bool {
+    matches!(version.relationship, Relationship::Newer(_) | Relationship::Older(_) | Relationship::Same)
+}
+
+/// Positions in `versions`, which come with the newest first where that is known.
+/// Those whose order is not known and those that went separate ways are last: among
+/// the others they would look as if they had a place there.
 fn order(versions: &[VersionInfo]) -> Vec<usize> {
     let mut all: Vec<usize> = (0..versions.len()).collect();
-    // `None` sorts last because `false < true`.
-    all.sort_by_key(|&at| {
-        let released = versions[at].dates.released.as_ref().map(|r| r.value.to_unix());
-        (versions[at].relationship == Relationship::Divergent, released.is_none(), std::cmp::Reverse(released))
-    });
+    all.sort_by_key(|&at| !has_a_place(&versions[at]));
     all
+}
+
+/// "V1.4.0, V1.3.9 and an unknown one": what a list that is folded away holds.
+pub fn names_in_short<'a>(versions: impl Iterator<Item = &'a VersionInfo>) -> String {
+    /// More than that are counted.
+    const NAMED: usize = 3;
+    let (named, unnamed): (Vec<_>, Vec<_>) = versions.partition(|version| version.title.is_some());
+    let mut parts: Vec<String> = named.iter().take(NAMED).map(|version| version.title().to_string()).collect();
+    let more = named.len() - parts.len();
+    parts.extend(match (more, unnamed.len()) {
+        (0, 0) => None,
+        (0, 1) => Some("an unknown one".into()),
+        (0, count) => Some(format!("{count} unknown ones")),
+        (more, unknown) => Some(format!("{} more", more + unknown)),
+    });
+    crate::flows::parts::join_names(&parts)
 }
 
 /// What the action of a row says. `None` for the installed one. *Go back* only
@@ -210,7 +229,9 @@ mod tests {
     use udm_api::{Availability, BuildId, CalendarDate, Confidence, Relationship, VersionDates, VersionInfo};
     use udm_core::version::{MetadataSource, RelationBasis, Resolved};
 
-    use super::{Line, action_label, changed_range, date_line, lines, order, value_words, version_before};
+    use super::{
+        Line, action_label, changed_range, date_line, lines, names_in_short, order, value_words, version_before,
+    };
 
     fn version(title: Option<&str>, released: Option<u8>, relationship: Relationship) -> VersionInfo {
         VersionInfo {
@@ -270,14 +291,34 @@ mod tests {
     }
 
     #[test]
-    fn unknown_dates_come_last_and_other_lines_of_development_after_them() {
+    fn what_has_no_known_place_in_the_history_comes_last_and_a_little_apart() {
+        use udm_core::version::RelationBasis::ReleaseHistory;
+        // The last date says nothing about the order.
         let versions = [
+            version(Some("d"), Some(20), Relationship::Divergent),
+            version(Some("a"), Some(9), Relationship::Newer(ReleaseHistory)),
             version(None, None, Relationship::Unknown),
-            version(Some("b"), Some(2), Relationship::Unknown),
-            version(Some("a"), Some(9), Relationship::Unknown),
-            version(Some("c"), Some(20), Relationship::Divergent),
+            version(Some("b"), None, Relationship::Older(ReleaseHistory)),
         ];
-        assert_eq!(order(&versions), [2, 1, 0, 3]);
+        assert_eq!(order(&versions), [1, 3, 0, 2]);
+        let apart = |versions: &[VersionInfo]| {
+            let lines = lines(versions, &[], None).into_iter();
+            lines.filter(|line| matches!(line, Line::Version { apart: true, .. })).collect::<Vec<_>>()
+        };
+        assert!(matches!(apart(&versions)[..], [Line::Version { at: 0, .. }]));
+        assert!(apart(&versions[2..3]).is_empty(), "there is nothing to be apart from");
+    }
+
+    #[test]
+    fn a_folded_list_names_a_few_and_counts_the_rest() {
+        let short = |titles: &[Option<&str>]| {
+            let versions: Vec<_> = titles.iter().map(|title| version(*title, None, Relationship::Unknown)).collect();
+            names_in_short(versions.iter())
+        };
+        assert_eq!(short(&[Some("V1.4.0"), Some("V1.3.9"), None]), "V1.4.0, V1.3.9 and an unknown one");
+        assert_eq!(short(&[Some("a"), None, None]), "a and 2 unknown ones");
+        assert_eq!(short(&[Some("a"), Some("b"), Some("c"), Some("d"), None]), "a, b, c and 2 more");
+        assert_eq!(short(&[None]), "an unknown one");
     }
 
     #[test]
@@ -288,9 +329,9 @@ mod tests {
         };
         let rows = |versions: &[VersionInfo]| lines(versions, &[], None);
         let before = rows(&[named(1, 3), named(2, 1)]);
-        let after = rows(&[named(3, 2), named(1, 3), named(2, 1)]);
+        let after = rows(&[named(1, 3), named(3, 2), named(2, 1)]);
         assert_eq!(before.len(), 3, "the words above and two rows");
-        assert!(matches!(after[2], Line::Version { at: 0, .. }));
+        assert!(matches!(after[2], Line::Version { at: 1, .. }));
         // One line comes in between the two; those keep their place.
         assert_eq!(changed_range(&before, &after), (2..2, 1));
         assert_eq!(changed_range(&after, &before), (2..3, 0));

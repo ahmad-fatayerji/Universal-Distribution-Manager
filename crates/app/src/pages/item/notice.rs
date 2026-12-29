@@ -1,21 +1,18 @@
-//! The one notice of a folder's tab: whatever is most urgent, and nothing else.
+//! The one notice above *Add-ons* and *Files*: whatever is most urgent, and nothing
+//! else. On *Versions* the pieces of the folder say it.
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::*;
-use udm_api::{
-    BuildId, ItemDetail, ItemStatus, JobInfo, PackageInfo, PeerRef, Relationship, UpdateSource, VersionLabel, format,
-    peer_names,
-};
+use udm_api::{ItemDetail, ItemStatus, JobInfo, UpdateSource};
 
-use super::words::{self, Damage};
+use super::words::Damage;
 use crate::flows::recovery::way_in;
-use crate::nav::{self, Dialog, ItemTab, Place};
+use crate::nav::{self, Dialog};
 use crate::pages::actions::{locate, record_changes};
 use crate::ui::{ButtonExt as _, Notice};
 
-/// What the folder needs, most urgent first. What can wait is said beside the
-/// versions only: the add-ons say themselves which of them are off.
-pub(super) fn notice(data: &ItemDetail, packages: &[PackageInfo], tab: ItemTab, cx: &App) -> Option<Notice> {
+/// What the folder needs, most urgent first.
+pub(super) fn notice(data: &ItemDetail, cx: &App) -> Option<Notice> {
     let item = &data.item;
     let id = item.id;
     let step = |label: &'static str| Button::new("next-step").caption(label);
@@ -69,118 +66,24 @@ pub(super) fn notice(data: &ItemDetail, packages: &[PackageInfo], tab: ItemTab, 
             Some(damage) => notice.text(damage.sentence()),
             None => notice,
         };
-        return Some(
-            notice
-                .action(
-                    Button::new("record")
-                        .caption("Keep as a new version")
-                        .primary()
-                        .on_click(move |_, window, cx| record_changes(&item, window, cx)),
-                )
-                .action(restore()),
+        // What a launcher has replaced can only come back from what is kept here.
+        let can_restore = item.origin.is_none() || data.versions.iter().any(|v| v.is_current && v.kept_bytes > 0);
+        let notice = notice.action(
+            Button::new("record")
+                .caption("Keep as a new version")
+                .primary()
+                .on_click(move |_, window, cx| record_changes(&item, window, cx)),
         );
+        return Some(if can_restore { notice.action(restore()) } else { notice });
     }
     if let Some(damage) = damage {
         return Some(Notice::warning("damaged", "Some files are different").text(damage.sentence()).action(restore()));
     }
-    if tab != ItemTab::Versions {
-        return None;
-    }
-    offered(data).or_else(|| switched_off(data, packages))
+    None
 }
 
 fn jobs_of<'a>(data: &ItemDetail, cx: &'a App) -> impl Iterator<Item = &'a JobInfo> {
     let id = data.item.id;
     let jobs = crate::app::store(cx).read(cx).jobs().ready().map_or(&[][..], Vec::as_slice);
     jobs.iter().filter(move |job| job.collection == Some(id))
-}
-
-fn switched_off(data: &ItemDetail, packages: &[PackageInfo]) -> Option<Notice> {
-    let id = data.item.id;
-    let off: Vec<&str> = data
-        .profiles
-        .iter()
-        .filter(|profile| profile.is_active)
-        .flat_map(|profile| &profile.packages)
-        .filter(|entry| entry.switched_off_by_update)
-        .filter_map(|entry| packages.iter().find(|p| p.id == entry.package))
-        .map(|package| package.name.as_str())
-        .collect();
-    let title = match off.as_slice() {
-        [] => return None,
-        [one] => format!("{one} was switched off by an update"),
-        all => format!("{} add-ons were switched off by an update", all.len()),
-    };
-    Some(
-        Notice::info("switched-off", title).action(
-            Button::new("review-addons")
-                .caption("Review")
-                .accessibility_label("Review add-ons")
-                .on_click(move |_, window, cx| nav::go(Place::Folder { id, tab: ItemTab::Profiles }, window, cx)),
-        ),
-    )
-}
-
-/// Somebody has a different version. Nobody's is called newer without evidence.
-fn offered(data: &ItemDetail) -> Option<Notice> {
-    let ItemStatus::OtherVersionAvailable { version, relationship, download_bytes } = &data.item.status else {
-        return None;
-    };
-    let id = data.item.id;
-    let build: BuildId = version.build;
-    let get = match relationship {
-        Relationship::Older(_) => "Go back",
-        _ => "Get it",
-    };
-    let label = format!("{get}: {}", name(version));
-    let peers = data.versions.iter().find(|v| v.build == version.build).map_or(&[][..], |v| v.peers.as_slice());
-    let text = offer_text(relationship, *download_bytes, peers);
-    Some(Notice::info("offered", format!("{} is available", name(version))).text(text).action(
-        Button::new("receive").caption(get).accessibility_label(label).on_click(move |_, window, cx| {
-            nav::open_dialog(Dialog::Preview(UpdateSource::Version { item: id, build }), window, cx)
-        }),
-    ))
-}
-
-fn name(version: &VersionLabel) -> &str {
-    version.title.as_deref().unwrap_or("Another version")
-}
-
-/// The price, who has it, and what is not known about the order.
-fn offer_text(relationship: &Relationship, download_bytes: Option<u64>, peers: &[PeerRef]) -> String {
-    let from = match peers {
-        [] => String::new(),
-        peers => format!(" from {}", peer_names(peers)),
-    };
-    let cost = match download_bytes {
-        Some(0) => "Nothing to download".to_string(),
-        Some(bytes) => format!("{} to download{from}", format::bytes(bytes)),
-        None => format!("Download size unknown{from}"),
-    };
-    let order = words::order_words(relationship);
-    match order {
-        Some(order) => format!("{cost} · {order}"),
-        None => cost,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use udm_api::Relationship;
-    use udm_core::version::RelationBasis;
-
-    use super::offer_text;
-
-    #[test]
-    fn an_order_that_is_not_known_is_never_implied() {
-        assert_eq!(
-            offer_text(&Relationship::Unknown, Some(0), &[]),
-            "Nothing to download · Which one is newer is not known"
-        );
-        for neither in [Relationship::Divergent, Relationship::Alternative] {
-            assert_eq!(offer_text(&neither, Some(0), &[]), "Nothing to download · Neither one is newer");
-        }
-        let newer = Relationship::Newer(RelationBasis::Person);
-        assert_eq!(offer_text(&newer, Some(0), &[]), "Nothing to download");
-    }
 }

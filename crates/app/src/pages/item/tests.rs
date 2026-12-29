@@ -61,7 +61,7 @@ async fn a_folder_is_renamed_in_place_and_escape_keeps_the_old_name(cx: &mut Tes
 #[gpui_kit::test]
 async fn the_notice_offers_what_others_have_and_sharing_stays_beside_it(cx: &mut TestAppContext) {
     let (app, id) = open(cx, 4, ItemTab::Versions).await;
-    assert!(!app.is_disabled(cx, "Share this folder"));
+    assert!(!app.is_disabled(cx, "Offer Unknown version to a friend"));
     // Who has it is offline, so there is nothing to press yet.
     assert!(!app.shows(cx, "Get Sam's colour-graded copy"));
     app.backend.edit_versions(id, |versions| {
@@ -147,7 +147,8 @@ async fn a_version_opens_its_details_and_offers_the_right_direction(cx: &mut Tes
     assert!(!app.shows(cx, "Go back: V1.4.1"), "the installed one");
     assert!(!app.shows(cx, "Get it: V1.4.2"), "it stands in the folder");
     assert!(app.top_of(cx, NEWEST) < app.top_of(cx, OLDER), "the folder, then the others");
-    assert!(app.top_of(cx, OLDER) < app.top_of(cx, OLDEST), "latest release first");
+    assert!(app.top_of(cx, OLDER) < app.top_of(cx, OLDEST), "newest first where that is known");
+    assert!(app.top_of(cx, OLDEST) < app.top_of(cx, DECEMBER), "and last what went a separate way");
     let edit = "Edit version information: V1.4.2";
     assert!(!app.shows(cx, edit));
     app.click(cx, NEWEST);
@@ -185,20 +186,20 @@ async fn a_patch_needs_the_files_of_the_version_here(cx: &mut TestAppContext) {
 async fn the_list_is_worked_with_the_keyboard(cx: &mut TestAppContext) {
     let (app, _) = open(cx, 0, ItemTab::Versions).await;
     let edit = |title: &str| format!("Edit version information: {title}");
-    app.tab_to(cx, DECEMBER);
+    app.tab_to(cx, OLDER);
     app.press(cx, "down");
-    assert!(app.has_focus(cx, OLDER), "down goes to the next row");
-    app.press(cx, "enter");
-    assert!(app.shows(cx, &edit("V1.4.0")));
-    app.press(cx, "enter");
-    assert!(!app.shows(cx, &edit("V1.4.0")));
-    app.press(cx, "space");
-    assert!(app.shows(cx, &edit("V1.4.0")));
-    app.press(cx, "escape");
-    assert!(!app.shows(cx, &edit("V1.4.0")), "Escape closes the details");
-    app.press(cx, "down");
+    assert!(app.has_focus(cx, OLDEST), "down goes to the next row");
     app.press(cx, "enter");
     assert!(app.shows(cx, &edit("V1.3.9")));
+    app.press(cx, "enter");
+    assert!(!app.shows(cx, &edit("V1.3.9")));
+    app.press(cx, "space");
+    assert!(app.shows(cx, &edit("V1.3.9")));
+    app.press(cx, "escape");
+    assert!(!app.shows(cx, &edit("V1.3.9")), "Escape closes the details");
+    app.press(cx, "down");
+    app.press(cx, "enter");
+    assert!(app.shows(cx, &edit("December Update")));
 }
 
 #[gpui_kit::test]
@@ -231,6 +232,8 @@ async fn the_keyboard_reaches_the_end_of_a_history_of_a_hundred_versions(cx: &mu
         }));
     });
     cx.run_until_parked();
+    // So low a window has no room for a list until it is wanted.
+    app.click(cx, "Other versions: Kit 1, Kit 2, Kit 3 and 96 more");
     let rows = |app: &App, cx: &mut TestAppContext| {
         let named = |n| format!("Go back: Kit {n}");
         (1..=99).filter(|n| app.shows(cx, &named(*n))).collect::<Vec<_>>()
@@ -274,12 +277,13 @@ async fn the_focus_stays_on_the_parts_while_the_arrows_go_through_them(cx: &mut 
         assert!(app.has_focus(cx, label), "{label}");
     }
     app.press(cx, "tab");
-    app.tab_to(cx, DECEMBER);
+    app.tab_to(cx, OLDER);
 }
 
 #[gpui_kit::test]
 async fn one_fast_scroll_goes_to_the_end_of_a_long_history(cx: &mut TestAppContext) {
     let (app, _) = open_sized(cx, 2, ItemTab::Versions, 560.0).await;
+    app.click(cx, "Other versions: Delivery 99, Delivery 98, Delivery 97 and 96 more");
     assert!(app.shows(cx, "Go back: Delivery 99") && !app.shows(cx, "Go back: Delivery 1"));
     app.scroll_down(cx, 20_000.0);
     cx.run_until_parked();
@@ -605,7 +609,7 @@ async fn an_empty_folder_says_so_and_offers_nothing_that_cannot_work(cx: &mut Te
     app.backend.link_shared_item(id, udm_api::LinkTarget::NewFolder("D:/Games/new".into())).expect("linked");
     cx.run_until_parked();
     app.go(cx, Place::Folder { id, tab: ItemTab::Versions });
-    assert!(app.is_disabled(cx, "Share this folder"));
+    assert!(!app.shows(cx, "Offer Unknown version to a friend"));
     assert!(app.is_disabled(cx, "Create patch"));
     app.go(cx, Place::Folder { id, tab: ItemTab::Profiles });
     assert!(!app.shows(cx, "Add add-on…"));

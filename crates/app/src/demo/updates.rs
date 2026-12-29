@@ -26,7 +26,7 @@ pub fn patched_version() -> VersionInfo {
     seed::version(0, 1, Some("V1.4.2"), 48 * GB + 600 * MB)
 }
 
-/// A patch with "other" in its name starts from a version that nobody here has.
+/// A patch with "other" in its name starts from a version that no folder has now.
 pub fn for_nobody(patch: &Path) -> bool {
     title_of(patch).to_lowercase().contains("other")
 }

@@ -34,15 +34,19 @@ fn phase(job: &JobInfo) -> Option<Phase> {
     }
 }
 
-/// How far it is, and what cancelling means where that is not nothing.
-pub fn words(job: &JobInfo) -> String {
-    let line = progress_line(job);
-    let costs = match (job.can_cancel, phase(job)) {
+/// What cancelling means, where that is not nothing.
+pub fn costs(job: &JobInfo) -> Option<&'static str> {
+    match (job.can_cancel, phase(job)) {
         (false, _) => Some("It cannot be cancelled right now."),
         (true, Some(phase)) => cancel_warning(job.kind, phase),
         (true, None) => None,
-    };
-    match costs {
+    }
+}
+
+/// How far it is, and what cancelling means.
+pub fn words(job: &JobInfo) -> String {
+    let line = progress_line(job);
+    match costs(job) {
         Some(costs) if line.is_empty() => costs.into(),
         Some(costs) => format!("{line}. {costs}"),
         None => line,

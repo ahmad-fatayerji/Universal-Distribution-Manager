@@ -33,11 +33,12 @@ async fn an_update_is_previewed_installed_and_reported(cx: &mut TestAppContext) 
     // Enter does the main thing without looking for the button.
     app.press(cx, "enter");
     assert_eq!(app.jobs_of(JobKind::Download), before + 1);
-    assert!(app.shows(cx, "Hide"));
+    assert!(!app.has_dialog(cx), "the page shows the work");
+    let toasts = app.toasts(cx);
     app.advance(cx, 20.0);
-    assert!(app.shows(cx, "Project Meridian is now V1.4.2"));
-    app.click(cx, "Done");
-    assert!(!app.has_dialog(cx));
+    assert_eq!(app.toasts(cx), toasts + 1, "nothing on Home says how it ended");
+    let installed = app.backend.library().expect("sample library")[0].version.clone().expect("a version");
+    assert_eq!(installed.title(), "V1.4.2");
 }
 
 #[gpui_kit::test]
@@ -191,8 +192,8 @@ async fn add_ons_that_no_longer_fit_are_mentioned_afterwards(cx: &mut TestAppCon
     assert!(!app.shows(cx, "Show add-ons"));
     app.press(cx, "enter");
     app.advance(cx, 20.0);
-    app.click(cx, "Show add-ons");
-    assert!(!app.has_dialog(cx));
+    app.go(cx, Place::Folder { id: app.meridian(), tab: ItemTab::Versions });
+    app.click(cx, "Review add-ons");
     assert_eq!(app.place(cx), Place::Folder { id: app.meridian(), tab: ItemTab::Profiles });
 }
 
@@ -386,7 +387,7 @@ async fn the_space_check_follows_the_choice_to_keep(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-async fn a_profile_is_switched_in_the_same_dialog(cx: &mut TestAppContext) {
+async fn a_profile_is_switched_by_the_same_dialog(cx: &mut TestAppContext) {
     let app = App::open(cx, 900.0).await;
     let item = app.meridian();
     let photo = app.backend.profiles(item).expect("profiles");
@@ -394,6 +395,8 @@ async fn a_profile_is_switched_in_the_same_dialog(cx: &mut TestAppContext) {
     app.dialog(cx, Dialog::Preview(UpdateSource::Profile { item, profile: Some(photo) }));
     app.advance(cx, 1.0);
     app.click(cx, "Switch");
+    assert!(!app.has_dialog(cx));
     app.advance(cx, 30.0);
-    assert!(app.shows(cx, "Project Meridian now uses Photo mode"));
+    let profiles = app.backend.profiles(item).expect("profiles");
+    assert!(profiles.iter().any(|profile| profile.id == photo && profile.is_active));
 }

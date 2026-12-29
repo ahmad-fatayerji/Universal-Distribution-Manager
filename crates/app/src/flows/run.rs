@@ -11,7 +11,7 @@ use udm_api::{
     InstallSummary, JobId, JobInfo, JobKind, JobOutcome, JobState, LiveProgress, Phase, UpdateSource, format,
 };
 
-use super::parts::{headline, muted, outcome, say};
+use super::parts::{muted, say};
 use crate::store::{JobWatch, perform};
 use crate::theme::{TextRole as _, dp, tokens};
 use crate::ui::{
@@ -26,9 +26,6 @@ pub struct Expected {
     pub done: Option<SharedString>,
     /// Offers *Try again* on a failure and tells it as an event.
     pub retry: bool,
-    /// It stands on a page, not in a dialog: how it ended is the big line, and
-    /// its buttons are in place, as there is no button row.
-    pub on_page: bool,
 }
 
 pub enum RunEvent {
@@ -113,18 +110,9 @@ impl JobRun {
         )
     }
 
-    fn buttons(&self) -> impl Iterator<Item = Button> {
-        self.pause_button().into_iter().chain(self.cancel_button())
-    }
-
     /// Pause or resume and cancel, to put beside a dialog's own way out.
     pub fn controls(&self) -> Vec<Button> {
-        if self.expected.on_page { Vec::new() } else { self.buttons().collect() }
-    }
-
-    /// What there is to say, and on a page the buttons beside it.
-    fn beside_buttons(&self, said: impl IntoElement) -> Div {
-        if self.expected.on_page { outcome(said, self.buttons()) } else { div().child(said) }
+        self.pause_button().into_iter().chain(self.cancel_button()).collect()
     }
 }
 
@@ -232,10 +220,10 @@ impl JobRun {
                 true => Tone::Neutral,
                 false => Tone::Info,
             }))
-            .child(self.beside_buttons(
-                // Keeps its height without details, so that nothing below moves.
+            // Keeps its height without details, so that nothing below moves.
+            .child(
                 div().min_h(dp(20.0)).child(muted(details, cx).tabular()).children(warning.map(|text| muted(text, cx))),
-            ))
+            )
     }
 
     fn finished(&self, job: &JobInfo, cx: &mut Context<Self>) -> Div {
@@ -252,9 +240,6 @@ impl JobRun {
                     _ => None,
                 };
                 let more = more.map(|line| say("run-saving", line).text_color(tokens(cx).fg_muted));
-                if self.expected.on_page {
-                    return column.gap(dp(4.0)).child(headline("ended", title)).children(more);
-                }
                 column.child(ended(good, title, cx)).children(more.map(|line| line.pl(dp(26.0))))
             }
             JobState::Failed(failure) => {
@@ -282,7 +267,7 @@ impl Render for JobRun {
         match &job.state {
             JobState::Running(live) => self.running(&job, live, false, cx).into_any_element(),
             JobState::Paused(live) => self.running(&job, live, true, cx).into_any_element(),
-            JobState::Queued => self.beside_buttons(say("run-queued", "Waiting to start…")).into_any_element(),
+            JobState::Queued => say("run-queued", "Waiting to start…").into_any_element(),
             _ => self.finished(&job, cx).into_any_element(),
         }
     }

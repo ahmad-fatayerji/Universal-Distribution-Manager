@@ -89,7 +89,7 @@ impl RecoveryDialog {
                             request.settle();
                         }
                         let done = dialog.update.as_ref().map(|update| done_title(update, action).into());
-                        let expected = Expected { done, retry: true, on_page: false };
+                        let expected = Expected { done, retry: true };
                         let run = cx.new(|cx| JobRun::new(job, expected, window, cx));
                         dialog._run_events = Some(cx.subscribe_in(
                             &run,

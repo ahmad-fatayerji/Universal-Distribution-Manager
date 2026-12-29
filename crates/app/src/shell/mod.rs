@@ -444,7 +444,7 @@ impl Shell {
                 self.tell_tray(cx);
                 // Whoever shows the job already says how it ended.
                 let on_screen = (store.read(cx).is_watched(job.id) && !self.pages.hide(job.id, cx))
-                    || self.pages.shows(job.id, cx)
+                    || self.pages.shows(job, cx)
                     || (*self.pages.current() == Place::Activity && job.kind.is_transfer());
                 self.job_ended(job, on_screen, window, cx);
             }
@@ -616,6 +616,9 @@ impl Render for Shell {
                 AnyView::from(folder.clone()).cached(StyleRefinement::default().size_full()).into_any_element()
             }
             View::NewPatch(page) => {
+                AnyView::from(page.clone()).cached(StyleRefinement::default().size_full()).into_any_element()
+            }
+            View::ApplyPatch(page) => {
                 AnyView::from(page.clone()).cached(StyleRefinement::default().size_full()).into_any_element()
             }
             _ => old_frame::old_frame(&place, name.clone(), view, window, cx).into_any_element(),

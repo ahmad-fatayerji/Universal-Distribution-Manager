@@ -21,9 +21,9 @@ use gpui_kit::assets::IconName as Icons;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::input::InputState;
 use gpui_kit::*;
-use udm_api::{CollectionId, ItemDetail, LibraryItem, PackageInfo};
+use udm_api::{CollectionId, FriendVersion, ItemDetail, JobInfo, LibraryItem, PackageInfo};
 
-use self::pieces::Work;
+use self::pieces::{Work, is_change};
 use self::profiles::ProfilesTab;
 use self::versions::VersionsTab;
 use crate::nav::{self, ItemTab};
@@ -41,6 +41,12 @@ type Detail = Entity<Loaded<Arc<ItemDetail>>>;
 
 /// The stored add-ons, shared by the parts in the same way.
 type Packages = Entity<Loaded<Arc<Vec<PackageInfo>>>>;
+
+/// What stands below the folder, and how high it would like to be.
+struct Below {
+    content: AnyElement,
+    height: f32,
+}
 
 /// What *Add-ons* and *Files* put into the folder page: what stands in the folder,
 /// which scrolls by itself, and the foot while there is something to be done.
@@ -116,6 +122,8 @@ pub struct ItemPage {
     tab: ItemTab,
     detail: Detail,
     packages: Packages,
+    /// Which versions friends have of this folder.
+    friends: Entity<Loaded<Vec<FriendVersion>>>,
     /// Made when first shown, then kept, each with its own scroll position.
     versions: Option<(Entity<VersionsTab>, Subscription)>,
     addons: Option<(Entity<ProfilesTab>, Subscription)>,
@@ -131,7 +139,7 @@ pub struct ItemPage {
     picking: Option<Task<()>>,
     /// Getting a version, going back and the like.
     work: Work,
-    _subscriptions: [Subscription; 3],
+    _subscriptions: [Subscription; 4],
 }
 
 impl ItemPage {
@@ -151,6 +159,15 @@ impl ItemPage {
             move |backend| backend.packages(id).map(Arc::new),
             move |event| matches!(event, StoreEvent::Item(changed) if *changed == id),
         );
+        let friends = Loaded::new(
+            cx,
+            move |backend| backend.friend_versions(id),
+            move |event| match event {
+                StoreEvent::Item(changed) => *changed == id,
+                StoreEvent::Sharing | StoreEvent::People => true,
+                _ => false,
+            },
+        );
         let _subscriptions = [
             cx.subscribe_in(&store, window, |page, store, event: &StoreEvent, _, cx| {
                 match event {
@@ -161,11 +178,15 @@ impl ItemPage {
                         return;
                     }
                     StoreEvent::JobFinished(job) => {
-                        page.work.finished(page.id, &job.id, cx);
+                        page.work_ended(job);
                         return cx.notify();
                     }
-                    // What is shown of friends, what a check found.
-                    StoreEvent::Jobs | StoreEvent::Settings | StoreEvent::People => return cx.notify(),
+                    // What a check found, and what is shown of friends.
+                    StoreEvent::Jobs | StoreEvent::People => {
+                        page.follow_work(cx);
+                        return cx.notify();
+                    }
+                    StoreEvent::Settings => return cx.notify(),
                     StoreEvent::Library => {}
                     _ => return,
                 }
@@ -189,12 +210,14 @@ impl ItemPage {
                 cx.notify();
             }),
             cx.observe(&packages, |_, _, cx| cx.notify()),
+            cx.observe(&friends, |_, _, cx| cx.notify()),
         ];
         let mut page = Self {
             id,
             tab,
             detail,
             packages,
+            friends,
             versions: None,
             addons: None,
             files: None,
@@ -213,6 +236,7 @@ impl ItemPage {
     /// Called by the shell, which decides which tab is open; see [`nav::go`].
     pub fn show(&mut self, tab: ItemTab, window: &mut Window, cx: &mut Context<Self>) {
         self.tab = tab;
+        self.in_front(window, cx);
         let (id, detail, packages) = (self.id, self.detail.clone(), self.packages.clone());
         match tab {
             ItemTab::Versions if self.versions.is_none() => {
@@ -239,8 +263,13 @@ impl ItemPage {
 
     /// The page is left: what was only told until now is gone.
     pub fn left(&mut self) {
-        self.work.forget_results();
+        self.work.left();
         self.rename = None;
+    }
+
+    /// Whether the page shows that work itself, so that no toast has to.
+    pub fn tells(&self, job: &JobInfo) -> bool {
+        self.tab == ItemTab::Versions && job.collection == Some(self.id) && is_change(job.kind)
     }
 
     fn part_view(&self) -> Option<PartView> {
@@ -289,7 +318,7 @@ impl Render for ItemPage {
         let id = self.id;
         let path = item.path.display().to_string();
 
-        let (surface, below, foot): (Surface, Option<AnyElement>, Option<Foot>) = match self.part_view() {
+        let (surface, below, foot): (Surface, Option<Below>, Option<Foot>) = match self.part_view() {
             None => {
                 let (surface, below) = self.versions_page(&item, &room, cx);
                 (surface, below, None)
@@ -299,10 +328,7 @@ impl Render for ItemPage {
                     PartView::Addons(view) => view.update(cx, |view, cx| view.part(&room, window, cx)),
                     PartView::Files(view) => view.update(cx, |view, cx| view.part(&room, window, cx)),
                 };
-                let notice = self.detail.read(cx).ready().and_then(|data| {
-                    let packages = self.packages.read(cx).ready().map_or(&[][..], |packages| packages.as_slice());
-                    notice::notice(data, packages, self.tab, cx)
-                });
+                let notice = self.detail.read(cx).ready().and_then(|data| notice::notice(data, cx));
                 let bar = match (&self.addons, self.tab) {
                     (Some((addons, _)), ItemTab::Profiles) => addons.read(cx).bar(window, cx),
                     _ => None,
@@ -335,7 +361,7 @@ impl Render for ItemPage {
             frame = frame.name_field(field);
         }
         if let Some(below) = below {
-            frame = frame.below(below);
+            frame = frame.below(below.content, below.height);
         }
         if let Some(foot) = foot {
             frame = frame.foot(foot);

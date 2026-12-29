@@ -14,13 +14,12 @@ use super::{ItemPage, keep, version_before, words};
 use crate::flows::people;
 use crate::flows::pick::safe_name;
 use crate::nav::{self, Dialog, ItemTab, PatchSides, Place, SettingsSection};
-use crate::pages::actions::record_changes;
-use crate::panels::people::sharing_is_on;
-use crate::store::{perform, perform_then};
+use crate::pages::actions::{record_changes, remove_from_library};
+use crate::store::perform;
 use crate::theme::{dp, tokens};
 use crate::ui::menu::{MenuRow, menu};
 use crate::ui::room::Room;
-use crate::ui::{self, ButtonExt as _, ConfirmSpec, Segmented, confirm, menu_item, text_input};
+use crate::ui::{self, ButtonExt as _, Segmented, menu_item, text_input};
 
 impl ItemPage {
     /// The parts, then *Create patch* and the menu.
@@ -232,6 +231,8 @@ fn overflow_menu(
 ) -> PopupMenu {
     let id = item.id;
     let idle = words::is_idle(&item.status);
+    // A folder to receive into, before anything has come.
+    let empty = item.version.is_none() && item.file_count == 0;
     let name = item.name.clone();
     let rename = page.clone();
     let menu = menu
@@ -256,11 +257,11 @@ fn overflow_menu(
                 let _ = page.update(cx, |page, cx| page.export_information(&name, window, cx));
             }
         }))
-        .when(!sharing_is_on(cx), |menu| {
-            menu.item(menu_item("Share…").disabled(!idle).on_click(move |_, window, cx| {
-                nav::open_dialog(Dialog::Share { item: id, with: Vec::new() }, window, cx);
-            }))
-        });
+        .separator()
+        // Also for somebody alone: it is the way to the first friend.
+        .item(menu_item("Offer to a friend…").disabled(!idle || empty).on_click(move |_, window, cx| {
+            nav::go(Place::Offer { item: id, build: None, to: None }, window, cx);
+        }));
     let menu = follow.publishers.iter().fold(menu, |menu, (publisher, who)| {
         let (publisher, who, folder) = (*publisher, who.clone(), name.clone());
         let now = follow.following.filter(|f| f.publisher == publisher).map_or(FollowMode::Off, |f| f.mode);
@@ -298,28 +299,6 @@ fn overflow_menu(
             nav::open_settings(SettingsSection::default(), window, cx);
         }))
         .separator();
-    let path = item.path.display().to_string();
-    menu.item(menu_item("Remove from library…").on_click(move |_, window, cx| {
-        let spec = ConfirmSpec {
-            title: format!("Remove {name} from your library?").into(),
-            message: format!(
-                "The files in {path} stay exactly as they are. UDM only forgets this folder, its kept versions and \
-                 its version information."
-            )
-            .into(),
-            action: "Remove from library".into(),
-            destructive: true,
-        };
-        confirm(spec, window, cx, move |window, cx| {
-            perform_then(
-                window,
-                cx,
-                move |b| b.remove_item(id),
-                |(), window, cx| {
-                    crate::nav::report("Removed from your library. Your files were not touched.", window, cx);
-                    nav::back(window, cx);
-                },
-            );
-        });
-    }))
+    let item = item.clone();
+    menu.item(menu_item("Remove from library…").on_click(move |_, window, cx| remove_from_library(&item, window, cx)))
 }

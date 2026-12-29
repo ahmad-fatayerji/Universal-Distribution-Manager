@@ -1,19 +1,29 @@
-//! A change in a dialog: the title says what it is, the buttons are below.
+//! The decision about a change: the title says what it is, the buttons are below.
 
+use gpui_kit::component::WindowExt as _;
 use gpui_kit::*;
 use udm_api::UpdateSource;
 
-use super::{Change, Host};
+use super::{Change, Host, Started};
 use crate::dialogs::DialogView;
 use crate::ui::{answer_footer, dialog_body};
 
 pub struct ChangeDialog {
     change: Entity<Change>,
+    _started: Subscription,
 }
 
 impl ChangeDialog {
     pub fn new(source: UpdateSource, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        Self { change: cx.new(|cx| Change::new(source, Host::Dialog, window, cx)) }
+        let change = cx.new(|cx| Change::new(source, Host::Dialog, window, cx));
+        Self::about(change, window, cx)
+    }
+
+    /// The decision about a change that a page shows.
+    pub fn about(change: Entity<Change>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        // The page shows the work.
+        let _started = cx.subscribe_in(&change, window, |_, _, _: &Started, window, cx| window.close_all_dialogs(cx));
+        Self { change, _started }
     }
 }
 
@@ -36,7 +46,9 @@ impl DialogView for ChangeDialog {
     }
 
     fn initial_focus(&self, cx: &App) -> Option<FocusHandle> {
-        Some(self.change.read(cx).dismiss.clone())
+        // What a page has compared already can be decided at once.
+        let change = self.change.read(cx);
+        Some(change.safe_primary().unwrap_or_else(|| change.dismiss.clone()))
     }
 }
 

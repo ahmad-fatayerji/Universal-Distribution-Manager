@@ -1,25 +1,23 @@
-//! A change as it looks: what there is now, how much it takes, at most one thing
-//! in the way, and the rest behind *Details*.
+//! The decision as it looks: what there is now, how much it takes, at most one
+//! thing in the way, and the rest behind *Details*.
 
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use udm_api::{ChangeList, ConflictChoice, JobState, UpdatePreview, format};
+use udm_api::{ChangeList, ConflictChoice, UpdatePreview, format};
 
 use super::model::{
     self, Choices, Issue, can_choose_history, needed_space, nothing_to_do, plan, relationship_line, size_change,
     source_line, space_shortage, stays_line, unavailable_advice,
 };
-use super::{Change, Host, Stage, leaves_room_for_caution};
+use super::{Change, Host, Stage};
 use crate::flows::file_list::FileList;
-use crate::flows::parts::{button_row, join_names, muted, outcome, say};
+use crate::flows::parts::{join_names, muted, say};
 use crate::nav::{self, Dialog};
 use crate::theme::{TextRole as _, dp, tokens};
-use crate::ui::{
-    ButtonExt as _, DataBar, Disclosure, ErrorNotice, JobProgressBar, Notice, Segmented, SkeletonRows, link,
-};
+use crate::ui::{ButtonExt as _, DataBar, Disclosure, ErrorNotice, JobProgressBar, Notice, Segmented, SkeletonRows};
 
 /// The kinds of change, in the order they are shown.
 fn change_lists(preview: &UpdatePreview) -> [(&'static str, &ChangeList); 4] {
@@ -38,8 +36,6 @@ fn column() -> Div {
 impl Render for Change {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let body = column();
-        let on_page = self.host == Host::Page;
-        let buttons = if on_page { self.buttons(cx) } else { Vec::new() };
         match &self.stage {
             Stage::Comparing(done) => body
                 .child(say("preview-comparing", "Comparing. Your files are only read.").text_color(tokens(cx).fg_muted))
@@ -56,56 +52,27 @@ impl Render for Change {
             }
             Stage::Ready(preview) => {
                 let preview = preview.clone();
-                let refused = on_page.then(|| self.refusal(cx)).flatten();
-                body.child(self.ready(&preview, buttons, cx)).children(refused)
-            }
-            Stage::Running(preview, run) => {
-                let switched_off = !preview.dropped_packages.is_empty() && run.read(cx).has_succeeded();
-                let folder = run.read(cx).job().and_then(|job| job.collection).filter(|_| switched_off);
-                let names = join_names(&preview.dropped_packages);
-                let said = div().flex().flex_col().gap(dp(8.0)).child(run.clone());
-                let said = said.children(folder.map(|id| {
-                    let text = format!("{names} switched off, still stored");
-                    let (change, t) = (cx.entity(), tokens(cx));
-                    div().flex().flex_wrap().gap(dp(8.0)).child(muted(text, cx)).child(div().text_support().child(
-                        link("run-show-addons", "Show add-ons", &t, {
-                            move |_, window, cx| change.update(cx, |change, cx| change.show_addons(id, window, cx))
-                        }),
-                    ))
-                }));
-                let state = run.read(cx).job().map(|job| &job.state);
-                match state {
-                    Some(JobState::Completed(_) | JobState::Cancelled) if on_page => body.child(outcome(said, buttons)),
-                    _ => body.child(said).children((!buttons.is_empty()).then(|| button_row(buttons))),
-                }
+                body.child(self.ready(&preview, cx))
             }
         }
     }
 }
 
 impl Change {
-    fn ready(&mut self, preview: &UpdatePreview, buttons: Vec<Button>, cx: &mut Context<Self>) -> Div {
+    fn ready(&mut self, preview: &UpdatePreview, cx: &mut Context<Self>) -> Div {
         let choices = self.choices(preview);
-        let page = self.host == Host::Page;
         if nothing_to_do(preview) {
             return column().child(say("preview-same", "Your folder already has exactly these files."));
         }
-        let summary = match page {
-            true => say("preview-becomes", model::becomes_line(preview)).text_card_title(),
-            false => say("preview-now", model::now_line(preview, self.switch.as_ref())).text_color(tokens(cx).fg_muted),
-        }
-        .test_support();
+        let now = model::now_line(preview, self.switch.as_ref());
         column()
-            .child(summary)
-            .children((!page).then(|| bar(preview)).flatten())
+            .child(say("preview-now", now).text_color(tokens(cx).fg_muted).test_support())
+            .children(bar(preview))
             .children(can_choose_history(preview).then(|| {
                 let keep = Checkbox::new("preview-keep")
                     .label(model::keep_label(preview))
                     .checked(choices.keep_previous)
-                    .on_click(cx.listener(|change, keep: &bool, _, cx| {
-                        change.keep_previous = Some(*keep);
-                        cx.notify();
-                    }));
+                    .on_click(cx.listener(|change, keep: &bool, _, cx| change.keep(*keep, cx)));
                 let lost = (!choices.keep_previous).then(|| {
                     let text = model::not_kept_line(preview);
                     say("preview-not-kept", text)
@@ -117,7 +84,7 @@ impl Change {
                 div().flex().flex_col().gap(dp(4.0)).child(keep).children(lost)
             }))
             .children(self.notice(preview, choices, cx))
-            .child(self.details(preview, choices, buttons, cx))
+            .child(self.details(preview, choices, cx))
     }
 
     /// The most urgent thing in the way, with what to do about it.
@@ -127,12 +94,7 @@ impl Change {
                 .caption("Check again")
                 .on_click(cx.listener(|change, _, window, cx| change.compare_again(window, cx)))
         };
-        let issue = model::issue(preview, choices);
-        if let Some((title, text)) = self.caution.clone().filter(|_| leaves_room_for_caution(issue)) {
-            return Some(Notice::warning("preview-caution", title).text(text).into_any_element());
-        }
-        let issue = issue?;
-        let notice = match issue {
+        let notice = match model::issue(preview, choices)? {
             Issue::Programs => {
                 let names = join_names(&preview.blocked_by);
                 Notice::warning("preview-blocked", format!("Close {names} first"))
@@ -212,23 +174,15 @@ impl Change {
             .into_any_element()
     }
 
-    /// The rest, closed at first. `buttons` stand beside it while it is closed, so
-    /// that a small window shows them.
-    fn details(
-        &self,
-        preview: &UpdatePreview,
-        choices: Choices,
-        buttons: Vec<Button>,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    /// The rest, closed at first.
+    fn details(&self, preview: &UpdatePreview, choices: Choices, cx: &mut Context<Self>) -> AnyElement {
         let toggle =
             Disclosure::new("change-details", "Details", self.details).on_toggle(cx.listener(|change, _, _, cx| {
                 change.details = !change.details;
                 cx.notify();
             }));
         if !self.details {
-            let row = div().flex().flex_wrap().items_start().justify_between().gap(dp(12.0)).child(toggle);
-            return row.children((!buttons.is_empty()).then(|| button_row(buttons))).into_any_element();
+            return div().flex().child(toggle).into_any_element();
         }
         let disk = preview.disk;
         let notes = preview.notes.clone().map(|notes| say("preview-notes", notes));
@@ -237,12 +191,9 @@ impl Change {
             format::bytes(needed_space(&disk, choices.keep_previous)),
             format::bytes(disk.available)
         );
-        let switched_off = (self.caution.is_some() && !preview.dropped_packages.is_empty())
-            .then(|| format!("{} will be switched off", join_names(&preview.dropped_packages)));
         let facts = [
             relationship_line(preview),
             stays_line(preview),
-            switched_off,
             Some(space),
             Some(format!("Folder afterwards: {}", size_change(disk.final_change))),
             Some(source_line(preview)),
@@ -257,10 +208,7 @@ impl Change {
             .children(self.conflict_list.clone())
             .child(self.changes(preview, cx))
             .child(div().children(facts.into_iter().flatten().map(|fact| muted(fact, cx))));
-        column()
-            .child(div().flex().flex_col().child(toggle).child(rest))
-            .children((!buttons.is_empty()).then(|| button_row(buttons)))
-            .into_any_element()
+        div().flex().flex_col().child(toggle).child(rest).into_any_element()
     }
 
     /// How many files are added, changed, removed and moved, each with their names

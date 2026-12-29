@@ -2,7 +2,7 @@
 //! the views that are kept so that a page is found as it was left.
 
 use gpui_kit::*;
-use udm_api::{CollectionId, JobId, JobState, PatchBase, PatchTarget};
+use udm_api::{CollectionId, JobId, JobInfo, JobState, PatchBase, PatchTarget};
 
 use crate::nav::{ItemTab, PatchSides, Place};
 use crate::pages::apply_patch::ApplyPatchPage;
@@ -71,8 +71,8 @@ impl View {
             Place::Folder { id, tab } => Self::Folder(cx.new(|cx| ItemPage::new(*id, *tab, window, cx))),
             Place::NewPatch(sides) => Self::NewPatch(cx.new(|cx| NewPatchPage::new(sides.clone(), window, cx))),
             Place::Offer { .. } => Self::NewPatch(cx.new(|cx| NewPatchPage::new(PatchSides::default(), window, cx))),
-            Place::ApplyPatch { file, .. } => {
-                Self::ApplyPatch(cx.new(|cx| ApplyPatchPage::new(file.clone(), window, cx)))
+            Place::ApplyPatch { file, folder } => {
+                Self::ApplyPatch(cx.new(|cx| ApplyPatchPage::new(file.clone(), folder.clone(), window, cx)))
             }
             Place::Friends { .. } => Self::Friends(cx.new(|cx| PeoplePanel::new(window, cx))),
             Place::Activity => Self::Activity(cx.new(|cx| ActivityPanel::new(window, cx))),
@@ -345,8 +345,12 @@ impl Pages {
     }
 
     /// Whether a page in view shows the job.
-    pub fn shows(&self, job: JobId, cx: &App) -> bool {
-        self.view().and_then(|view| view.job(cx)) == Some(job)
+    pub fn shows(&self, job: &JobInfo, cx: &App) -> bool {
+        match self.view() {
+            Some(View::Folder(page)) => page.read(cx).tells(job),
+            Some(view) => view.job(cx) == Some(job.id),
+            None => false,
+        }
     }
 
     /// Forgets the pages of folders that are gone, unless one is still at work.

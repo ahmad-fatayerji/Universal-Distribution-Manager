@@ -11,7 +11,7 @@ use udm_api::{Availability, BuildId, PatchBase, PatchTarget, Relationship, Updat
 
 use super::VersionsTab;
 use super::model::{action_label, date_line, dispute, files_here, value_words};
-use crate::nav::{self, PatchSides};
+use crate::nav::{self, PatchSides, Place};
 use crate::theme::{TextRole as _, dp, tokens};
 use crate::ui::room::Room;
 use crate::ui::{ButtonExt as _, OpenSelected, SelectNext, SelectPrevious, Tile, Tone, dot, quiet_button, reveal_line};
@@ -31,7 +31,7 @@ fn glyph(version: &VersionInfo) -> IconName {
     match version.availability {
         _ if unknown => IconName::CircleQuestionMark,
         Availability::NeedsDownload => IconName::CloudDownload,
-        _ => IconName::Clock,
+        _ => IconName::RotateCcwClock,
     }
 }
 
@@ -107,6 +107,16 @@ impl VersionsTab {
                 .tab_stop(cursor)
                 .on_click(move |_, window, cx| nav::new_patch(sides.clone(), window, cx))
         });
+        // Only what is complete here can go from here to somebody else.
+        let social = crate::app::store(cx).read(cx).is_social();
+        let offer = (social && files_here(version)).then(|| {
+            quiet_button("offer-row", None, "Offer…", cx)
+                .accessibility_label(format!("Offer {title} to a friend"))
+                .tab_stop(cursor)
+                .on_click(move |_, window, cx| {
+                    nav::go(Place::Offer { item, build: Some(build), to: None }, window, cx);
+                })
+        });
         let action = action_label(version).map(|label| {
             let page = self.page.clone();
             Button::new(("switch", key(build)))
@@ -119,7 +129,7 @@ impl VersionsTab {
                     });
                 })
         });
-        let actions: Vec<Button> = patch.into_iter().chain(action).collect();
+        let actions: Vec<Button> = offer.into_iter().chain(patch).chain(action).collect();
         let has_actions = !actions.is_empty();
         let value = div().text_support().text_color(t.fg_muted).text_right().truncate().child(value);
         let trailing = div()

@@ -11,8 +11,10 @@ use super::beside_seam;
 use crate::theme::{TextRole as _, Tokens, dp, tokens};
 use crate::ui::room::Room;
 
-/// Names longer than this are written smaller.
-const LONG_NAME: usize = 17;
+/// Names longer than this are written smaller, ...
+const LONG_NAME: usize = 18;
+/// ... and in a tight window those longer than this.
+const LONG_IN_TIGHT: usize = 14;
 /// The text of a note and the words beside a button are no wider, ...
 const WIDEST: f32 = 330.0;
 /// ... and a note no higher.
@@ -109,7 +111,8 @@ fn note(words: SharedString) -> impl IntoElement {
 /// The name of a version in a piece.
 pub fn version_name(name: impl Into<SharedString>, room: &Room) -> Div {
     let name: SharedString = name.into();
-    let (size, line) = match (name.chars().count() > LONG_NAME, room.tight()) {
+    let longest = if room.tight() { LONG_IN_TIGHT } else { LONG_NAME };
+    let (size, line) = match (name.chars().count() > longest, room.tight()) {
         (true, true) => (22.0, 30.0),
         (true, false) => (26.0, 34.0),
         (false, true) => (28.0, 36.0),

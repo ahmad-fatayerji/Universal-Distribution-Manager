@@ -339,7 +339,8 @@ fn popover(
                 let popover = cx.entity();
                 let items = entries(cx);
                 let choices = items.iter().filter(|item| matches!(item, MenuItem::Row(_))).count();
-                let search = (choices >= SEARCHED).then(|| cx.new(|cx| InputState::new(window, cx)));
+                let search =
+                    (choices >= SEARCHED).then(|| cx.new(|cx| InputState::new(window, cx).placeholder("Search")));
                 let focus = handle.clone();
                 let view = cx.new(|cx| {
                     let subscription = search.as_ref().map(|search| {

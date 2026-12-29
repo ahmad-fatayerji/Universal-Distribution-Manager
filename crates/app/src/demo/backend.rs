@@ -271,7 +271,8 @@ impl Backend for DemoBackend {
                 label: Some("V1.4.2".into()),
                 notes: "Fixes the crash on the harbour map.".into(),
                 publisher,
-                from_build: seed::build(0, 0),
+                // What the first folder has, or V1.4.0.
+                from_build: seed::build(0, if for_nobody(path) { 5 } else { 0 }),
                 to_build: seed::build(0, 1),
                 added: 12,
                 modified: 37,

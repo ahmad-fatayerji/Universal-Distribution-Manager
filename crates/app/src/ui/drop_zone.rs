@@ -14,7 +14,6 @@ type Dropped = Rc<dyn Fn(Vec<PathBuf>, &mut Window, &mut App)>;
 pub struct DropZone {
     id: ElementId,
     prompt: SharedString,
-    height: f32,
     actions: Vec<AnyElement>,
     on_drop: Dropped,
 }
@@ -25,13 +24,7 @@ impl DropZone {
         prompt: impl Into<SharedString>,
         on_drop: impl Fn(Vec<PathBuf>, &mut Window, &mut App) + 'static,
     ) -> Self {
-        Self { id: id.into(), prompt: prompt.into(), height: 128., actions: Vec::new(), on_drop: Rc::new(on_drop) }
-    }
-
-    /// At least that high, in design pixels.
-    pub fn height(mut self, height: f32) -> Self {
-        self.height = height;
-        self
+        Self { id: id.into(), prompt: prompt.into(), actions: Vec::new(), on_drop: Rc::new(on_drop) }
     }
 
     /// A button, or a button that opens a menu.
@@ -54,7 +47,7 @@ impl RenderOnce for DropZone {
             .items_center()
             .justify_center()
             .gap(dp(12.))
-            .min_h(dp(self.height))
+            .min_h(dp(128.))
             .p(dp(16.))
             .rounded(px(14.))
             .border_1()

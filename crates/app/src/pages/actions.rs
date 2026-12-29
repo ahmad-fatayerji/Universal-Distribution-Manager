@@ -4,7 +4,8 @@
 use gpui_kit::{App, Window};
 use udm_api::{CollectionId, LibraryItem};
 
-use crate::store::perform;
+use crate::nav;
+use crate::store::{perform, perform_then};
 use crate::ui::{ConfirmSpec, confirm};
 
 /// A file that was added by itself, rather than a folder.
@@ -26,6 +27,33 @@ pub fn record_changes(item: &LibraryItem, window: &mut Window, cx: &mut App) {
         destructive: false,
     };
     confirm(spec, window, cx, move |window, cx| perform(window, cx, None, move |b| b.scan(id)));
+}
+
+/// Forgets a folder. Its files stay, which is said before.
+pub fn remove_from_library(item: &LibraryItem, window: &mut Window, cx: &mut App) {
+    let id = item.id;
+    let path = item.path.display();
+    let spec = ConfirmSpec {
+        title: format!("Remove {} from your library?", item.name).into(),
+        message: format!(
+            "The files in {path} stay exactly as they are. UDM only forgets this folder, its kept versions and its \
+             version information."
+        )
+        .into(),
+        action: "Remove from library".into(),
+        destructive: true,
+    };
+    confirm(spec, window, cx, move |window, cx| {
+        perform_then(
+            window,
+            cx,
+            move |b| b.remove_item(id),
+            |(), window, cx| {
+                nav::report("Removed from your library. Your files were not touched.", window, cx);
+                nav::back(window, cx);
+            },
+        );
+    });
 }
 
 /// Asks where a folder went that is not where it was.

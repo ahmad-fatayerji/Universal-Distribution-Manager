@@ -105,6 +105,19 @@ impl<B: udm_api::Backend> App<B> {
         self.act(cx, |window, _| window.find_all_by_label(label).pop())
     }
 
+    /// Everything that has words for a screen reader, from the top down.
+    pub fn labels(&self, cx: &mut TestAppContext) -> Vec<String> {
+        self.act(cx, |window, _| {
+            window.elements().iter().filter_map(|element| element.label().map(str::to_string)).collect()
+        })
+    }
+
+    /// Clicks on the last thing with these words somewhere in its label.
+    pub fn click_containing(&self, cx: &mut TestAppContext, words: &str) {
+        let label = self.labels(cx).into_iter().rfind(|label| label.contains(words));
+        self.click(cx, &label.unwrap_or_else(|| panic!("nothing says {words:?}")));
+    }
+
     /// Like [`Self::find`], but goes through a long list of Friends or Activity, which
     /// only draws what is near, from its top.
     pub fn seek(&self, cx: &mut TestAppContext, label: &str) -> Option<ElementSnapshot> {

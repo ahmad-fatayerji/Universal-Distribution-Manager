@@ -3,12 +3,13 @@
 
 use std::path::PathBuf;
 
-use gpui_kit::{App, EntityId, Global, KeyBinding, SharedString, WeakEntity, Window, actions};
+use gpui_kit::{App, Entity, EntityId, Global, KeyBinding, SharedString, WeakEntity, Window, actions};
 use udm_api::{
     Audience, BuildId, CollectionId, DeviceId, GroupId, InvitationId, JobId, PatchBase, PatchTarget, ProfileId,
     TransactionId, UpdateSource,
 };
 
+use crate::flows::change::Change;
 use crate::shell::Shell;
 
 actions!(
@@ -151,6 +152,8 @@ pub enum Dialog {
     },
     /// What an update would do, and the button that does it.
     Preview(UpdateSource),
+    /// The same for a change that a page has compared already.
+    Decide(Entity<Change>),
     Progress(JobId),
     Recovery(TransactionId),
     ImportAddon {

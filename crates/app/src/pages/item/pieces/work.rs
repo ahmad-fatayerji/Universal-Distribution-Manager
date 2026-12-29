@@ -1,326 +1,433 @@
-//! Getting a version, going back and switching from the folder itself: the
-//! comparison, the work on the seam, and what is said once it has ended.
-//! Whatever needs a decision is decided in the dialog that compares.
+//! Getting a version, going back, switching and restoring, as the folder itself
+//! tells it: the comparison, the work on the seam, and what became of it. Whatever
+//! needs a decision is decided in the dialog.
 
+use gpui_kit::assets::IconName;
 use gpui_kit::*;
 use udm_api::{
-    BuildId, CollectionId, ConflictChoice, Failure, InstallRequest, ItemDetail, JobId, JobInfo, JobOutcome, JobState,
-    Relationship, UpdatePreview, UpdateSource, format,
+    BuildId, Failure, ItemDetail, JobId, JobInfo, JobKind, JobState, PeerRef, RecoveryAction, Relationship,
+    UpdateSource, VersionInfo, peer_names,
 };
 
 use super::super::ItemPage;
-use super::super::versions::date_line;
-use super::{Folded, named, warned};
-use crate::flows::change::model::{Choices, blocker, can_choose_history, loses_edits, nothing_to_do};
-use crate::flows::request::JobRequest;
-use crate::nav::{self, Dialog};
-use crate::store::{JobWatch, perform, run_in};
+use super::super::versions::files_here;
+use super::installed::size_words;
+use super::next::get_label;
+use super::{Folded, Scene, muted, named, plain_name, small_work};
+use crate::flows::change::{Asked, Next};
+use crate::flows::on_page;
+use crate::store::perform;
 use crate::theme::{dp, tokens};
-use crate::ui::folder::lines::version_name;
 use crate::ui::folder::{Lines, Piece};
-use crate::ui::room::Room;
+use crate::ui::person::{Disc, discs, person_label};
 use crate::ui::seam::SeamState;
-use crate::ui::{big, main_button, neutral_button, progress_line};
+use crate::ui::{big, failure_dialog, icon, neutral_button, progress_line, quiet_button};
 
-/// The comparison that was asked for. Dropping it cancels it.
-struct Comparing {
-    build: BuildId,
-    _request: JobRequest,
-    _task: Task<()>,
-    watch: Option<JobWatch>,
+/// What could not be done, and how to try it again.
+struct Failed {
+    failure: Failure,
+    source: Option<UpdateSource>,
+    /// The version it was about, as it was called then.
+    name: Option<SharedString>,
+    /// The task that failed. The next attempt takes its place.
+    job: Option<JobId>,
 }
 
 /// What the folder page remembers about its own work.
 #[derive(Default)]
-pub(crate) struct Work {
-    comparing: Option<Comparing>,
-    /// The job that is changing the folder, and what was installed before it.
-    running: Option<(JobId, Option<BuildId>)>,
-    /// What was installed before the change that has just been made.
-    done: Option<BuildId>,
-    /// The version that could not be installed, and why.
-    failed: Option<(BuildId, Failure)>,
+pub(in super::super) struct Work {
+    asked: Option<Asked>,
+    /// The version that was installed when the page last knew.
+    installed: Option<BuildId>,
+    /// What was installed before the change that was just made.
+    before: Option<BuildId>,
+    /// The offer that is being got, so that its end can be told.
+    offer: Option<(BuildId, PeerRef)>,
+    failed: Option<Failed>,
+    /// How the interrupted update is being ended.
+    pub(super) resolving: Option<RecoveryAction>,
+    /// The page is the one shown, so it may ask something.
+    in_front: bool,
 }
 
 impl Work {
-    pub(super) fn comparing(&self) -> Option<BuildId> {
-        self.comparing.as_ref().map(|comparing| comparing.build)
+    /// The page is left: what was told only until then is gone. What was asked
+    /// for goes on.
+    pub fn left(&mut self) {
+        self.in_front = false;
+        (self.before, self.failed) = (None, None);
     }
 
-    pub(super) fn stop_comparing(&mut self) {
-        self.comparing = None;
-    }
-
-    pub(super) fn done(&self) -> Option<BuildId> {
-        self.done
-    }
-
-    pub(super) fn failed(&self) -> Option<&(BuildId, Failure)> {
-        self.failed.as_ref()
-    }
-
-    pub(super) fn running(&mut self, job: JobId, installed: Option<BuildId>) {
-        if self.running.is_none_or(|(running, _)| running != job) {
-            self.running = Some((job, installed));
-            self.done = None;
-            self.failed = None;
-        }
-    }
-
-    /// What was told only until the page is left.
-    pub(crate) fn forget_results(&mut self) {
-        self.done = None;
-        self.failed = None;
-        self.comparing = None;
-    }
-
-    /// The details were read again: what they have overtaken is gone.
-    pub(crate) fn known(&mut self, data: &ItemDetail) {
+    /// The details were read again.
+    pub fn known(&mut self, data: &ItemDetail) {
         let installed = data.versions.iter().find(|version| version.is_current).map(|version| version.build);
-        if self.done.is_some() && self.done == installed {
-            self.done = None;
-        }
-        if self.failed.as_ref().is_some_and(|(build, _)| installed == Some(*build)) {
+        if self.installed != installed {
+            self.before = self.installed;
+            self.installed = installed;
             self.failed = None;
-        }
-    }
-
-    pub(crate) fn finished(&mut self, item: CollectionId, job: &JobId, cx: &App) {
-        let Some((running, before)) = self.running else { return };
-        if running != *job {
-            return;
-        }
-        self.running = None;
-        let store = crate::app::store(cx);
-        let Some(job) = store.read(cx).job(*job).filter(|job| job.collection == Some(item)) else { return };
-        match (&job.state, job.update.as_ref().map(|update| &update.source)) {
-            (JobState::Completed(_), _) => self.done = before,
-            (JobState::Failed(failure), Some(UpdateSource::Version { build, .. })) => {
-                self.failed = Some((*build, failure.clone()));
-            }
-            _ => {}
         }
     }
 }
 
-/// Whether the change needs no word from anybody: it loses nothing, switches
-/// nothing off and nothing stands in its way.
-fn goes_ahead(preview: &UpdatePreview) -> Option<InstallRequest> {
-    let keep_previous = can_choose_history(preview) && preview.keep_previous_default;
-    let choices = Choices { keep_previous, conflicts: ConflictChoice::Stop };
-    // Only forward, to what is known to be newer, with what is there now kept.
-    let clear = matches!(preview.relationship, Relationship::Newer(_))
-        && (preview.from.is_none() || keep_previous)
-        && blocker(preview, choices).is_none()
-        && preview.conflicts.is_empty()
-        && preview.dropped_packages.is_empty()
-        && !loses_edits(preview, choices)
-        && !nothing_to_do(preview);
-    clear.then_some(InstallRequest { preview: preview.id, keep_previous, conflicts: ConflictChoice::Stop })
+/// The kinds of work that the seam of the folder page is sewn for.
+pub(in super::super) fn is_change(kind: JobKind) -> bool {
+    matches!(
+        kind,
+        JobKind::Download | JobKind::SwitchVersion | JobKind::InstallPatch | JobKind::SwitchProfile | JobKind::Recovery
+    )
+}
+
+/// What a change is, in the words of the folder page.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Doing {
+    Getting,
+    /// Everything it needs is here.
+    Changing,
+    GoingBack,
+    Restoring,
+    AddOns,
+}
+
+impl Doing {
+    fn of(job: &JobInfo, coming: Option<&VersionInfo>) -> Self {
+        let update = job.update.as_ref();
+        match update.map(|update| &update.source) {
+            Some(UpdateSource::Restore { .. }) => return Self::Restoring,
+            Some(UpdateSource::Profile { .. }) => return Self::AddOns,
+            _ if job.kind == JobKind::SwitchProfile => return Self::AddOns,
+            _ => {}
+        }
+        if coming.is_some_and(|version| matches!(version.relationship, Relationship::Older(_))) {
+            return Self::GoingBack;
+        }
+        match update.is_some_and(|update| update.download_bytes > 0) {
+            true => Self::Getting,
+            false => Self::Changing,
+        }
+    }
 }
 
 impl ItemPage {
-    /// *Get*, *Update*, *Go back*, *Switch*: compare on the page, then go ahead,
-    /// or show the decision.
+    /// *Get*, *Update*, *Go back*, *Switch*: compare, then go ahead, or show the
+    /// decision.
     pub(crate) fn start(&mut self, source: UpdateSource, window: &mut Window, cx: &mut Context<Self>) {
-        let UpdateSource::Version { build, .. } = source else {
-            return nav::open_dialog(Dialog::Preview(source), window, cx);
-        };
-        self.work.failed = None;
-        self.work.done = None;
-        let request = JobRequest::new(cx);
-        let ticket = request.ticket();
-        let asked = source.clone();
-        let task = run_in(
-            window,
-            cx,
-            move |backend| {
-                let job = backend.preview_update(asked)?;
-                Ok(ticket.started(backend, job))
-            },
-            move |page: &mut Self, result, window, cx| match result {
-                Ok(job) => {
-                    let source = source.clone();
-                    let watch = JobWatch::new(job, window, cx, move |page: &mut Self, job, window, cx| {
-                        page.compared(&source, &job.state, window, cx)
-                    });
-                    if let Some(comparing) = &mut page.work.comparing {
-                        comparing.watch = Some(watch);
-                    }
-                }
-                Err(failure) => {
-                    page.work.comparing = None;
-                    page.work.failed = Some((build, failure));
-                    cx.notify();
-                }
-            },
-        );
-        self.work.comparing = Some(Comparing { build, _request: request, _task: task, watch: None });
+        if let Some(failed) = self.work.failed.take()
+            && let Some(job) = failed.job
+        {
+            perform(window, cx, None, move |backend| backend.dismiss_job(job));
+        }
+        self.work.before = None;
+        self.work.asked = Some(Asked::new(source, window, cx, |page: &mut Self, window, cx| page.go_on(window, cx)));
         cx.notify();
     }
 
-    fn compared(&mut self, source: &UpdateSource, state: &JobState, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(build) = self.work.comparing() else { return };
-        match state {
-            JobState::Completed(JobOutcome::Preview(preview)) => {
-                // The comparison has ended, so dropping its request cancels nothing.
-                self.work.comparing = None;
-                match goes_ahead(preview) {
-                    Some(install) => perform(window, cx, None, move |backend| backend.install(install)),
-                    None => nav::open_dialog(Dialog::Preview(source.clone()), window, cx),
-                }
+    /// The page is shown: what was asked for may need an answer now.
+    pub(in super::super) fn in_front(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.work.in_front = true;
+        self.go_on(window, cx);
+    }
+
+    fn go_on(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(asked) = self.work.asked.take() else { return };
+        match asked.go_on(self.work.in_front, window, cx) {
+            Next::Wait => self.work.asked = Some(asked),
+            Next::Over => {}
+            Next::Failed(failure) => {
+                let source = Some(asked.source.clone());
+                self.work.failed = Some(Failed { failure, name: self.name_of(&asked.source, cx), source, job: None });
             }
-            JobState::Failed(failure) => {
-                self.work.comparing = None;
-                self.work.failed = Some((build, failure.clone()));
-            }
-            JobState::Cancelled => self.work.comparing = None,
-            _ => return,
         }
         cx.notify();
+    }
+
+    fn name_of(&self, source: &UpdateSource, cx: &App) -> Option<SharedString> {
+        let UpdateSource::Version { build, .. } = source else { return None };
+        let data = self.detail.read(cx).ready()?;
+        let version = data.versions.iter().find(|version| version.build == *build)?;
+        Some(version.title().to_string().into())
+    }
+
+    /// A task of this folder began or moved on: whose offer it is may be gone when
+    /// it has failed.
+    pub(in super::super) fn follow_work(&mut self, cx: &App) {
+        let store = crate::app::store(cx).read(cx);
+        let job = store.item(self.id).and_then(|item| store.job(item.active_job?)).filter(|job| is_change(job.kind));
+        let Some(build) = job.and_then(|job| Some(job.update.as_ref()?.to.build)) else { return };
+        if self.work.offer.as_ref().is_some_and(|(known, _)| *known == build) {
+            return;
+        }
+        let people = store.people();
+        let offer = people.incoming.iter().find(|offer| offer.item == self.id && offer.version.build == build);
+        self.work.offer = offer.map(|offer| (build, offer.from.clone()));
+    }
+
+    pub(in super::super) fn work_ended(&mut self, job: &JobInfo) {
+        if job.collection != Some(self.id) || !is_change(job.kind) {
+            return;
+        }
+        self.work.resolving = None;
+        self.work.failed = match &job.state {
+            JobState::Failed(failure) => Some(Failed {
+                failure: failure.clone(),
+                source: job.update.as_ref().map(|update| update.source.clone()),
+                name: job.update.as_ref().and_then(|update| update.to.title.clone()).map(Into::into),
+                job: Some(job.id),
+            }),
+            _ => None,
+        };
+    }
+
+    /// The comparison, while it runs.
+    pub(super) fn comparing(&self, scene: &Scene, cx: &mut Context<Self>) -> Option<Folded> {
+        let source = self.work.asked.as_ref().map(|asked| &asked.source)?;
+        let next = match source {
+            UpdateSource::Version { build, .. } => scene.version(*build),
+            _ => None,
+        };
+        let cancel = neutral_button("cancel-compare", "Cancel").on_click(cx.listener(|page, _, _, cx| {
+            page.work.asked = None;
+            cx.notify();
+        }));
+        let name = match next {
+            Some(version) => named(version, &scene.room, &scene.page, cx),
+            None => plain_name("Unknown version", &scene.room, cx, true).into_any_element(),
+        };
+        let new = Lines::new("Comparing", name)
+            .date(muted("Your files are only read.", cx))
+            .action([big(cancel).into_any_element()]);
+        Some(Folded {
+            old: Piece::lines(scene.installed_lines("Installed", cx).action([size_words(scene, cx)])),
+            new: Some(Piece::lines(new)),
+            seam: SeamState::Rest,
+            apart: next.is_some_and(|version| !files_here(version)),
+            shown: scene.shown(next),
+            work: "Comparing".into(),
+        })
     }
 
     /// The change under way: the version it brings, the seam and its controls.
-    pub(super) fn working(
-        &self,
-        data: &ItemDetail,
-        job: &JobInfo,
-        room: &Room,
-        mut shown: Vec<BuildId>,
-        cx: &mut Context<Self>,
-    ) -> Folded {
-        let t = tokens(cx);
-        let page = cx.weak_entity();
-        let installed = data.versions.iter().find(|version| version.is_current);
-        let mut old = match installed {
-            Some(version) => Lines::new("Installed", named(version, room, &page, cx))
-                .date(div().text_color(t.fg_muted).child(date_line(version, &data.versions))),
-            None => Lines::new("Installed", div().text_color(t.fg_muted).child("Nothing downloaded yet")),
+    pub(super) fn working(&self, scene: &Scene, job: &JobInfo, cx: &mut Context<Self>) -> Folded {
+        let update = job.update.as_ref();
+        let coming = match update.map(|update| &update.source) {
+            Some(UpdateSource::Version { build, .. }) => scene.version(*build),
+            _ => update.and_then(|update| scene.version(update.to.build)).filter(|version| !version.is_current),
         };
-        old = old.note_plain("Your files are changed only when everything is ready.");
-        let to = job.update.as_ref().map(|update| update.to.clone());
-        let title = to.as_ref().and_then(|to| to.title.clone()).unwrap_or_else(|| "Unknown version".into());
-        let (amount, paused) = match &job.state {
-            JobState::Running(live) => (live.overall.unwrap_or(0.), false),
-            JobState::Paused(live) => (live.overall.unwrap_or(0.), true),
-            _ => (0., false),
-        };
-        let seam = match &job.state {
-            JobState::Queued => SeamState::Waiting,
-            _ if paused => SeamState::Paused(amount),
-            _ => SeamState::Sewing(amount),
-        };
-        // The version that is coming stands in the folder, not below it as well.
-        let coming = match job.update.as_ref().map(|update| &update.source) {
-            Some(UpdateSource::Version { build, .. }) => data.versions.iter().find(|version| version.build == *build),
-            _ => None,
-        };
-        shown.extend(coming.map(|version| version.build));
-        let name = match coming {
-            Some(version) => named(version, room, &page, cx),
-            None => version_name(title, room).truncate().into_any_element(),
-        };
-        let id = job.id;
-        let pause = job.can_pause.then(|| {
-            let (label, name) = if paused { ("Resume", "resume-work") } else { ("Pause", "pause-work") };
-            big(neutral_button(name, label))
-                .on_click(move |_, window, cx| {
-                    perform(window, cx, None, move |b| if paused { b.resume_job(id) } else { b.pause_job(id) });
-                })
-                .into_any_element()
+        let doing = Doing::of(job, coming);
+        let paused = on_page::is_paused(job);
+        let label = |words: &str| -> SharedString { if paused { "Paused".into() } else { words.to_string().into() } };
+        let pause = on_page::pause_button(job).map(|button| match paused {
+            true => big(button).into_any_element(),
+            false => {
+                let id = job.id;
+                let pause = quiet_button("pause-work", None, "Pause", cx);
+                pause
+                    .on_click(move |_, window, cx| perform(window, cx, None, move |b| b.pause_job(id)))
+                    .into_any_element()
+            }
         });
-        let cancel = job.can_cancel.then(|| {
-            big(neutral_button("cancel-work", "Cancel"))
-                .on_click(move |_, window, cx| perform(window, cx, None, move |b| b.cancel_job(id)))
-                .into_any_element()
-        });
-        let size = job
-            .update
-            .as_ref()
-            .filter(|update| update.download_bytes > 0)
-            .map(|update| format!("{} to download", format::bytes(update.download_bytes)));
-        let words = progress_line(job);
-        let label = if paused { "Paused" } else { "Getting it ready" };
-        let mut new = Lines::new(label, name)
-            .date(div().text_color(t.fg_muted).child(words))
-            .action(pause.into_iter().chain(cancel));
-        if let Some(size) = size {
-            new = new.note_plain(&size);
+        let cancel = big(on_page::cancel_button(job, cx)).into_any_element();
+        let controls = match paused {
+            true => pause.into_iter().chain([cancel]).collect::<Vec<_>>(),
+            false => [cancel].into_iter().chain(pause).collect(),
+        };
+        // It changes with every tick: it has a width of its own, so that nothing
+        // beside or below it moves. The time left goes below the amount as a whole.
+        let words = || {
+            let line = progress_line(job);
+            let (done, left) = match line.rsplit_once(", ") {
+                Some((done, left)) if left.ends_with(" left") => (format!("{done},"), Some(left.to_string())),
+                _ => (line, None),
+            };
+            let words = div().flex_1().min_w(dp(132.0)).flex().flex_wrap().gap_x(dp(4.0));
+            words.child(muted(done, cx)).children(left.map(|left| muted(left, cx)))
+        };
+        let said = on_page::costs(job);
+
+        if matches!(doing, Doing::Restoring | Doing::AddOns) {
+            let what = if doing == Doing::Restoring { "Restoring" } else { "Changing the add-ons" };
+            let seam = small_work(job, "restoring-seam", false, cx).into_any_element();
+            let lines = scene.installed_lines(label(what), cx).action([seam].into_iter().chain(controls));
+            let lines = match said {
+                Some(said) => lines.note_plain(said),
+                None => lines,
+            };
+            return scene.one(lines, what);
         }
-        Folded { old: Piece::lines(old), new: Some(Piece::lines(new)), seam, apart: true, shown, work: label.into() }
+
+        let name = match (coming, update.map(|update| &update.to)) {
+            (Some(version), _) => named(version, &scene.room, &scene.page, cx),
+            (None, to) => {
+                let title = to.and_then(|to| to.title.clone());
+                let known = title.is_some();
+                let title = title.unwrap_or_else(|| "Unknown version".into());
+                plain_name(title, &scene.room, cx, !known).into_any_element()
+            }
+        };
+        let what = match doing {
+            Doing::Getting => {
+                let offer = self.work.offer.as_ref().filter(|(build, _)| update.is_some_and(|u| u.to.build == *build));
+                let from = match (offer, coming) {
+                    (Some((_, from)), _) => vec![from.clone()],
+                    (None, Some(version)) => version.peers.clone(),
+                    _ => Vec::new(),
+                };
+                match from.is_empty() || paused {
+                    true => label("Getting it").into_any_element(),
+                    false => {
+                        let words = format!("Getting it from {}", peer_names(&from));
+                        let faces = from.iter().map(|who| Disc::of(who, &scene.people)).collect();
+                        person_label(discs(faces, tokens(cx).piece), words).into_any_element()
+                    }
+                }
+            }
+            Doing::GoingBack => label("Going back").into_any_element(),
+            _ => label("Changing to it").into_any_element(),
+        };
+        let mut lines = Lines::new(what, name);
+        if let Some(version) = coming {
+            lines = lines.date(scene.date(version, cx));
+        }
+        if let Some(said) = said {
+            lines = lines.note_plain(said);
+        }
+        let lines = lines.action(controls.into_iter().chain([words().into_any_element()]));
+        let installed = scene.installed_lines("Installed", cx).action([size_words(scene, cx)]);
+        let back = doing == Doing::GoingBack;
+        // The older one stands in the old piece, whichever way it goes.
+        let (old, new) = if back { (lines, installed) } else { (installed, lines) };
+        Folded {
+            old: Piece::lines(old),
+            new: Some(Piece::lines(new)),
+            seam: on_page::seam(job),
+            apart: doing == Doing::Getting,
+            shown: scene.shown(coming),
+            work: match doing {
+                Doing::GoingBack => "Going back".into(),
+                Doing::Getting => "Getting a version".into(),
+                _ => "Changing the version".into(),
+            },
+        }
     }
 
-    /// Just installed: the version from before stays in reach until the page is
+    /// Just changed: the version from before stays in reach until the page is
     /// left.
-    pub(super) fn done(
-        &self,
-        data: &ItemDetail,
-        before: &udm_api::VersionInfo,
-        installed_lines: impl Fn(AnyElement, &App) -> Lines,
-        room: &Room,
-        mut shown: Vec<BuildId>,
-        cx: &mut Context<Self>,
-    ) -> Folded {
-        let t = tokens(cx);
-        let page = cx.weak_entity();
-        let (item, build) = (data.item.id, before.build);
-        let back = big(neutral_button("go-back", "Go back"))
-            .accessibility_label(format!("Go back: {}", before.title()))
-            .on_click(cx.listener(move |page, _, window, cx| {
-                page.start(UpdateSource::Version { item, build }, window, cx);
-            }));
-        let new = Lines::new("Before", named(before, room, &page, cx))
-            .date(div().text_color(t.fg_muted).child(date_line(before, &data.versions)))
-            .action([back.into_any_element()]);
-        let old = installed_lines("Installed".into_any_element(), cx);
-        shown.push(build);
-        Folded {
+    pub(super) fn afterwards(&self, scene: &Scene, cx: &mut Context<Self>) -> Option<Folded> {
+        let before = scene.version(self.work.before?).filter(|version| !version.is_current)?;
+        let here = files_here(before);
+        if !here && scene.item.origin.is_none() {
+            return None;
+        }
+        let (item, build) = (scene.item.id, before.build);
+        let gone_back = matches!(before.relationship, Relationship::Newer(_));
+        let title = before.title().to_string();
+        let lines = Lines::new("Before", named(before, &scene.room, &scene.page, cx)).date(scene.date(before, cx));
+        let lines = match (&scene.item.origin, here) {
+            (_, true) => {
+                let (label, spoken) = match gone_back {
+                    true => get_label(before, "Update", "to "),
+                    false => ("Go back".to_string(), format!("Go back to {title}")),
+                };
+                let button = big(neutral_button("go-back", label)).accessibility_label(spoken).on_click(cx.listener(
+                    move |page, _, window, cx| page.start(UpdateSource::Version { item, build }, window, cx),
+                ));
+                lines.action([button.into_any_element()])
+            }
+            (Some(launcher), false) => {
+                lines.note_plain(&format!("{launcher} has replaced its files, so you cannot go back to it."))
+            }
+            (None, false) => lines,
+        };
+        // With what the change left to settle, e.g. an add-on that was switched off.
+        let installed = self.installed(scene, cx).lines;
+        let (old, new) = if gone_back { (installed, lines) } else { (lines, installed) };
+        Some(Folded {
             old: Piece::lines(old),
             new: Some(Piece::lines(new)),
             seam: SeamState::Done,
             apart: false,
-            shown,
+            shown: scene.shown(Some(before)),
             work: "Done".into(),
-        }
+        })
     }
 
-    /// The new piece after a change that did not happen.
-    pub(super) fn failed(
-        &self,
-        failed: &(BuildId, Failure),
-        data: &ItemDetail,
-        room: &Room,
-        cx: &mut Context<Self>,
-    ) -> Piece {
+    /// A change that did not happen: why, and how to go on.
+    pub(super) fn not_done(&self, scene: &Scene, cx: &mut Context<Self>) -> Option<Folded> {
+        let failed = self.work.failed.as_ref()?;
         let t = tokens(cx);
-        let page = cx.weak_entity();
-        let (build, failure) = (failed.0, &failed.1);
-        let item = data.item.id;
-        let version = data.versions.iter().find(|version| version.build == build);
-        let name = match version {
-            Some(version) => named(version, room, &page, cx),
-            None => div().child("Unknown version").into_any_element(),
+        let version = match &failed.source {
+            Some(UpdateSource::Version { build, .. }) => scene.version(*build),
+            _ => None,
         };
-        let again = failure.can_retry.then(|| {
-            big(main_button("try-again", "Try again"))
-                .on_click(cx.listener(move |page, _, window, cx| {
-                    page.start(UpdateSource::Version { item, build }, window, cx);
-                }))
+        let taken_back = self.work.offer.as_ref().filter(|(build, from)| {
+            let offers = &scene.people.incoming;
+            let there = |offer: &udm_api::IncomingOffer| {
+                offer.item == scene.item.id && offer.version.build == *build && offer.from.id == from.id
+            };
+            version.is_some_and(|version| version.build == *build && !files_here(version))
+                && failed.job.is_some()
+                && !offers.iter().any(there)
+        });
+        let caption = |words: String| {
+            div()
+                .flex()
+                .items_center()
+                .gap(dp(10.0))
+                .min_w_0()
+                .child(icon(IconName::CircleAlert, 16.0, t.danger))
+                .child(div().min_w_0().truncate().text_color(t.fg).child(words))
+        };
+        let name = |cx: &App| match (version, &failed.name) {
+            (Some(version), _) => Some(named(version, &scene.room, &scene.page, cx)),
+            (None, Some(name)) => Some(plain_name(name.clone(), &scene.room, cx, false).into_any_element()),
+            (None, None) => None,
+        };
+        let details = {
+            let failure = failed.failure.clone();
+            quiet_button("failure-details", None, "Details", cx)
+                .on_click(move |_, window, cx| failure_dialog(failure.clone(), window, cx))
+                .into_any_element()
+        };
+        if let Some((_, from)) = taken_back {
+            let title = failed.name.clone().unwrap_or_else(|| "The version".into());
+            let who = &from.name;
+            let lines = Lines::new(caption(format!("{title} is no longer offered")), name(cx)?)
+                .note_plain(&format!("{who} took it back or does not have it any more. Your files were not changed."))
+                .action([details]);
+            return Some(self.beside_installed(scene, lines, version, cx));
+        }
+        let again = failed.source.clone().filter(|_| failed.failure.can_retry).map(|source| {
+            big(neutral_button("try-again", "Try again"))
+                .on_click(cx.listener(move |page, _, window, cx| page.start(source.clone(), window, cx)))
                 .into_any_element()
         });
-        let close = big(neutral_button("close-failure", "Close")).on_click(cx.listener(|page, _, _, cx| {
-            page.work.failed = None;
-            cx.notify();
-        }));
-        let why = div()
-            .flex()
-            .flex_col()
-            .gap(dp(4.0))
-            .child(div().text_color(t.fg).child(failure.title.clone()))
-            .child(div().text_color(t.fg_muted).child(failure.advice.clone()));
-        let lines = Lines::new(warned("Not installed", cx), name)
-            .date(why)
-            .action(again.into_iter().chain([close.into_any_element()]));
-        Piece::lines(lines)
+        let buttons = again.into_iter().chain([details]);
+        let advice = muted(failed.failure.advice.clone(), cx).max_w(dp(330.0));
+        let caption = caption(failed.failure.title.clone());
+        Some(match name(cx) {
+            Some(name) => {
+                self.beside_installed(scene, Lines::new(caption, name).date(advice).action(buttons), version, cx)
+            }
+            // A restore: it is about what is installed.
+            None => {
+                scene.one(scene.installed_lines(caption, cx).note_plain(&failed.failure.advice).action(buttons), "")
+            }
+        })
+    }
+
+    fn beside_installed(
+        &self,
+        scene: &Scene,
+        new: Lines,
+        version: Option<&VersionInfo>,
+        cx: &mut Context<Self>,
+    ) -> Folded {
+        Folded {
+            old: Piece::lines(self.installed(scene, cx).lines),
+            new: Some(Piece::lines(new)),
+            seam: SeamState::Rest,
+            apart: version.is_none_or(|version| !files_here(version)),
+            shown: scene.shown(version),
+            work: "".into(),
+        }
     }
 }

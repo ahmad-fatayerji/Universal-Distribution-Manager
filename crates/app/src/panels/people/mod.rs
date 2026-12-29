@@ -31,11 +31,6 @@ pub fn sharing_is_off(cx: &App) -> bool {
     crate::app::store(cx).read(cx).settings().ready().is_some_and(|settings| !settings.sharing_enabled)
 }
 
-/// Whether this person has turned sharing on.
-pub fn sharing_is_on(cx: &App) -> bool {
-    crate::app::store(cx).read(cx).settings().ready().is_some_and(|settings| settings.sharing_enabled)
-}
-
 /// The open folder with who may receive it.
 struct About {
     folder: CollectionId,

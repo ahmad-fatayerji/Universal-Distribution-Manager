@@ -109,7 +109,6 @@ async fn a_friend_gets_a_shared_folder_and_then_its_update(ada_cx: &mut TestAppC
     his.click(ben_cx, "Get it");
     wait_to_see(&his, ben_cx, "Game is now V1");
     assert_folder(&copy, &v1());
-    his.click(ben_cx, "Done");
 
     // What Ada changes reaches him once she shares it, and not before.
     ada.folder("Game", &v2());
@@ -124,7 +123,8 @@ async fn a_friend_gets_a_shared_folder_and_then_its_update(ada_cx: &mut TestAppC
     his.click(ben_cx, "Get V2");
     wait_for_button(&his, ben_cx, "Update");
     his.click(ben_cx, "Update");
-    wait_to_see(&his, ben_cx, "Game is now V2");
+    // The page itself says that it is done.
+    wait_to_see(&his, ben_cx, "Offer V2 to a friend");
     assert_folder(&copy, &v2());
 }
 
@@ -231,9 +231,11 @@ async fn closing_during_a_download_asks_first_and_leaves_no_half_of_it(cx: &mut 
         let (ada, mut ben) = (person("Ada"), person("Ben"));
         let (source, folder) = about_to_download(&ada, &ben);
         let app = start(cx, &ben).await;
-        app.dialog(cx, Dialog::Preview(source));
+        app.dialog(cx, Dialog::Preview(source.clone()));
         wait_for_button(&app, cx, "Get it");
         app.click(cx, "Get it");
+        let UpdateSource::Version { item: id, .. } = source else { unreachable!("made above") };
+        app.go(cx, Place::Folder { id, tab: ItemTab::Versions });
         wait_for_button(&app, cx, "Pause");
         if paused {
             app.click(cx, "Pause");

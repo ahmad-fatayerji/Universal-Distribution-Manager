@@ -323,7 +323,7 @@ pub struct PageFrame {
     switcher: Option<Switcher>,
     commands: Option<AnyElement>,
     surface: Box<dyn FnOnce(Room) -> FolderSurface>,
-    below: Option<AnyElement>,
+    below: Option<(AnyElement, f32)>,
     foot: Option<Foot>,
     focus: Option<FocusHandle>,
     field: Option<AnyElement>,
@@ -375,10 +375,10 @@ impl PageFrame {
         self
     }
 
-    /// Below the folder and above the foot, e.g. a list. It takes what the
-    /// folder leaves.
-    pub fn below(mut self, below: impl IntoElement) -> Self {
-        self.below = Some(below.into_any_element());
+    /// Below the folder and above the foot, e.g. a list, and how high it would like
+    /// to be. The folder takes what that leaves, but is never lower than it has to be.
+    pub fn below(mut self, below: impl IntoElement, height: f32) -> Self {
+        self.below = Some((below.into_any_element(), height));
         self
     }
 
@@ -412,6 +412,20 @@ impl PageFrame {
     }
 }
 
+/// What stands below a folder has room for that many rows, or the page scrolls.
+const LEAST_ROWS: f32 = 2.5;
+
+/// The least height of a folder with something below it: in a low window that must
+/// not squeeze the lines of the pieces.
+fn least_above(room: &Room) -> f32 {
+    if room.tight() { 256.0 } else { 260.0 }
+}
+
+/// What a folder of its least height leaves below itself, on a page without a foot.
+pub fn room_below(room: &Room) -> f32 {
+    room.height - TITLE_BAR - room.top() - room.tab_row() - least_above(room) - room.gap - room.edge
+}
+
 impl RenderOnce for PageFrame {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let room = Room::of(window);
@@ -433,15 +447,17 @@ impl RenderOnce for PageFrame {
         let least = match (self.kind, room.tight()) {
             (Kind::Making, _) if room.step == Step::Small => 320.0,
             (Kind::Making, _) => 280.0,
+            _ if self.below.is_some() => least_above(&room),
             (_, true) => 216.0,
             (_, false) => 260.0,
         };
-        // With something below, a low window must not squeeze the lines of a piece.
-        let least = if self.below.is_some() && room.tight() { least + 40.0 } else { least };
         let most = room.limit + room.tab_row();
-        let below = if self.below.is_some() { room.gap + 2.0 * room.row } else { 0.0 };
+        let below = self
+            .below
+            .map(|(below, wanted)| (below, wanted.min(room_below(&room)).max(wanted.min(LEAST_ROWS * room.row))));
+        let below_height = below.as_ref().map_or(0.0, |(_, height)| room.gap + height);
         let foot = if self.foot.is_some() { room.gap + foot_height(&room) } else { 0.0 };
-        let all = room.top() + room.tab_row() + least + below + foot + room.edge;
+        let all = room.top() + room.tab_row() + least + below_height + foot + room.edge;
         // Where that is more than the window has, the page scrolls as a whole.
         let scrolls = all > room.height - TITLE_BAR;
         let main = self.foot.as_ref().and_then(|foot| foot.main.clone());
@@ -466,10 +482,10 @@ impl RenderOnce for PageFrame {
                 .pt(dp(room.top()))
                 .pb(dp(room.edge))
                 .child(div().flex_1().min_h(dp(least + room.tab_row())).max_h(dp(most)).child(surface))
-                .children(self.below.map(|below| {
+                .children(below.map(|(below, height)| {
                     div()
-                        .flex_1()
-                        .min_h_0()
+                        .flex_none()
+                        .h(dp(height))
                         .mt(dp(room.gap))
                         .child(motion::content_in("below", div().size_full().child(below)))
                 }))

@@ -197,8 +197,8 @@ fn installed_build(t: &TestEngine, id: CollectionId) -> BuildId {
 /// Applies a patch to the folder that is shown on the *Apply a patch* page.
 fn apply(app: &Real, cx: &mut TestAppContext, patch: &Path) {
     app.go(cx, Place::ApplyPatch { file: Some(patch.to_owned()), folder: None });
-    wait_for_button(app, cx, "Apply");
-    app.click(cx, "Apply");
+    wait_for_button(app, cx, "Apply patch");
+    app.click(cx, "Apply patch");
 }
 
 #[gpui_kit::test]
@@ -215,9 +215,9 @@ async fn a_patch_from_two_folders_is_made_and_applied_to_a_copy(cx: &mut TestApp
     assert_eq!(patch.path.parent(), t.path("New").parent(), "next to the new folder");
 
     app.go(cx, Place::ApplyPatch { file: Some(patch.path.clone()), folder: None });
-    app.drop_on(cx, "Drop a folder here", &[&copy.display().to_string()]);
-    wait_for_button(&app, cx, "Apply");
-    app.click(cx, "Apply");
+    app.drop_on(cx, "Choose folder", &[&copy.display().to_string()]);
+    wait_for_button(&app, cx, "Apply patch");
+    app.click(cx, "Apply patch");
     done(&app, cx, JobKind::InstallPatch);
     assert_folder(&copy, &v2());
 }

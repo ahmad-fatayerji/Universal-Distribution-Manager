@@ -19,10 +19,12 @@ pub fn is_idle(status: &ItemStatus) -> bool {
     !matches!(status, ItemStatus::Busy | ItemStatus::Preparing | ItemStatus::Missing | ItemStatus::NeedsRecovery)
 }
 
-/// A folder that was linked to receive into, with nothing in it so far.
+/// A folder that was linked to receive into, with nothing in it so far. While
+/// something is on its way there it is being prepared as one that is read for the
+/// first time is; but of that one no version is known.
 pub fn is_still_empty(data: &ItemDetail) -> bool {
     data.item.file_count == 0
-        && data.item.status != ItemStatus::Preparing
+        && (data.item.status != ItemStatus::Preparing || !data.versions.is_empty())
         && !data.versions.iter().any(|version| version.is_current)
 }
 
@@ -33,9 +35,8 @@ pub fn day(at: UnixTime) -> String {
 /// The files that were last found to differ from the installed version.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Damage {
-    pub files: u64,
-    /// The first few, for a sentence.
-    examples: Vec<String>,
+    different: u64,
+    missing: u64,
 }
 
 impl Damage {
@@ -58,19 +59,18 @@ impl Damage {
             .filter(|job| touches(job.kind) && matches!(job.state, JobState::Completed(_)))
             .max_by_key(|job| job.finished)?;
         let JobState::Completed(JobOutcome::Checked(report)) = &latest.state else { return None };
-        (!report.is_healthy()).then(|| Self {
-            files: (report.modified.len() + report.missing.len()) as u64,
-            examples: report.modified.iter().chain(&report.missing).take(2).map(ToString::to_string).collect(),
-        })
+        let damage = Self { different: report.modified.len() as u64, missing: report.missing.len() as u64 };
+        (!report.is_healthy()).then_some(damage)
     }
 
-    /// "3 files are changed or missing, for example data/a.pak and config.ini"
+    /// "2 files are different and 1 file is missing"
     pub fn sentence(&self) -> String {
-        let count = format::plural(self.files, "file is", "files are");
-        if self.files as usize <= self.examples.len() {
-            return format!("{count} changed or missing: {}", self.examples.join(" and "));
+        let count = |count| format::plural(count, "file is", "files are");
+        match (self.different, self.missing) {
+            (0, missing) => format!("{} missing", count(missing)),
+            (different, 0) => format!("{} different", count(different)),
+            (different, missing) => format!("{} different and {} missing", count(different), count(missing)),
         }
-        format!("{count} changed or missing, for example {}", self.examples.join(" and "))
     }
 }
 
@@ -158,10 +158,18 @@ mod tests {
     fn damage_is_what_the_latest_check_found() {
         let found = job(JobKind::Check, 1, checked(&["a.pak", "b.pak", "c.pak"]));
         let damage = Damage::of([&found].into_iter()).expect("damaged");
-        assert_eq!(damage.sentence(), "3 files are changed or missing, for example a.pak and b.pak");
+        assert_eq!(damage.sentence(), "3 files are different");
         let one = job(JobKind::Check, 2, checked(&["a.pak"]));
         let sentence = Damage::of([&one, &found].into_iter()).map(|damage| damage.sentence());
-        assert_eq!(sentence.as_deref(), Some("1 file is changed or missing: a.pak"));
+        assert_eq!(sentence.as_deref(), Some("1 file is different"));
+        let gone = |modified: &[&str]| match checked(modified) {
+            JobOutcome::Checked(report) => {
+                JobOutcome::Checked(CheckReport { missing: report.modified.clone(), ..report })
+            }
+            other => other,
+        };
+        let both = Damage::of([&job(JobKind::Check, 2, gone(&["a.pak"]))].into_iter()).expect("damaged");
+        assert_eq!(both.sentence(), "1 file is different and 1 file is missing");
         // Repaired, found healthy, or replaced by another version since.
         for later in [
             job(JobKind::Check, 3, checked(&[])),

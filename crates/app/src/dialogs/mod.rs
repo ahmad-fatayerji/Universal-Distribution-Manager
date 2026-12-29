@@ -149,6 +149,10 @@ pub fn open(dialog: Dialog, window: &mut Window, cx: &mut App) -> Opened {
     match dialog {
         Dialog::AddFolder { path } => show!(flows::add_folder::AddFolderDialog, path),
         Dialog::Preview(source) => show!(flows::change::ChangeDialog, source),
+        Dialog::Decide(change) => {
+            let view = cx.new(|cx| flows::change::ChangeDialog::about(change, window, cx));
+            show(view, window, cx)
+        }
         Dialog::Progress(job) => show!(flows::progress::ProgressDialog, job),
         Dialog::Recovery(transaction) => show!(flows::recovery::RecoveryDialog, transaction),
         Dialog::ImportAddon { file, item } => {
