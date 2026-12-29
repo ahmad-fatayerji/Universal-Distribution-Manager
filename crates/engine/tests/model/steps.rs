@@ -4,8 +4,8 @@ use std::collections::BTreeMap;
 use std::fs;
 
 use udm_api::{
-    Availability, Backend, CreatePatch, ImportPackage, JobOutcome, JobState, PackageSource, PatchBase, PatchTarget,
-    Preset, RetentionPolicy, UpdatePreview, UpdateSource,
+    Availability, Backend, CopyState, CreatePatch, ImportPackage, JobOutcome, JobState, PackageSource, PatchBase,
+    PatchTarget, Preset, RetentionPolicy, UpdatePreview, UpdateSource,
 };
 use udm_core::testkit::{Tree, random_bytes};
 use udm_core::{ErrorKind, JobId, PackageId, ProfileId};
@@ -84,7 +84,12 @@ impl World {
 
     pub fn step(&mut self) {
         let at = self.dice.below(self.items.len());
-        match self.dice.below(34) {
+        let what = self.dice.below(37);
+        if what > 8 {
+            // It may be replaced or given up now.
+            self.items.iter_mut().for_each(|item| item.copied = None);
+        }
+        match what {
             0..=4 => self.edit(at),
             5..=7 => self.scan(at),
             8 => self.check_files(at),
@@ -97,6 +102,7 @@ impl World {
             30 => self.set_retention(at),
             31 => self.pin(at),
             32 => self.clean_up(at),
+            33..=35 => self.copy(at),
             _ => match self.dice.below(4) {
                 0 => self.move_folder(at),
                 1 => self.leave_out(at),
@@ -109,8 +115,33 @@ impl World {
         }
     }
 
+    /// The user wants a safety copy of an item, or no longer.
+    fn copy(&mut self, at: usize) {
+        let keep = !self.dice.once_in(4);
+        let trouble = if self.dice.once_in(4) { self.trouble() } else { Trouble::None };
+        self.note(format!("{at}: safety copy {keep}, {trouble:?}"));
+        match trouble {
+            Trouble::Crash(phase) => self.test.crash_in(phase),
+            Trouble::Close(_) | Trouble::None => {}
+        }
+        self.test.engine.set_keep_copy(self.items[at].id, keep).unwrap();
+        // The next steps run beside it, or it is finished first.
+        if let Trouble::Close(after) = trouble {
+            std::thread::sleep(after);
+        } else if self.dice.once_in(2) {
+            self.wait_idle();
+        }
+        if !matches!(trouble, Trouble::None) {
+            self.reopen();
+        }
+    }
+
     /// The user or another program changes files.
     fn edit(&mut self, at: usize) {
+        if let CopyState::Complete(version) = self.test.engine.item(self.items[at].id).unwrap().copy {
+            assert_eq!(version.build, build_of(&self.items[at].expected.base), "a copy of the installed version");
+            self.items[at].copied = Some(version.build);
+        }
         for _ in 0..=self.dice.below(3) {
             let path = self.path();
             let native = self.items[at].folder.join(&path);
@@ -131,6 +162,10 @@ impl World {
                 self.items[at].promised.clear();
             }
         }
+        if self.items[at].copied.is_some() {
+            let undone = self.preview(UpdateSource::Restore { item: self.items[at].id }).unwrap();
+            assert_eq!(undone.unavailable_bytes, 0, "the safety copy has all of it");
+        }
     }
 
     fn scan(&mut self, at: usize) {
@@ -142,6 +177,10 @@ impl World {
             self.run(Trouble::None, |test| test.engine.scan(id).unwrap());
         }
         self.items[at].expected.scan();
+        let copied = self.items[at].copied.take();
+        if let Some(copied) = copied.filter(|copied| *copied != build_of(&self.items[at].expected.base)) {
+            assert!(self.offline(at).contains(&copied), "the safety copy has version {copied}");
+        }
     }
 
     fn check_files(&mut self, at: usize) {

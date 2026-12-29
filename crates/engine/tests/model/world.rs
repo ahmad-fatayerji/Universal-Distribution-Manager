@@ -23,6 +23,8 @@ pub struct Item {
     pub known: BTreeMap<BuildId, Files>,
     /// Pinned and entirely here: these must not get lost.
     pub promised: Vec<BuildId>,
+    /// What a finished safety copy held when the folder was changed.
+    pub copied: Option<BuildId>,
 }
 
 pub struct World {
@@ -88,6 +90,7 @@ impl World {
                 known: BTreeMap::from([(build_of(&files), files)]),
                 expected,
                 promised: Vec::new(),
+                copied: None,
             });
         }
         world.check();
