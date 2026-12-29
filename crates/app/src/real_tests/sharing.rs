@@ -185,7 +185,7 @@ async fn a_group_changes_its_owner_before_the_first_one_leaves(
     hers.dialog(ada_cx, Dialog::Group { id: Some(group) });
     wait_to_see(&hers, ada_cx, "Role of Ben: Publisher");
     hers.click(ada_cx, "Leave group…");
-    assert!(!hers.shows(ada_cx, "Leave group"), "a group needs an owner");
+    assert!(hers.is_disabled(ada_cx, "Leave group"), "a group needs an owner");
     hers.click(ada_cx, "Back");
     hers.click(ada_cx, "Role of Ben: Publisher");
     hers.click(ada_cx, "Make owner…");

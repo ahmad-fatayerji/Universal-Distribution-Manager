@@ -73,17 +73,24 @@ impl InviteDialog {
         cx.notify();
     }
 
-    /// What may be chosen for them, in the group that is invited into.
+    /// The group that is invited into, once it is read.
+    fn group<'a>(&self, cx: &'a App) -> Option<&'a GroupInfo> {
+        self.groups.read(cx).ready()?.iter().find(|group| Some(group.id) == self.group)
+    }
+
+    /// What may be chosen for them there.
     fn roles(&self, cx: &App) -> &'static [Role] {
-        let groups = self.groups.read(cx).ready();
-        let group = groups.and_then(|groups| groups.iter().find(|group| Some(group.id) == self.group));
-        group.map_or(&[][..], |group| words::below(group.my_role))
+        self.group(cx).map_or(&[][..], |group| words::below(group.my_role))
     }
 }
 
 impl DialogView for InviteDialog {
-    fn title(&self, _cx: &App) -> SharedString {
-        if self.group.is_some() { "Invite people" } else { "Invite someone" }.into()
+    fn title(&self, cx: &App) -> SharedString {
+        match (self.group, self.group(cx)) {
+            (_, Some(group)) => format!("Invite people to {}", group.name).into(),
+            (Some(_), None) => "Invite people".into(),
+            (None, None) => "Invite someone".into(),
+        }
     }
 
     fn holds_work(&self, _cx: &App) -> bool {
@@ -132,9 +139,11 @@ impl DialogView for InviteDialog {
 
 impl Render for InviteDialog {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let muted = tokens(cx).fg_muted;
         let said = |id: &'static str, text: String| {
             let label: SharedString = text.into();
-            div().id(id).role(gpui_kit::Role::Status).aria_label(label.clone()).child(label).test_support()
+            let words = div().id(id).role(gpui_kit::Role::Status).aria_label(label.clone()).text_color(muted);
+            words.child(label).test_support()
         };
         if let Some(made) = &self.invitation {
             let until = words::day(made.expires).map_or_else(|| "it ends".to_string(), |day| day.to_string());

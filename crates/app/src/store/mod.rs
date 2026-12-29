@@ -24,7 +24,7 @@ use udm_api::{
 pub use calls::{perform, perform_then, run, run_in};
 pub use loaded::Loaded;
 use pace::Pace;
-pub use people::People;
+pub use people::{People, UsedInvitation};
 pub use watch::JobWatch;
 
 /// How many opened folders are remembered.
@@ -85,6 +85,8 @@ pub enum StoreEvent {
     /// [`AppStore::people`] was read again, because of a friend, a group, an offer or
     /// what a friend has. While somebody gets a version this comes twice a second.
     People,
+    /// Somebody has used an invitation that was made here.
+    InvitationUsed(UsedInvitation),
     Storage,
     Settings,
     /// The last change could not be saved; the saved settings are being loaded again.
@@ -301,6 +303,12 @@ impl AppStore {
         self.people.ready().cloned().unwrap_or_default()
     }
 
+    /// The same for a page that says so while they are being read, and why it
+    /// could not be done.
+    pub fn people_state(&self) -> &Loadable<Arc<People>> {
+        &self.people
+    }
+
     /// Sharing is on and there is somebody. Only then does a page say anything about
     /// friends; see "Who sees what" in `docs/design/MASTER.md`.
     #[allow(dead_code)] // For the pages that name people, which are built next.
@@ -409,6 +417,9 @@ impl AppStore {
                 let nobody = |people: &Loadable<Arc<People>>| people.ready().is_some_and(|people| people.is_empty());
                 if nobody(&before) && nobody(&self.people) {
                     return;
+                }
+                if let (Some(before), Some(now)) = (before.ready(), self.people.ready()) {
+                    now.used_since(before).into_iter().for_each(|used| cx.emit(StoreEvent::InvitationUsed(used)));
                 }
                 StoreEvent::People
             }

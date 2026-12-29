@@ -32,6 +32,11 @@ pub trait DialogView: Render + Sized {
     /// Whether there is a button row.
     const HAS_FOOTER: bool = true;
 
+    /// The same for one that has buttons only at some of its steps.
+    fn has_footer(&self) -> bool {
+        Self::HAS_FOOTER
+    }
+
     /// Whether there is an X beside the title: where no button leads out.
     const HAS_CLOSE: bool = !Self::HAS_FOOTER;
 
@@ -111,7 +116,8 @@ fn show<V: DialogView>(view: Entity<V>, window: &mut Window, cx: &mut App) -> Op
         let shown = view.read(cx);
         let (title, holds_work) = (shown.title(cx), shown.holds_work(cx));
         let width = dp(shown.width()).to_pixels(window.rem_size());
-        let footer = V::HAS_FOOTER.then(|| view.update(cx, |view, cx| view.footer(window, cx)));
+        let has_footer = shown.has_footer();
+        let footer = has_footer.then(|| view.update(cx, |view, cx| view.footer(window, cx)));
         let confirmed = view.clone();
         let dialog = crate::ui::dialog_frame(dialog, holds_work, window, cx).w(width).on_ok(move |_, window, cx| {
             confirmed.update(cx, |view, cx| view.confirm(window, cx));
@@ -126,7 +132,7 @@ fn show<V: DialogView>(view: Entity<V>, window: &mut Window, cx: &mut App) -> Op
             .justify_between()
             .gap(dp(16.0))
             .child(dialog_title(title))
-            .children(V::HAS_CLOSE.then(close_cross));
+            .children((V::HAS_CLOSE || !has_footer).then(close_cross));
         dialog
             .title(heading)
             // The library sets the title close to the text below it.
@@ -163,6 +169,10 @@ pub fn open(dialog: Dialog, window: &mut Window, cx: &mut App) -> Opened {
         Dialog::Invite { group } => show!(invite::InviteDialog, group),
         Dialog::AcceptInvitation { text } => show!(accept_invitation::AcceptInvitationDialog, text),
         Dialog::Group { id } => show!(group::GroupDialog, id),
+        Dialog::LeaveGroup(id) => {
+            let view = cx.new(|cx| group::GroupDialog::leaving(id, window, cx));
+            show(view, window, cx)
+        }
         Dialog::LinkItem { collection } => show!(link_item::LinkItemDialog, collection),
         Dialog::Cleanup { item, back_to } => show!(cleanup::CleanupDialog, item, back_to),
         Dialog::Shortcuts => show!(shortcuts::ShortcutsDialog),

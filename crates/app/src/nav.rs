@@ -199,6 +199,8 @@ pub enum Dialog {
     Group {
         id: Option<GroupId>,
     },
+    /// The question whether to leave it.
+    LeaveGroup(GroupId),
     LinkItem {
         collection: CollectionId,
     },
@@ -372,6 +374,11 @@ pub fn quit(window: &mut Window, cx: &mut App) {
 pub fn report(text: impl Into<SharedString>, window: &mut Window, cx: &mut App) {
     let text = text.into();
     with_shell(window, cx, move |shell, window, cx| shell.report(text, window, cx));
+}
+
+/// The same with a second, muted line.
+pub fn report_with(text: String, more: String, window: &mut Window, cx: &mut App) {
+    with_shell(window, cx, move |shell, window, cx| shell.report_with(text.into(), more.into(), window, cx));
 }
 
 #[cfg(test)]

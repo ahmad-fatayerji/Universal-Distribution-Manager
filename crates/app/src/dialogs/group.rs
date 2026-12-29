@@ -5,28 +5,28 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui_kit::TestSupportExt as _;
-use gpui_kit::assets::IconName as Icons;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{InputEvent, InputState};
-use gpui_kit::component::menu::DropdownMenu as _;
-use gpui_kit::component::radio::{Radio, RadioGroup};
+use gpui_kit::component::radio::RadioGroup;
 use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::component::{VirtualListScrollHandle, v_virtual_list};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use udm_api::{DeviceId, Failure, GroupId, GroupInfo, GroupMember, Presence, Role};
+use udm_api::{DeviceId, Failure, GroupId, GroupInfo, GroupMember, PeerRef, Presence, Role};
 
 use super::{DialogView, close_button};
 use crate::nav::{self, Dialog};
-use crate::panels::people::{avatar, presence_line, words};
+use crate::panels::people::words;
 use crate::store::{Loadable, Loaded, StoreEvent, perform, run_in};
 use crate::theme::{TextRole as _, dp, tokens};
+use crate::ui::menu::{MenuItem, MenuRow, menu};
+use crate::ui::person::Disc;
 use crate::ui::{
-    ButtonExt as _, Disclosure, ErrorNotice, FormField, SkeletonRows, answer_footer, dialog_footer, dialog_part, hint,
-    menu_item, text_input,
+    ButtonExt as _, Disclosure, ErrorNotice, FormField, SkeletonRows, answer_footer, answer_option, dialog_body,
+    dialog_footer, dialog_part, dropdown, hint, text_input,
 };
 
-const MEMBER_HEIGHT: f32 = 60.0;
+const MEMBER_HEIGHT: f32 = 62.0;
 /// Room for this many members; more of them scroll. Not a whole number, so that
 /// a cut row shows that there is more.
 const MEMBERS_SHOWN: f32 = 5.6;
@@ -53,7 +53,9 @@ pub struct GroupDialog {
     asking: Option<Asking>,
     /// Who looks after the group once its owner has left.
     successor: Option<DeviceId>,
-    /// What the roles may do, shown on request.
+    /// It was opened to leave the group, so there is no list to go back to.
+    leaving: bool,
+    /// What the roles may do and what is shared, shown on request.
     details: bool,
     members: VirtualListScrollHandle,
     primary: FocusHandle,
@@ -87,12 +89,18 @@ impl GroupDialog {
             groups,
             asking: None,
             successor: None,
+            leaving: false,
             details: false,
             members: VirtualListScrollHandle::new(),
             primary: cx.focus_handle(),
             keep: cx.focus_handle(),
             _subscriptions,
         }
+    }
+
+    /// Asks at once whether to leave it.
+    pub fn leaving(id: GroupId, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self { leaving: true, asking: Some(Asking::Leave), ..Self::new(Some(id), window, cx) }
     }
 
     fn create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -168,17 +176,24 @@ impl GroupDialog {
             .on_click(cx.listener(|dialog, _, window, cx| dialog.create(window, cx)))
     }
 
+    /// The way out of a question: to the list, or away with the dialog.
     fn back_button(&self, cx: &mut Context<Self>) -> Button {
+        if self.leaving {
+            return close_button("Cancel").track_focus(&self.keep);
+        }
         Button::new("back")
             .caption("Back")
             .track_focus(&self.keep)
             .on_click(cx.listener(|dialog, _, window, cx| dialog.ask(None, window, cx)))
     }
 
-    fn answer_button(label: &'static str, cx: &mut Context<Self>) -> Button {
+    fn answer_button(label: &'static str, off: bool, cx: &mut Context<Self>) -> Button {
+        let t = tokens(cx);
         Button::new("answer")
             .danger()
             .caption(label)
+            .main_off(off, &t)
+            .when(off, |button| button.bg(t.danger).border_color(t.danger).text_color(t.on_danger))
             .on_click(cx.listener(|dialog, _, window, cx| dialog.answer(window, cx)))
     }
 
@@ -189,26 +204,14 @@ impl GroupDialog {
             .on_click(cx.listener(|dialog, _, window, cx| dialog.ask(Some(Asking::Leave), window, cx)))
     }
 
-    fn member_row(&self, group: &GroupInfo, member: &GroupMember, cx: &mut Context<Self>) -> Div {
-        let row = div().flex().items_center().gap(dp(12.0)).child(who(member, cx));
+    fn member_row(&self, group: &GroupInfo, member: &GroupMember, window: &mut Window, cx: &mut Context<Self>) -> Div {
         // This also keeps everybody from changing themselves.
-        if words::below(group.my_role).contains(&member.role) {
-            row.child(role_button(group, member, cx.weak_entity())).child(self.remove_button(member, cx))
-        } else {
-            row.child(hint(words::role_name(member.role), cx).flex_none())
-        }
-    }
-
-    fn remove_button(&self, member: &GroupMember, cx: &mut Context<Self>) -> Button {
-        let (device, name) = (member.device, member.name.clone());
-        Button::new(SharedString::from(format!("remove-{device}")))
-            .ghost()
-            .icon(Icons::UserMinus)
-            .tooltip("Remove from the group")
-            .accessibility_label(format!("Remove from the group: {name}"))
-            .on_click(cx.listener(move |dialog, _, window, cx| {
-                dialog.ask(Some(Asking::Remove(device, name.clone())), window, cx)
-            }))
+        let may_change = words::below(group.my_role).contains(&member.role);
+        let role = match may_change {
+            true => role_button(group, member, window, cx).into_any_element(),
+            false => hint(words::role_name(member.role), cx).flex_none().into_any_element(),
+        };
+        div().flex().items_center().gap(dp(16.0)).child(who(member, cx)).child(role)
     }
 
     fn member_list(&self, group: &GroupInfo, window: &Window, cx: &mut Context<Self>) -> Div {
@@ -216,10 +219,12 @@ impl GroupDialog {
         let count = group.members.len();
         let shown = (count as f32).min(MEMBERS_SHOWN);
         let list = v_virtual_list(cx.entity(), "members", Rc::new(vec![size(px(0.0), line); count]), {
-            |dialog, range, _, cx| {
+            |dialog, range, window, cx| {
                 let Some(group) = dialog.group(cx).cloned() else { return Vec::new() };
                 let members = group.members.iter().skip(range.start).take(range.len());
-                members.map(|member| dialog.member_row(&group, member, cx).w_full().h(dp(MEMBER_HEIGHT))).collect()
+                members
+                    .map(|member| dialog.member_row(&group, member, window, cx).w_full().h(dp(MEMBER_HEIGHT)))
+                    .collect()
             }
         });
         div()
@@ -230,36 +235,34 @@ impl GroupDialog {
     }
 
     fn overview(&self, group: &GroupInfo, window: &Window, cx: &mut Context<Self>) -> Div {
-        let shared = (!group.shared_items.is_empty()).then(|| {
-            let names = words::name_list(group.shared_items.iter().map(String::as_str));
-            hint(format!("Shared here: {names}"), cx)
-        });
         // Whoever is alone in it waits for the first invitation to be used.
         if group.members.len() <= 1 {
-            return div()
-                .flex()
-                .flex_col()
+            return dialog_body()
                 .gap(dp(8.0))
                 .child(said("nobody", format!("Nobody is in {} yet", group.name), cx))
                 .child(hint("Everybody joins with an invitation of their own.", cx));
         }
         let open = self.details;
         let details = Disclosure::new("group-details", "Details", open)
-            .accessible_name("Details: what the roles may do")
+            .accessible_name("Details: what is offered and what the roles may do")
             .on_toggle(cx.listener(|dialog, _, _, cx| {
                 dialog.details = !dialog.details;
                 cx.notify();
             }));
-        let roles = [Role::Member, Role::Publisher, Role::Admin, Role::Owner]
-            .map(|role| hint(format!("{}: {}", words::role_name(role), words::role_ability(role)), cx));
-        div()
-            .flex()
-            .flex_col()
+        let more = open.then(|| {
+            let shared = (!group.shared_items.is_empty()).then(|| {
+                let names = words::name_list(group.shared_items.iter().map(String::as_str));
+                hint(format!("Offered here: {names}"), cx).pb(dp(8.0))
+            });
+            let roles = [Role::Member, Role::Publisher, Role::Admin, Role::Owner]
+                .map(|role| hint(format!("{}: {}", words::role_name(role), words::role_ability(role)), cx));
+            div().flex().flex_col().gap(dp(4.0)).pt(dp(4.0)).children(shared).children(roles)
+        });
+        dialog_body()
             .gap(dp(12.0))
-            .children(shared)
+            .child(hint("What you offer to it, all of them can get.", cx))
             .child(self.member_list(group, window, cx))
-            .child(details)
-            .when(open, |body| body.children(roles))
+            .child(div().child(details).children(more))
     }
 
     /// An owner says who is next before leaving.
@@ -270,7 +273,7 @@ impl GroupDialog {
     fn question(&self, group: &GroupInfo, cx: &mut Context<Self>) -> Div {
         let text = match &self.asking {
             Some(Asking::Remove(_, name)) => format!(
-                "{name} no longer gets what is shared with {}. What they already have stays with them.",
+                "{name} no longer gets what is offered to {}. What they already have stays with them.",
                 group.name
             ),
             Some(Asking::HandOver(_, name)) => format!(
@@ -283,7 +286,7 @@ impl GroupDialog {
                 group.name
             ),
         };
-        let body = div().flex().flex_col().gap(dp(12.0)).child(div().child(text));
+        let body = dialog_body().child(div().text_color(tokens(cx).fg_muted).child(text));
         if !self.hands_on(group) {
             return body;
         }
@@ -298,9 +301,11 @@ impl GroupDialog {
                 dialog.successor = ids.get(*at).copied();
                 cx.notify();
             }))
-            .children(others.into_iter().map(|(device, name)| {
-                Radio::new(SharedString::from(format!("successor-{device}"))).label(name).py(dp(6.0))
-            }));
+            .children(
+                others
+                    .into_iter()
+                    .map(|(device, name)| answer_option(SharedString::from(format!("successor-{device}")), name)),
+            );
         body.child(dialog_part("successor-part", "Who looks after it then?").child(choice))
     }
 }
@@ -311,20 +316,20 @@ fn said(id: &'static str, text: String, _: &App) -> impl IntoElement {
     div().id(id).role(gpui_kit::Role::Status).aria_label(label.clone()).child(label).test_support()
 }
 
-/// Initial, name and presence of a member.
+/// The disc, name and presence of a member.
 fn who(member: &GroupMember, cx: &App) -> Div {
-    let state = if member.is_me { "This PC".to_string() } else { words::presence(member.presence, None) };
+    let people = crate::app::store(cx).read(cx).people();
+    // This PC can always be reached.
+    let presence = if member.is_me { Presence::Direct } else { member.presence };
+    let state = match presence {
+        _ if member.is_me => "This PC",
+        Presence::Offline => "Offline",
+        Presence::Direct | Presence::Relayed => "Online",
+    };
+    let disc = Disc::of(&PeerRef { id: member.device, name: member.name.clone(), presence }, &people);
     let name = SharedString::from(words::member_name(member).to_string());
-    let online = member.is_me || member.presence != Presence::Offline;
-    let text = div().flex_1().min_w_0().child(div().text_item_name().truncate().child(name.clone()));
-    div()
-        .flex()
-        .flex_1()
-        .min_w_0()
-        .items_center()
-        .gap(dp(12.0))
-        .child(avatar(&name, online, cx))
-        .child(text.child(presence_line(state, online, cx)))
+    let text = div().flex_1().min_w_0().child(div().text_item_name().truncate().child(name)).child(hint(state, cx));
+    div().flex().flex_1().min_w_0().items_center().gap(dp(14.0)).child(disc.listed()).child(text)
 }
 
 fn invite_button(group: GroupId, primary: bool) -> Button {
@@ -334,35 +339,46 @@ fn invite_button(group: GroupId, primary: bool) -> Button {
         .on_click(move |_, window, cx| nav::open_dialog(Dialog::Invite { group: Some(group) }, window, cx))
 }
 
-/// Shows the role and changes it. There is one owner, so only that one can make
-/// somebody else the owner, and is asked before.
-fn role_button(group: &GroupInfo, member: &GroupMember, dialog: WeakEntity<GroupDialog>) -> impl IntoElement + use<> {
-    let (group, mine) = (group.id, group.my_role);
+/// The role of a member, and all that can be done with them. There is one owner,
+/// so only that one can make somebody else the owner, and is asked before.
+fn role_button(
+    group: &GroupInfo,
+    member: &GroupMember,
+    window: &mut Window,
+    cx: &mut Context<GroupDialog>,
+) -> impl IntoElement + use<> {
+    let (group, mine, dialog) = (group.id, group.my_role, cx.weak_entity());
     let (device, role, name) = (member.device, member.role, member.name.clone());
-    Button::new(SharedString::from(format!("role-{device}")))
-        .caption(words::role_name(role))
-        // As wide for every role, so that the buttons stand in a column.
-        .w(dp(136.0))
-        .accessibility_label(format!("Role of {}: {}", member.name, words::role_name(role)))
-        .dropdown_caret(true)
-        .dropdown_menu(move |menu, _, _| {
-            let menu = words::below(mine).iter().fold(menu, |menu, option| {
-                let option = *option;
-                let label = format!("{}: {}", words::role_name(option), words::role_ability(option));
-                menu.item(menu_item(label).checked(option == role).on_click(move |_, window, cx| {
-                    if option != role {
-                        perform(window, cx, Some("Role changed"), move |b| b.set_role(group, device, option));
-                    }
-                }))
-            });
-            menu.when(mine == Role::Owner, |menu| {
-                let (dialog, name) = (dialog.clone(), name.clone());
-                menu.separator().item(menu_item("Make owner…").on_click(move |_, window, cx| {
-                    let asking = Asking::HandOver(device, name.clone());
-                    let _ = dialog.update(cx, |dialog, cx| dialog.ask(Some(asking), window, cx));
-                }))
-            })
-        })
+    let id = SharedString::from(format!("role-{device}"));
+    // As wide for every role, so that the buttons stand in a column.
+    let spoken = format!("Role of {name}: {}", words::role_name(role));
+    let trigger = dropdown(SharedString::from(format!("{id}-button")), words::role_name(role), spoken, cx).w(dp(156.0));
+    let entries = move |_: &mut App| {
+        let ask = |asking: Asking| {
+            let dialog = dialog.clone();
+            move |window: &mut Window, cx: &mut App| {
+                let asking = asking.clone();
+                let _ = dialog.update(cx, |dialog, cx| dialog.ask(Some(asking), window, cx));
+            }
+        };
+        let roles = words::below(mine).iter().map(|&option| {
+            let give = move |window: &mut Window, cx: &mut App| {
+                if option != role {
+                    perform(window, cx, Some("Role changed"), move |b| b.set_role(group, device, option));
+                }
+            };
+            let row = MenuRow::new(words::role_name(option), give).second(words::role_ability(option));
+            row.chosen(option == role).into()
+        });
+        let mut entries: Vec<MenuItem> = roles.collect();
+        entries.push(MenuItem::Line);
+        if mine == Role::Owner {
+            entries.push(MenuRow::new("Make owner…", ask(Asking::HandOver(device, name.clone()))).into());
+        }
+        entries.push(MenuRow::new("Remove from the group…", ask(Asking::Remove(device, name.clone()))).into());
+        entries
+    };
+    menu(id, trigger, entries, window, cx)
 }
 
 impl DialogView for GroupDialog {
@@ -383,23 +399,22 @@ impl DialogView for GroupDialog {
 
     fn footer(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         match (self.id, self.group(cx), &self.asking) {
-            (None, ..) => answer_footer(
-                self.failure.clone().map(|failure| ErrorNotice::new("action-failed", failure)),
-                None,
-                [close_button("Cancel"), self.create_button(cx)],
-                cx,
-            ),
-            (_, None, _) => dialog_footer(None, [close_button("Close").track_focus(&self.primary)]),
-            (_, Some(group), Some(Asking::Leave)) if self.hands_on(group) && self.successor.is_none() => {
-                dialog_footer(None, [self.back_button(cx)])
+            (None, ..) => {
+                let failure = self.failure.clone().map(|failure| ErrorNotice::new("action-failed", failure));
+                let nameless = self.name.read(cx).value().trim().is_empty();
+                let buttons = [close_button("Cancel"), self.create_button(cx)];
+                answer_footer(failure, nameless.then_some("Give it a name"), buttons, cx)
             }
-            (_, _, Some(asking)) => {
+            (_, None, _) => dialog_footer(None, [close_button("Close").track_focus(&self.primary)]),
+            (_, Some(group), Some(asking)) => {
+                let unanswered = self.hands_on(group) && self.successor.is_none();
                 let label = match asking {
                     Asking::Leave => "Leave group",
                     Asking::Remove(..) => "Remove from group",
                     Asking::HandOver(..) => "Make owner",
                 };
-                dialog_footer(None, [self.back_button(cx), Self::answer_button(label, cx)])
+                let buttons = [self.back_button(cx), Self::answer_button(label, unanswered, cx)];
+                answer_footer(None, unanswered.then_some("Choose who looks after it"), buttons, cx)
             }
             (_, Some(group), None) => {
                 // A group with nobody else in it is waiting for its first invitation.
@@ -423,12 +438,15 @@ impl DialogView for GroupDialog {
     fn initial_focus(&self, cx: &App) -> Option<FocusHandle> {
         Some(match self.id {
             None => self.name.focus_handle(cx),
+            // The harmless button.
+            Some(_) if self.asking.is_some() => self.keep.clone(),
             Some(_) => self.primary.clone(),
         })
     }
 
     fn width(&self) -> f32 {
-        560.0
+        // Wider only for the list and its roles.
+        if self.id.is_some() && self.asking.is_none() { 560.0 } else { 460.0 }
     }
 }
 
@@ -436,12 +454,9 @@ impl Render for GroupDialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let body = if self.id.is_none() {
             let error = self.name_missing.then_some("Enter a name for the group.");
-            let field = FormField::new("Group name")
-                .help("Members see this name.")
-                .error(error)
-                .child(text_input(&self.name, "Group name"));
+            let field = FormField::new("Group name").error(error).child(text_input(&self.name, "Group name"));
             let what = hint("What you offer to a group, everybody in it can get.", cx);
-            div().flex().flex_col().gap(dp(12.0)).child(what).child(field).into_any_element()
+            dialog_body().child(what).child(field).into_any_element()
         } else {
             match (self.groups.read(cx).value().clone(), self.group(cx).cloned()) {
                 (_, Some(group)) if self.asking.is_some() => self.question(&group, cx).into_any_element(),
@@ -459,6 +474,6 @@ impl Render for GroupDialog {
                 }
             }
         };
-        div().pb(dp(8.0)).child(body)
+        div().text_body().child(body)
     }
 }

@@ -5,6 +5,7 @@ use udm_api::{Audience, Backend, Channel, CollectionId, Confidence, FollowMode, 
 
 use crate::cli::DemoState;
 use crate::nav::{Dialog, ItemTab, Panel, Place};
+use crate::panels::people::words;
 use crate::shell::Start;
 use crate::testing::App;
 
@@ -284,7 +285,8 @@ async fn an_invitation_that_is_not_for_oneself_cannot_be_accepted(cx: &mut TestA
         assert!(app.shows(cx, said), "{said}");
         assert!(!app.shows(cx, "Accept"), "{said}");
     }
-    assert!(app.shows(cx, "Unblock…"), "the last one can be unblocked here");
+    app.click(cx, "Unblock");
+    assert!(app.shows(cx, "You and Priya are friends already"), "unblocked here, she is a friend as before");
 }
 
 #[gpui_kit::test]
@@ -322,9 +324,9 @@ async fn an_owner_hands_a_group_on_before_leaving_it(cx: &mut TestAppContext) {
     let id = group(&app).id;
     app.dialog(cx, Dialog::Group { id: Some(id) });
     app.click(cx, "Leave group…");
-    assert!(!app.shows(cx, "Leave group"), "not before there is another owner");
+    assert!(app.is_disabled(cx, "Leave group"), "not before there is another owner");
     app.click(cx, "Robin");
-    assert!(app.shows(cx, "Leave group"), "with a successor it can be left");
+    assert!(!app.is_disabled(cx, "Leave group"), "with a successor it can be left");
     app.click(cx, "Back");
     assert_eq!(group(&app).my_role, Role::Owner, "nothing was handed over");
     app.click(cx, "Role of Alex: Member");
@@ -337,7 +339,7 @@ async fn an_owner_hands_a_group_on_before_leaving_it(cx: &mut TestAppContext) {
     assert_eq!(group(&app).my_role, Role::Admin);
     assert!(!app.shows(cx, "Role of Alex: Owner"), "nobody changes the owner");
     app.click(cx, "Role of Robin: Publisher");
-    assert!(!app.shows(cx, "Administrator: Can also invite people, remove them and change roles."));
+    assert!(!app.shows(cx, "Administrator, Can also invite people, remove them and change roles."));
     app.press(cx, "escape");
     app.click(cx, "Leave group…");
     app.click(cx, "Leave group");
@@ -369,15 +371,20 @@ async fn roles_are_changed_and_members_removed_by_those_who_may(cx: &mut TestApp
         groups[0].members.iter().find(|m| m.name == name).map(|m| m.role)
     };
     app.dialog(cx, Dialog::Group { id: Some(theirs) });
-    assert!(!app.shows(cx, "Remove from the group: Alex"), "a member manages nobody");
+    for member in &groups[1].members {
+        let role = format!("Role of {}: {}", member.name, words::role_name(member.role));
+        assert!(!app.shows(cx, &role), "a member manages nobody");
+    }
     app.dialog(cx, Dialog::Group { id: Some(mine) });
     app.click(cx, "Role of Alex: Member");
-    app.click(cx, "Publisher: Can get and share versions.");
+    app.click(cx, "Publisher, Can also offer versions.");
     assert_eq!(member(&app, "Alex"), Some(Role::Publisher));
-    app.click(cx, "Remove from the group: Alex");
+    app.click(cx, "Role of Alex: Publisher");
+    app.click(cx, "Remove from the group…");
     app.press(cx, "enter");
     assert!(member(&app, "Alex").is_some(), "Enter goes back");
-    app.click(cx, "Remove from the group: Alex");
+    app.click(cx, "Role of Alex: Publisher");
+    app.click(cx, "Remove from the group…");
     app.click(cx, "Remove from group");
     assert_eq!(member(&app, "Alex"), None);
 }

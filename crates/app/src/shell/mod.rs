@@ -37,7 +37,7 @@ use crate::backend::Lifecycle;
 use crate::dialogs::Opened;
 use crate::instance::Request;
 use crate::nav::{self, Arrival, Dialog, Panel, PatchSides, Place, SettingsSection};
-use crate::store::{AppStore, StoreEvent, run_in};
+use crate::store::{AppStore, StoreEvent, UsedInvitation, run_in};
 use crate::theme::{TextRole as _, tokens};
 use crate::ui;
 
@@ -402,6 +402,31 @@ impl Shell {
         self.keep_result(text, window, cx);
     }
 
+    /// The same with a second, muted line.
+    pub fn report_with(&mut self, text: SharedString, more: SharedString, window: &mut Window, cx: &mut Context<Self>) {
+        ui::toast_told(window, cx, text.clone(), more);
+        self.keep_result(text, window, cx);
+    }
+
+    /// Somebody has used an invitation from here. The list of friends shows it by
+    /// itself, and Home shows what they are offered.
+    fn invitation_used(&mut self, used: &UsedInvitation, window: &mut Window, cx: &mut Context<Self>) {
+        let listed =
+            window.has_active_dialog(cx) && matches!(self.dialog, Some(Dialog::Settings(SettingsSection::Friends)));
+        if listed || (used.offered.is_some() && *self.pages.current() == Place::Home) {
+            return;
+        }
+        let who = &used.by;
+        match (&used.group, &used.offered) {
+            (Some(group), _) => self.report(format!("{who} is in {group} now").into(), window, cx),
+            (None, None) => self.report(format!("{who} is your friend now").into(), window, cx),
+            (None, Some(version)) => {
+                let offered = format!("{version} is offered to {who}");
+                self.report_with(format!("{who} is your friend now").into(), offered.into(), window, cx);
+            }
+        }
+    }
+
     fn keep_result(&mut self, text: SharedString, window: &mut Window, cx: &mut Context<Self>) {
         self.announce(text.to_string(), cx);
         self.last_result = Some(text);
@@ -468,6 +493,7 @@ impl Shell {
                 }
                 cx.notify();
             }
+            StoreEvent::InvitationUsed(used) => self.invitation_used(used, window, cx),
             StoreEvent::VersionOffered { collection, name, version, from } => {
                 if matches!(self.pages.current(), Place::Friends { .. }) {
                     crate::app::store(cx).update(cx, |store, cx| store.friends_seen(cx));

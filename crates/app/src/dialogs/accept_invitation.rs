@@ -5,16 +5,19 @@ use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::InputState;
 use gpui_kit::*;
-use udm_api::{ErrorKind, Failure, InvitationInfo, InvitationStanding, JobId, JobState, MAX_INVITATION_MESSAGE};
+use udm_api::{
+    DeviceId, ErrorKind, Failure, InvitationInfo, InvitationStanding, JobId, JobState, MAX_INVITATION_MESSAGE, Role,
+};
 
 use super::{DialogView, close_button};
-use crate::flows::people::unblock;
 use crate::nav;
 use crate::panels::people::words;
 use crate::store::{JobWatch, perform, run, run_in};
-use crate::theme::{TextRole as _, dp, tokens};
+use crate::theme::{dp, tokens};
 use crate::ui::seam::SmallSeam;
-use crate::ui::{ButtonExt as _, ErrorNotice, FormField, answer_footer, dialog_footer, hint, text_input};
+use crate::ui::{
+    ButtonExt as _, ErrorNotice, FormField, answer_footer, dialog_body, dialog_footer, hint, sentence, text_input,
+};
 
 /// What the pasted text turned out to be.
 enum Inspection {
@@ -127,6 +130,28 @@ impl AcceptInvitationDialog {
         cx.notify();
     }
 
+    /// Then the invitation is read once more, as it may be accepted now.
+    fn unblock(&mut self, id: DeviceId, window: &mut Window, cx: &mut Context<Self>) {
+        self.failure = None;
+        self._inspecting = Some(run_in(
+            window,
+            cx,
+            move |b| b.set_blocked(id, false),
+            |dialog, result, window, cx| {
+                match result {
+                    Ok(()) => {
+                        let text = std::mem::take(&mut dialog.text);
+                        dialog.inspect(text, cx);
+                        // The button that had it is gone.
+                        dialog.primary.focus(window, cx);
+                    }
+                    Err(failure) => dialog.failure = Some(failure),
+                }
+                cx.notify();
+            },
+        ));
+    }
+
     fn info(&self) -> Option<&InvitationInfo> {
         match &self.inspection {
             Inspection::Invitation(info) => Some(info),
@@ -176,7 +201,7 @@ impl AcceptInvitationDialog {
                                     } else if failure.detail.is_empty() {
                                         Stage::Refused(failure.title.clone().into())
                                     } else {
-                                        Stage::Refused(failure.detail.clone().into())
+                                        Stage::Refused(sentence(&failure.detail))
                                     };
                                 }
                                 JobState::Cancelled => dialog.stage = Stage::Asking,
@@ -200,17 +225,23 @@ impl AcceptInvitationDialog {
         let Some(info) = self.info().cloned() else { return window.close_dialog(cx) };
         window.close_dialog(cx);
         let from = info.from_device;
-        let offers = move |b: &dyn udm_api::Backend| b.incoming_offers();
+        // Not to know them is no failure of what was asked for.
+        let offers = move |b: &dyn udm_api::Backend| Ok(b.incoming_offers().unwrap_or_default());
         // Not through the dialog, which is gone before the answer comes.
         crate::store::perform_then(window, cx, offers, move |offers, window, cx| {
             if offers.iter().any(|offer| offer.from.id == from) {
                 return;
             }
-            let said = match &info.group {
-                Some(group) => format!("You are in {group} now. What is offered there shows up under Folders."),
-                None => format!("You and {0} are friends now. What {0} offers you shows up under Folders.", info.from),
+            let (said, more) = match &info.group {
+                Some(group) => {
+                    (format!("You are in {group} now"), "What is offered there shows up under Folders.".to_string())
+                }
+                None => (
+                    format!("You and {} are friends now", info.from),
+                    format!("What {} offers you shows up under Folders.", info.from),
+                ),
             };
-            nav::report(said, window, cx);
+            nav::report_with(said, more, window, cx);
         });
     }
 
@@ -328,11 +359,11 @@ impl DialogView for AcceptInvitationDialog {
             }
             Inspection::Invitation(info) if info.standing == InvitationStanding::Blocked => {
                 let id = info.from_device;
-                let lift = Button::new("unblock").caption("Unblock…").on_click(move |_, window, cx| {
-                    window.close_dialog(cx);
-                    unblock(id, window, cx);
-                });
-                dialog_footer(None, [lift, close()])
+                let lift = Button::new("unblock")
+                    .caption("Unblock")
+                    .on_click(cx.listener(move |dialog, _, window, cx| dialog.unblock(id, window, cx)));
+                let failure = self.failure.clone().map(|failure| ErrorNotice::new("action-failed", failure));
+                answer_footer(failure, None, [lift, close()], cx)
             }
             _ if self.usable().is_none() => dialog_footer(None, [close()]),
             _ => {
@@ -364,33 +395,36 @@ impl Render for AcceptInvitationDialog {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (_, lines) = self.words(cx);
         let muted = tokens(cx).fg_muted;
+        let count = lines.len();
         let said = lines.into_iter().enumerate().map(|(at, line)| {
             let label: SharedString = line.clone().into();
             div()
                 .id(("said", at))
-                .role(Role::Status)
+                .role(gpui_kit::Role::Status)
                 .aria_label(label.clone())
                 .text_color(muted)
                 .child(label)
                 .test_support()
         });
-        let mut body = div().flex().flex_col().gap(dp(12.0)).pb(dp(8.0)).children(said);
+        let mut body = dialog_body().children((count > 0).then(|| {
+            // Belongs together, unlike what has to be filled in.
+            div().flex().flex_col().gap(dp(8.0)).children(said)
+        }));
         if matches!(self.stage, Stage::Connecting(_)) {
-            body = body.child(SmallSeam::new("connecting", None, "Connecting"));
+            body = body.child(SmallSeam::waiting("connecting", "Connecting"));
         }
         if let (Stage::Asking, Inspection::Failed(failure)) = (&self.stage, &self.inspection) {
             body = body.child(ErrorNotice::new("inspect-failed", failure.clone()));
         }
         let Some(info) = self.usable().filter(|_| matches!(self.stage, Stage::Asking)) else { return body };
-        // Among friends there are no roles.
-        let role = info.group.is_some().then(|| {
+        // Among friends there are no roles, and a member is what everybody is.
+        let role = (info.group.is_some() && info.role != Role::Member).then(|| {
             hint(format!("Your role: {}. {}", words::role_name(info.role), words::role_ability(info.role)), cx)
         });
-        let until = words::day(info.expires).map(|day| hint(format!("Valid until {day}"), cx));
         let name = (!Self::shares(cx)).then(|| {
             let label = format!("{} sees you as", info.from);
             FormField::new(label.clone()).child(text_input(&self.name, label))
         });
-        body.children(name).child(div().text_support().children(role).children(until))
+        body.children(role).children(name)
     }
 }
