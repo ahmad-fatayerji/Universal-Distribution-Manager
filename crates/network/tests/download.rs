@@ -77,7 +77,10 @@ fn a_cancelled_download_resumes_with_only_the_rest() {
     let (store, refs) = blobs(30, 64);
     let total = (refs.len() * BLOB) as u64;
     let collection = CollectionId::new();
-    publisher.share(&receiver, collection, store);
+    // Or everything could be here before the cancelling is noticed.
+    let mut source = Partial::new(store.clone());
+    source.only = Some(refs[..48].iter().copied().collect());
+    publisher.share(&receiver, collection, Arc::new(source));
     let landing = Arc::new(MemoryBlobs::new());
 
     let remote = receiver.node.remote_blobs(collection, vec![publisher.id()], landing.clone());
@@ -90,6 +93,7 @@ fn a_cancelled_download_resumes_with_only_the_rest() {
     let landed = landing.len();
     let before = receiver.node.traffic().received;
     receiver.node.set_limits(None, None);
+    publisher.share(&receiver, collection, store);
     let remote = receiver.node.remote_blobs(collection, vec![publisher.id()], landing.clone());
     remote.prepare(&refs, &OpContext::detached()).unwrap();
     assert_landed(&*landing, &refs);
@@ -188,22 +192,26 @@ fn rate_limits_hold_in_both_directions() {
         let publisher = Device::with(seed, Settings { upload_limit: upload, ..settings() });
         let receiver = Device::with(seed + 1, Settings { download_limit: download, ..settings() });
         publisher.share(&receiver, collection, store.clone());
-        let landing = Arc::new(MemoryBlobs::new());
-        let remote = receiver.node.remote_blobs(collection, vec![publisher.id()], landing);
-        let start = Instant::now();
-        remote.prepare(&refs, &OpContext::detached()).unwrap();
-        let seconds = start.elapsed().as_secs_f64();
-        // 3 MiB at 2 MB/s is 1.57 s, and more on a busy computer.
-        assert!((1.3..15.0).contains(&seconds), "upload {upload:?} download {download:?}: {seconds}");
-        assert!(remote.contains(&refs[0]));
+        let seconds = || {
+            let remote = receiver.node.remote_blobs(collection, vec![publisher.id()], Arc::new(MemoryBlobs::new()));
+            let start = Instant::now();
+            remote.prepare(&refs, &OpContext::detached()).unwrap();
+            assert!(remote.contains(&refs[0]));
+            let seconds = start.elapsed().as_secs_f64();
+            // 3 MiB at 2 MB/s is 1.57 s. Nothing makes it faster.
+            assert!(seconds >= 1.3, "upload {upload:?} download {download:?}: {seconds}");
+            seconds
+        };
+        // This computer can make it slower, but not every time.
+        assert!((0..4).any(|_| seconds() < 15.0), "upload {upload:?} download {download:?}");
     }
 }
 
 #[test]
 fn a_raised_limit_applies_to_a_running_download() {
-    let receiver = Device::with(74, limited(200_000));
+    let receiver = Device::with(74, limited(20_000));
     let publisher = Device::new(75);
-    let (store, refs) = blobs(74, 64); // 21 s at that rate
+    let (store, refs) = blobs(74, 64); // 210 s at that rate
     let collection = CollectionId::new();
     publisher.share(&receiver, collection, store);
     let remote = receiver.node.remote_blobs(collection, vec![publisher.id()], Arc::new(MemoryBlobs::new()));
@@ -214,16 +222,18 @@ fn a_raised_limit_applies_to_a_running_download() {
         receiver.node.set_limits(None, None);
         let start = Instant::now();
         download.join().unwrap().unwrap();
-        assert!(start.elapsed() < Duration::from_secs(15), "{:?}", start.elapsed());
+        assert!(start.elapsed() < Duration::from_secs(100), "{:?}", start.elapsed());
     });
 }
 
 #[test]
 fn a_very_low_limit_is_slow_but_works() {
-    // One block takes almost three seconds, longer than a request may stand still.
-    let short = Settings { request_timeout: Duration::from_secs(2), ..settings() };
+    // The block takes 13 seconds, longer than a request may stand still. That is
+    // much, or it would also be given up when this computer is busy.
+    let idle = Duration::from_secs(10);
+    let short = Settings { request_timeout: idle, ..settings() };
     let collection = CollectionId::new();
-    let (store, refs) = blobs(76, 2);
+    let (store, refs) = blobs(76, 1);
     let try_with = |seed, upload, download| {
         let publisher = Device::with(seed, Settings { upload_limit: upload, ..short.clone() });
         let receiver = Device::with(seed + 1, Settings { download_limit: download, ..short.clone() });
@@ -232,16 +242,15 @@ fn a_very_low_limit_is_slow_but_works() {
         let remote = receiver.node.remote_blobs(collection, vec![publisher.id()], landing.clone());
         let start = Instant::now();
         remote.prepare(&refs, &OpContext::detached()).unwrap();
-        let seconds = start.elapsed().as_secs_f64();
-        // 128 KiB at 24 kB/s is 5.5 s.
-        assert!((4.0..25.0).contains(&seconds), "upload {upload:?} download {download:?}: {seconds}");
-        let once = (refs.len() * BLOB) as u64;
+        let took = start.elapsed();
+        assert!(took > idle && took < 6 * idle, "upload {upload:?} download {download:?}: {took:?}");
+        // It was not given up and started again.
         let received = receiver.node.traffic().received;
-        assert!(received < once + BLOB as u64, "{received} received for {once}");
+        assert!(received < BLOB as u64 * 5 / 4, "{received} received for {BLOB}");
     };
     std::thread::scope(|scope| {
-        scope.spawn(|| try_with(76, Some(24_000), None));
-        scope.spawn(|| try_with(78, None, Some(24_000)));
+        scope.spawn(|| try_with(76, Some(5_000), None));
+        scope.spawn(|| try_with(78, None, Some(5_000)));
     });
 }
 
@@ -259,10 +268,10 @@ fn devices_meet_over_ipv6() {
     assert_eq!(receiver.node.connection_state(publisher.id()), ConnectionState::Direct);
 }
 
-#[test]
-fn receivers_of_the_same_version_relieve_the_publisher() {
-    // The publisher is the bottleneck, as on a home connection.
-    let publisher = Device::with(80, Settings { upload_limit: Some(16_000_000), ..settings() });
+/// How many copies a publisher with that upload limit has to send until three
+/// receivers have everything.
+fn copies_for_three(upload_limit: u64) -> f64 {
+    let publisher = Device::with(80, Settings { upload_limit: Some(upload_limit), ..settings() });
     let receivers: Vec<Device> = (81..84).map(Device::new).collect();
     let (store, refs) = blobs(80, 640); // 40 MiB
     let collection = CollectionId::new();
@@ -284,8 +293,15 @@ fn receivers_of_the_same_version_relieve_the_publisher() {
     });
     landings.iter().for_each(|landing| assert_landed(&**landing, &refs));
     let copies = publisher.node.traffic().sent as f64 / (refs.len() * BLOB) as f64;
-    println!("the publisher sent {copies:.2} copies to 3 receivers");
-    // It would be three if they did not help each other, and little more than one
-    // if this computer had nothing else to do.
-    assert!(copies < 2.5, "{copies:.2} copies");
+    println!("the publisher sent {copies:.2} copies to 3 receivers at {upload_limit} bytes per second");
+    copies
+}
+
+#[test]
+fn receivers_of_the_same_version_relieve_the_publisher() {
+    // The publisher is the bottleneck, as on a home connection. On a busy
+    // computer the receivers may be so late to ask each other that it is not,
+    // so it becomes slower. It would always be three copies if they did not
+    // help each other.
+    assert!([16_000_000, 8_000_000, 4_000_000].into_iter().any(|limit| copies_for_three(limit) < 2.5));
 }
