@@ -36,7 +36,7 @@ pub fn title(job: &JobInfo) -> String {
 }
 
 /// The step an active transfer is at, with how many others, and how much of that
-/// step is done: "Downloading from 2 devices · 2.1 GB of 6.0 GB". The amounts are
+/// step is done: "Downloading from 2 devices, 2.1 GB of 6.0 GB". The amounts are
 /// of the step and not of the whole, so they stand here and not at the bar.
 pub fn step(job: &JobInfo) -> String {
     let (live, paused) = match &job.state {
@@ -53,11 +53,11 @@ pub fn step(job: &JobInfo) -> String {
         (Phase::Downloading, false, Some(devices)) => format!("Downloading from {devices}"),
         (phase, ..) => phase_label(phase).into(),
     };
-    [Some(step), phase_amounts(&live.progress)].into_iter().flatten().collect::<Vec<_>>().join(" · ")
+    [Some(step), phase_amounts(&live.progress)].into_iter().flatten().collect::<Vec<_>>().join(", ")
 }
 
-/// The one line below the bar: "35% · 68 MB/s · 4 min left", and where no speed is
-/// known what is being done: "4% · Reading files".
+/// The one line below the bar: "35%, 68 MB/s, 4 min left", and where no speed is
+/// known what is being done: "4%, Reading files".
 pub fn line(job: &JobInfo) -> String {
     let (live, paused) = match &job.state {
         JobState::Running(live) => (live, false),
@@ -69,14 +69,14 @@ pub fn line(job: &JobInfo) -> String {
         pace if pace.is_empty() => phase_label(live.progress.phase).to_string(),
         pace => pace,
     };
-    live.overall.map(percent).into_iter().chain([doing]).collect::<Vec<_>>().join(" · ")
+    live.overall.map(percent).into_iter().chain([doing]).collect::<Vec<_>>().join(", ")
 }
 
-/// "68 MB/s · 4 min left"
+/// "68 MB/s, 4 min left"
 fn pace(live: &LiveProgress) -> String {
     let speed = live.bytes_per_second.map(format::speed);
     let left = live.seconds_left.map(|seconds| format!("{} left", format::duration(seconds)));
-    speed.into_iter().chain(left).collect::<Vec<_>>().join(" · ")
+    speed.into_iter().chain(left).collect::<Vec<_>>().join(", ")
 }
 
 /// How a transfer ended, in one line below its title.
@@ -177,10 +177,10 @@ mod tests {
     fn sending_is_never_called_downloading() {
         let step = |kind, state| step(&job(kind, state));
         let sent = "512 MB of 2.0 GB";
-        assert_eq!(step(JobKind::Upload, JobState::Running(live(1))), format!("Sending to 1 device · {sent}"));
-        assert_eq!(step(JobKind::Upload, JobState::Running(live(0))), format!("Sending · {sent}"));
-        assert_eq!(step(JobKind::Download, JobState::Running(live(2))), format!("Downloading from 2 devices · {sent}"));
-        assert_eq!(step(JobKind::Download, JobState::Paused(live(2))), format!("Paused · {sent}"));
+        assert_eq!(step(JobKind::Upload, JobState::Running(live(1))), format!("Sending to 1 device, {sent}"));
+        assert_eq!(step(JobKind::Upload, JobState::Running(live(0))), format!("Sending, {sent}"));
+        assert_eq!(step(JobKind::Download, JobState::Running(live(2))), format!("Downloading from 2 devices, {sent}"));
+        assert_eq!(step(JobKind::Download, JobState::Paused(live(2))), format!("Paused, {sent}"));
         // What is only put in place has no amounts worth telling.
         let mut installing = live(0);
         installing.progress.phase = Phase::Installing;
@@ -189,7 +189,7 @@ mod tests {
 
     #[test]
     fn a_pace_is_told_only_where_it_is_known() {
-        assert_eq!(pace(&live(1)), "10 MB/s · 3 min left");
+        assert_eq!(pace(&live(1)), "10 MB/s, 3 min left");
         let unknown = LiveProgress {
             progress: Progress::new(Phase::Planning),
             overall: None,
@@ -200,8 +200,8 @@ mod tests {
         assert_eq!(pace(&unknown), "");
         // Then the line says what is being done instead.
         assert_eq!(line(&job(JobKind::Scan, JobState::Running(unknown))), phase_label(Phase::Planning));
-        assert_eq!(line(&job(JobKind::Download, JobState::Running(live(1)))), "25% · 10 MB/s · 3 min left");
-        assert_eq!(line(&job(JobKind::Download, JobState::Paused(live(1)))), "25% · Paused");
+        assert_eq!(line(&job(JobKind::Download, JobState::Running(live(1)))), "25%, 10 MB/s, 3 min left");
+        assert_eq!(line(&job(JobKind::Download, JobState::Paused(live(1)))), "25%, Paused");
     }
 
     #[test]

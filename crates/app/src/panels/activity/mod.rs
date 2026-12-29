@@ -1,5 +1,5 @@
-//! The *Activity* panel: what is running, what needs a decision and what ran.
-//! A plain list, 300 wide.
+//! The *Activity* page: what is running, what waits for a decision and what is
+//! over, as the rows of one folder.
 
 mod model;
 #[cfg(test)]
@@ -16,16 +16,22 @@ use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use udm_api::{Backend, CollectionId, ErrorKind, InterruptedUpdate, JobId, JobInfo, JobKind, JobState, UnixTime};
+use udm_api::{
+    Backend, CalendarDate, CollectionId, ErrorKind, InterruptedUpdate, JobId, JobInfo, JobKind, JobState, UnixTime,
+};
 
 use self::model::HISTORY_SHOWN;
 use crate::flows::recovery::way_in;
 use crate::nav::{self, Dialog, ItemTab, Place};
 use crate::store::{Loadable, StoreEvent, run_in};
 use crate::theme::{TextRole as _, dp, tokens};
+use crate::ui::folder::FolderSurface;
+use crate::ui::page::PageFrame;
+use crate::ui::room::Room;
+use crate::ui::seam::SmallSeam;
 use crate::ui::{
-    ButtonExt as _, ErrorNotice, FailureDetails, JobProgressBar, SkeletonRows, Tone, day_label, dot, local_day,
-    local_offset_seconds, time_at, toast_failure,
+    ButtonExt as _, ErrorNotice, FailureDetails, SkeletonRows, Tile, day_label, dot, local_day, local_offset_seconds,
+    time_at, toast_failure,
 };
 
 pub struct ActivityPanel {
@@ -140,7 +146,7 @@ impl ActivityPanel {
         job.collection.filter(|item| crate::app::store(cx).read(cx).item(*item).is_some())
     }
 
-    fn running(&self, job: &JobInfo, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn running(&self, job: &JobInfo, room: &Room, cx: &mut Context<Self>) -> Stateful<Div> {
         let t = tokens(cx);
         let id = job.id;
         let busy = self.acting.contains_key(&id);
@@ -176,41 +182,43 @@ impl ActivityPanel {
                 panel.act(id, move |b| b.cancel_job(id).map(|()| None), window, cx)
             }));
         let name = match Self::folder(job, cx) {
-            Some(item) => open_folder_line(id, format!("Show in library: {}", job.subject), title, item, cx)
+            Some(item) => open_folder_line(id, format!("Show in library: {}", job.subject), title.clone(), item, cx)
                 .test_support()
                 .into_any_element(),
-            None => div().truncate().text_item_name().child(title).into_any_element(),
+            None => div().truncate().text_item_name().child(title.clone()).into_any_element(),
         };
-        div()
-            .id(row_key("running", id))
-            .role(Role::Group)
-            .aria_label(described)
+        let seam = live.map(|live| SmallSeam::new(row_key("progress", id), live.overall, title).tight(room.tight()));
+        // With little room the amounts stand below the seam instead of beside it.
+        let amounts = div()
+            .id("line")
+            .truncate()
+            .text_support()
+            .tabular()
+            .text_color(t.fg_muted)
+            // The amounts and the devices, for those who wonder.
+            .tooltip({
+                let step = step.clone();
+                move |window, cx| Tooltip::new(step.clone()).build(window, cx)
+            })
+            .child(line);
+        let (below, beside) = if room.narrow() { (Some(amounts), None) } else { (None, Some(amounts)) };
+        let words = div()
+            .flex_1()
+            .min_w_0()
             .flex()
             .flex_col()
             .gap(dp(4.0))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(dp(4.0))
-                    .child(div().flex_1().min_w_0().child(name))
-                    .child(div().flex().flex_none().mr(dp(-6.0)).children(pause).child(cancel)),
-            )
-            .children(live.map(|live| {
-                let tone = if paused { Tone::Neutral } else { Tone::Info };
-                JobProgressBar::new(row_key("progress", id), live.overall).tone(tone)
-            }))
-            .child(
-                div()
-                    .id("line")
-                    .truncate()
-                    .text_small()
-                    .tabular()
-                    .text_color(t.fg_muted)
-                    // The amounts and the devices, for those who wonder.
-                    .tooltip(move |window, cx| Tooltip::new(step.clone()).build(window, cx))
-                    .child(line),
-            )
+            .child(name)
+            .child(div().truncate().text_support().text_color(t.fg_muted).child(step))
+            .children(seam)
+            .children(below);
+        row(row_key("running", id), room)
+            .role(Role::Group)
+            .aria_label(described)
+            .child(Tile::new(job_glyph(job.kind), room))
+            .child(words.ml(dp(room.tile_gap())))
+            .children(beside.map(|amounts| div().flex_none().ml(dp(room.gap)).child(amounts)))
+            .child(div().flex_none().flex().ml(dp(room.gap)).gap(dp(4.0)).children(pause).child(cancel))
     }
 
     fn dismiss_button(&self, id: JobId, what: String, cx: &mut Context<Self>) -> Button {
@@ -222,7 +230,7 @@ impl ActivityPanel {
             .on_click(cx.listener(move |panel, _, window, cx| panel.dismiss(id, window, cx)))
     }
 
-    fn failed(&self, job: &JobInfo, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn failed(&self, job: &JobInfo, room: &Room, cx: &mut Context<Self>) -> Stateful<Div> {
         let JobState::Failed(failure) = &job.state else { return div().id("failed") };
         let t = tokens(cx);
         let id = job.id;
@@ -243,33 +251,31 @@ impl ActivityPanel {
                     panel.act(id, move |b| b.retry_job(id).map(Some), window, cx)
                 }))
         });
-        div()
-            .id(row_key("failed", id))
-            .role(Role::Group)
-            .aria_label(format!("{title}. {text}"))
+        let words = div()
+            .flex_1()
+            .min_w_0()
             .flex()
             .flex_col()
             .items_start()
             .gap(dp(6.0))
-            .child(
-                div()
-                    .w_full()
-                    .flex()
-                    .items_start()
-                    .gap(dp(4.0))
-                    .child(marked(t.danger, title.clone()))
-                    .child(self.dismiss_button(id, title.clone(), cx)),
-            )
-            .child(muted(text, cx))
+            .child(marked(t.danger, title.clone()))
+            .child(muted(text.clone(), cx))
             .child(div().flex().flex_wrap().gap(dp(8.0)).children(space).children(again))
-            .child(FailureDetails::new(row_key("details", id), failure).about(title))
+            .child(FailureDetails::new(row_key("details", id), failure).about(title.clone()));
+        row(row_key("failed", id), room)
+            .items_start()
+            .role(Role::Group)
+            .aria_label(format!("{title}. {text}"))
+            .child(Tile::new(job_glyph(job.kind), room).quiet(true))
+            .child(words.ml(dp(room.tile_gap())))
+            .child(div().flex_none().ml(dp(room.gap)).child(self.dismiss_button(id, title, cx)))
     }
 
-    fn finished(&self, job: &JobInfo, window: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn finished(&self, job: &JobInfo, room: &Room, window: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
         let title = words::title(job);
         let at = time_at(job.finished.unwrap_or(job.started), local_offset_seconds);
         let ending = words::ending(job);
-        let below = if ending == "Finished" { at.clone() } else { format!("{ending} · {at}") };
+        let beside = if ending == "Finished" { at.clone() } else { format!("{ending}, {at}") };
         let spoken = format!("{title}. {ending}. {at}");
         let name = match Self::folder(job, cx) {
             Some(item) => {
@@ -283,83 +289,134 @@ impl ActivityPanel {
         let dismiss = div()
             .opacity(if reached { 1.0 } else { 0.0 })
             .group_hover(group.clone(), |s| s.opacity(1.0))
-            .mr(dp(-6.0))
             .child(self.dismiss_button(job.id, format!("{title}, {at}"), cx));
-        div()
+        let muted = tokens(cx).fg_muted;
+        let note = div().min_w_0().truncate().text_support().text_color(muted).child(beside);
+        // One line each; with little room what came of it goes below.
+        let words = div().flex_1().min_w_0().flex().gap(dp(room.gap)).map(|words| {
+            if room.narrow() {
+                words.flex_col().gap(dp(2.0)).child(name).child(note)
+            } else {
+                words.items_center().child(div().flex_1().min_w_0().child(name)).child(note.max_w(relative(0.5)))
+            }
+        });
+        row(row_key("done", job.id), room)
             .group(group)
-            .id(row_key("done", job.id))
             .role(Role::ListItem)
             .aria_label(spoken)
-            .flex()
-            .items_start()
-            .gap(dp(4.0))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .child(name)
-                    .child(div().truncate().text_small().text_color(tokens(cx).fg_muted).child(below)),
-            )
-            .child(dismiss)
+            .pl(dp(room.text))
+            .child(words)
+            .child(div().flex_none().ml(dp(12.0)).child(dismiss))
     }
 
-    fn interrupted(update: &InterruptedUpdate, cx: &App) -> Div {
+    fn interrupted(update: &InterruptedUpdate, room: &Room, cx: &App) -> Stateful<Div> {
         let id = update.id;
         let title = format!("Updating {} was interrupted", update.item_name);
         let resume = Button::new(("decide", id.0.as_u128() as u64))
             .caption(way_in(update))
             .accessibility_label(format!("{}: {}", way_in(update).trim_end_matches('…'), update.item_name))
             .on_click(move |_, window, cx| nav::open_dialog(Dialog::Recovery(id), window, cx));
-        div()
-            .flex()
-            .flex_col()
-            .items_start()
-            .gap(dp(6.0))
-            .child(div().w_full().flex().child(marked(tokens(cx).warning, title)))
-            .child(resume)
+        let words = div().flex_1().min_w_0().child(marked(tokens(cx).warning, title));
+        row(("interrupted", id.0.as_u128() as u64).into(), room)
+            .child(Tile::new(IconName::Folder, room).quiet(true))
+            .child(words.ml(dp(room.tile_gap())))
+            .child(div().flex_none().ml(dp(room.gap)).child(resume))
     }
 
-    fn content(&self, window: &Window, cx: &mut Context<Self>) -> Div {
-        let body = div().flex().flex_col().gap(dp(16.0));
+    fn content(&self, room: &Room, window: &Window, cx: &mut Context<Self>) -> Div {
+        let body = div().flex().flex_col().py(dp(room.pad));
+        let at_text = |part: AnyElement| div().pl(dp(room.text)).pr(dp(room.pad)).child(part);
         let store = crate::app::store(cx);
         let jobs = match store.read(cx).jobs() {
-            Loadable::Loading => return body.child(SkeletonRows::new(3)),
+            Loadable::Loading => return body.child(at_text(SkeletonRows::new(3).into_any_element())),
             Loadable::Failed(failure) => {
                 let notice = ErrorNotice::new("activity-error", failure.clone());
                 let store = store.clone();
-                return body.child(notice.on_retry(move |_, cx| store.update(cx, |store, cx| store.reload(cx))));
+                let notice = notice.on_retry(move |_, cx| store.update(cx, |store, cx| store.reload(cx)));
+                return body.child(at_text(notice.into_any_element()));
             }
             Loadable::Ready(jobs) => jobs.clone(),
         };
         let interrupted = store.read(cx).interrupted();
         let model = model::build(&jobs);
-        let mut rows: Vec<AnyElement> = Vec::new();
-        rows.extend(model.running.iter().map(|job| self.running(job, cx).test_support().into_any_element()));
-        rows.extend(interrupted.iter().map(|update| Self::interrupted(update, cx).into_any_element()));
-        rows.extend(model.failed.iter().map(|job| self.failed(job, cx).test_support().into_any_element()));
+        let line = tokens(cx).border;
+        let heading = |text: String, cx: &App| {
+            let label = div()
+                .id(SharedString::from(format!("section-{text}")))
+                .role(Role::Heading)
+                .aria_level(2)
+                .aria_label(text.clone())
+                .text_support()
+                .text_color(tokens(cx).fg_muted)
+                .child(text)
+                .test_support();
+            at_text(label.into_any_element()).pt(dp(room.gap)).pb(dp(4.0))
+        };
+        // Lines between the rows of a section, from the text line on.
+        let listed = |rows: Vec<AnyElement>| {
+            rows.into_iter().enumerate().map(move |(at, row)| {
+                let between = (at > 0).then(|| div().ml(dp(room.text)).mr(dp(room.pad)).h(px(1.0)).bg(line));
+                div().children(between).child(row)
+            })
+        };
+        let mut parts: Vec<AnyElement> = Vec::new();
+        if !model.running.is_empty() {
+            let rows: Vec<AnyElement> =
+                model.running.iter().map(|job| self.running(job, room, cx).test_support().into_any_element()).collect();
+            parts.push(div().child(heading("Now".into(), cx)).children(listed(rows)).into_any_element());
+        }
+        let mut waiting: Vec<AnyElement> =
+            interrupted.iter().map(|update| Self::interrupted(update, room, cx).into_any_element()).collect();
+        waiting.extend(model.failed.iter().map(|job| self.failed(job, room, cx).test_support().into_any_element()));
+        if !waiting.is_empty() {
+            parts.push(div().child(heading("Waiting for you".into(), cx)).children(listed(waiting)).into_any_element());
+        }
         let today = local_day(now());
-        let mut day = None;
+        let mut days: Vec<(CalendarDate, Vec<AnyElement>)> = Vec::new();
         for job in model.done.iter().take(HISTORY_SHOWN) {
             let ended = local_day(job.finished.unwrap_or(job.started));
-            if day != Some(ended) {
-                day = Some(ended);
-                let label = div().text_small().text_color(tokens(cx).fg_muted).child(day_label(ended, today));
-                rows.push(label.into_any_element());
+            if days.last().is_none_or(|(day, _)| *day != ended) {
+                days.push((ended, Vec::new()));
             }
-            rows.push(self.finished(job, window, cx).test_support().into_any_element());
+            let row = self.finished(job, room, window, cx).test_support().into_any_element();
+            if let Some((_, rows)) = days.last_mut() {
+                rows.push(row);
+            }
         }
-        if rows.is_empty() {
-            rows.push(muted("Nothing is running".to_string(), cx).into_any_element());
+        for (day, rows) in days {
+            let label = day_label(day, today);
+            parts.push(div().child(heading(label, cx)).children(listed(rows)).into_any_element());
+        }
+        if parts.is_empty() {
+            let empty = muted("What UDM does is listed here.".to_string(), cx);
+            parts.push(at_text(empty.into_any_element()).into_any_element());
         }
         let clear = (!model.done.is_empty() || !model.failed.is_empty()).then(|| {
             let clear = cx.listener(|panel, _, window, cx| panel.clear(window, cx));
             // In line with the text above it, not with its own padding.
             div()
                 .flex()
-                .ml(dp(-8.0))
+                .pl(dp(room.text - 8.0))
+                .pt(dp(room.gap))
                 .child(Button::new("clear-finished").ghost().caption("Clear finished").on_click(clear))
         });
-        body.children(rows).children(clear)
+        body.children(parts).children(clear)
+    }
+}
+
+/// A row of the folder: the tile beside the text line, at least as high as the
+/// rows of every list.
+fn row(id: ElementId, room: &Room) -> Stateful<Div> {
+    div().id(id).flex().items_center().min_h(dp(room.row)).py(dp(10.0)).pl(dp(room.tile_left)).pr(dp(room.pad))
+}
+
+fn job_glyph(kind: JobKind) -> IconName {
+    match kind {
+        JobKind::Download => IconName::Download,
+        JobKind::Upload | JobKind::Share => IconName::Upload,
+        JobKind::AppUpdate => IconName::RefreshCw,
+        JobKind::Recovery => IconName::RotateCcw,
+        _ => IconName::Folder,
     }
 }
 
@@ -383,7 +440,7 @@ fn marked(color: Hsla, title: String) -> Div {
 }
 
 fn small_button(prefix: &'static str, id: JobId, icon: IconName) -> Button {
-    Button::new(row_key(prefix, id)).ghost().flex_none().icon(icon).h(dp(28.0)).w(dp(28.0)).px(dp(0.0))
+    Button::new(row_key(prefix, id)).ghost().flex_none().icon(icon).size(dp(36.0)).px(dp(0.0)).rounded(px(10.0))
 }
 
 /// A title that leads to the folder it is about.
@@ -408,7 +465,9 @@ fn open_folder_line(id: JobId, name: String, title: String, item: CollectionId, 
 
 impl Render for ActivityPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let content = self.content(window, cx);
-        div().id("activity").size_full().overflow_y_scrollbar().child(div().px(dp(16.0)).pb(dp(16.0)).child(content))
+        let room = Room::of(window);
+        let content = self.content(&room, window, cx);
+        let body = div().id("activity").size_full().overflow_y_scrollbar().child(content).into_any_element();
+        PageFrame::new("activity-page", "Activity", move |room| FolderSurface::new("activity-folder", room).whole(body))
     }
 }

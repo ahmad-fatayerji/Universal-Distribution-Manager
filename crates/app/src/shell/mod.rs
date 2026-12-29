@@ -626,6 +626,8 @@ impl Render for Shell {
             View::Home(home) => {
                 AnyView::from(home.clone()).cached(StyleRefinement::default().size_full()).into_any_element()
             }
+            // Not cached: the frame inside moves.
+            View::Activity(page) => page.clone().into_any_element(),
             _ => old_frame::old_frame(&place, name.clone(), view, window, cx).into_any_element(),
         });
         let hint = (!view.as_ref().is_some_and(View::takes_drops)).then(|| drop_hint::drop_hint(cx));
