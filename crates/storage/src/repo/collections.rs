@@ -2,15 +2,17 @@
 
 use std::path::{Path, PathBuf};
 
-use rusqlite::{Row, params};
+use rusqlite::{Connection, Row, params};
 use serde::{Deserialize, Serialize};
 use udm_core::scope::TrackedScope;
-use udm_core::{BuildId, ChunkingParams, CollectionId, DeviceId, Error, ErrorKind, InstallationId, ProfileId, Result};
+use udm_core::{
+    BuildId, ChunkingParams, CollectionId, DeviceId, Error, ErrorKind, InstallationId, ProfileId, Result, TransactionId,
+};
 
 use super::builds::prune;
 use super::{bytes32, execute, id, json, optional, optional_json, rows, to_json};
-use crate::Database;
 use crate::retention::RetentionPolicy;
+use crate::{Database, Owner};
 
 /// Following a publisher's future versions; not following is `None`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -30,11 +32,18 @@ pub struct Collection {
     pub created: i64,
 }
 
-/// See [`Database::safety_copy`]. Off for a new collection.
+/// The safety copy of a collection: its installed version stored in full. Off
+/// for a new collection.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct SafetyCopy {
     pub keep: bool,
+    /// The version that was last stored in full because of it, see
+    /// [`Database::finish_safety_copy`]. It owns every block that it needs.
     pub copied: Option<BuildId>,
+    /// The one of which that was true before.
+    pub before: Option<BuildId>,
+    /// A version that is stored in part, and the owner of those parts.
+    pub gathering: Option<(BuildId, TransactionId)>,
 }
 
 /// A folder registered for a collection.
@@ -92,6 +101,16 @@ fn installation(row: &Row) -> rusqlite::Result<Installation> {
     })
 }
 
+fn safety_copy(connection: &Connection, wanted: CollectionId) -> Result<Option<SafetyCopy>> {
+    let query = "SELECT keep_copy, copied, copied_before, gathered, gathered_by FROM collections WHERE id = ?1";
+    optional(connection, query, [wanted.0.as_bytes()], |r| {
+        let build = |column| Ok::<_, rusqlite::Error>(r.get::<_, Option<[u8; 32]>>(column)?.map(BuildId));
+        let by: Option<[u8; 16]> = r.get(4)?;
+        let by = by.map(|by| TransactionId(uuid::Uuid::from_bytes(by)));
+        Ok(SafetyCopy { keep: r.get(0)?, copied: build(1)?, before: build(2)?, gathering: build(3)?.zip(by) })
+    })
+}
+
 fn root_text(root: &Path) -> Result<&str> {
     root.to_str().ok_or_else(|| Error::new(ErrorKind::UnsafePath, "the folder name is not valid Unicode"))
 }
@@ -130,23 +149,100 @@ impl Database {
         })
     }
 
-    /// Whether the installed version of this item is to be kept in full, and
-    /// the version for which that was last done.
     pub fn safety_copy(&self, wanted: CollectionId) -> Result<SafetyCopy> {
-        self.read(|c| {
-            let query = "SELECT keep_copy, copied FROM collections WHERE id = ?1";
-            let found = optional(c, query, [wanted.0.as_bytes()], |r| {
-                let copied: Option<[u8; 32]> = r.get(1)?;
-                Ok(SafetyCopy { keep: r.get(0)?, copied: copied.map(BuildId) })
-            })?;
-            Ok(found.unwrap_or_default())
+        self.read(|c| Ok(safety_copy(c, wanted)?.unwrap_or_default()))
+    }
+
+    /// Whether the installed version is to be stored in full from now on. What
+    /// is stored already stays.
+    pub fn set_keep_copy(&self, wanted: CollectionId, keep: bool) -> Result<()> {
+        self.write(|tx| {
+            execute(tx, "UPDATE collections SET keep_copy = ?2 WHERE id = ?1", params![wanted.0.as_bytes(), keep])
+                .map(drop)
         })
     }
 
-    pub fn set_safety_copy(&self, wanted: CollectionId, value: SafetyCopy) -> Result<()> {
+    /// From now on the parts of a copy of `build` belong to `by`. What an
+    /// earlier attempt has gathered for something else is released.
+    pub fn gather_safety_copy(&self, collection: CollectionId, build: BuildId, by: TransactionId) -> Result<()> {
         self.write(|tx| {
-            let query = "UPDATE collections SET keep_copy = ?2, copied = ?3 WHERE id = ?1";
-            execute(tx, query, params![wanted.0.as_bytes(), value.keep, value.copied.map(|b| b.0)]).map(drop)
+            let before = safety_copy(tx, collection)?.and_then(|copy| copy.gathering);
+            if let Some((_, other)) = before.filter(|(_, other)| *other != by) {
+                crate::store::delete_owner(tx, Owner::Transaction(other))?;
+            }
+            let query = "UPDATE collections SET gathered = ?2, gathered_by = ?3 WHERE id = ?1";
+            execute(tx, query, params![collection.0.as_bytes(), build.0, by.0.as_bytes()]).map(drop)
+        })
+    }
+
+    /// The owners of all copies that are not finished.
+    pub fn gathering_copies(&self) -> Result<Vec<TransactionId>> {
+        self.read(|c| {
+            let query = "SELECT gathered_by FROM collections WHERE gathered_by NOT NULL";
+            rows(c, query, [], |r| id(r, 0, TransactionId))
+        })
+    }
+
+    /// The version that was copied last is about to give up what the next copy
+    /// has. From here on it is only the one before, so that nobody ever takes it
+    /// for a whole copy again.
+    pub fn retire_safety_copy(&self, collection: CollectionId) -> Result<()> {
+        self.write(|tx| {
+            let query =
+                "UPDATE collections SET copied_before = copied, copied = NULL WHERE id = ?1 AND copied NOT NULL";
+            execute(tx, query, [collection.0.as_bytes()]).map(drop)
+        })
+    }
+
+    /// Every block of the installed version `build` has been gathered: hands
+    /// them to the version, lists it as kept and remembers that its copy is
+    /// complete, all at once. A crash can therefore leave neither a promise that
+    /// is not kept nor blocks that nobody asks for.
+    ///
+    /// Changes nothing and gives false if that is no longer wanted: the copy was
+    /// turned off, another version is installed, or the collection is gone.
+    pub fn finish_safety_copy(&self, collection: CollectionId, build: BuildId) -> Result<bool> {
+        self.write(|tx| {
+            let key = params![collection.0.as_bytes(), build.0];
+            let query = "SELECT 1 FROM installations WHERE collection = ?1 AND base_build = ?2";
+            let is_installed = optional(tx, query, key, |_| Ok(()))?.is_some();
+            let gathering = safety_copy(tx, collection)?.filter(|copy| copy.keep).and_then(|copy| copy.gathering);
+            let Some((_, by)) = gathering.filter(|(of, _)| is_installed && *of == build) else { return Ok(false) };
+            crate::store::change_owner(tx, Owner::Transaction(by), Owner::Version { collection, build })?;
+            // A pin stays as it is.
+            execute(tx, "INSERT INTO kept VALUES (?1, ?2, FALSE) ON CONFLICT DO NOTHING", key)?;
+            let query = "UPDATE collections SET gathered = NULL, gathered_by = NULL, copied = ?2, \
+                         copied_before = CASE WHEN copied IS ?2 THEN copied_before \
+                                         ELSE nullif(ifnull(copied, copied_before), ?2) END WHERE id = ?1";
+            execute(tx, query, key).map(|_| true)
+        })
+    }
+
+    /// Gives up what was gathered for a copy and, with `finished`, the last one
+    /// that was finished, unless the copy has been turned on again. The installed
+    /// version then has nothing stored; a pin stays, for when this app replaces
+    /// it. Any other version keeps what it owns.
+    pub fn forget_safety_copy(&self, collection: CollectionId, finished: bool) -> Result<()> {
+        self.write(|tx| {
+            let key = collection.0.as_bytes();
+            let Some(copy) = safety_copy(tx, collection)?.filter(|copy| !copy.keep) else { return Ok(()) };
+            if let Some((_, by)) = copy.gathering {
+                crate::store::delete_owner(tx, Owner::Transaction(by))?;
+                let query = "UPDATE collections SET gathered = NULL, gathered_by = NULL WHERE id = ?1";
+                execute(tx, query, [key])?;
+            }
+            if !finished {
+                return Ok(());
+            }
+            let is_installed = "SELECT 1 FROM installations WHERE collection = ?1 AND base_build = ?2";
+            if let Some(build) = copy.copied
+                && optional(tx, is_installed, params![key, build.0], |_| Ok(()))?.is_some()
+            {
+                crate::store::delete_owner(tx, Owner::Version { collection, build })?;
+                let query = "DELETE FROM kept WHERE collection = ?1 AND build = ?2 AND NOT pinned";
+                execute(tx, query, params![key, build.0])?;
+            }
+            execute(tx, "UPDATE collections SET copied = NULL, copied_before = NULL WHERE id = ?1", [key]).map(drop)
         })
     }
 

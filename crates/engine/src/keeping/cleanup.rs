@@ -1,9 +1,9 @@
 //! "Free up space", and the quiet collection of blocks that nobody owns.
 //!
 //! A clean-up removes the kept versions that the item's retention setting does
-//! not ask for, original files that no add-on hides any more, what cancelled
-//! and failed updates had downloaded, and whatever has no owner. It only
-//! touches the chunk store, never a user's folder.
+//! not ask for, safety copies that were turned off, original files that no
+//! add-on hides any more, what cancelled and failed updates had downloaded, and
+//! whatever has no owner. It only touches the chunk store, never a user's folder.
 //!
 //! It answers a question the user was asked, so it needs a preview and removes
 //! no version and no download that the preview did not count, and no version
@@ -14,11 +14,12 @@ use std::sync::Arc;
 
 use parking_lot::Mutex;
 use udm_api::{CleanupPreview, Event, JobKind, JobOutcome};
-use udm_core::{BuildId, CollectionId, Error, ErrorKind, JobId, OpContext, Phase, Result, TransactionId};
+use udm_core::{BlobRef, BuildId, CollectionId, Error, ErrorKind, JobId, OpContext, Phase, Result, TransactionId};
 use udm_storage::retention::decide;
 use udm_storage::{ChunkStore, Owner};
 
-use super::{candidates, copy, forget_unpinned};
+use super::copy::{self, Leftover};
+use super::{candidates, forget_unpinned};
 use crate::items::{self, ItemRecord};
 use crate::jobs::{self, JobSpec, Step};
 use crate::{Inner, update, versions};
@@ -28,7 +29,7 @@ type Versions = Vec<(CollectionId, BuildId)>;
 /// What the user was told would go.
 #[derive(Clone)]
 struct Shown {
-    copies: Versions,
+    copies: HashSet<CollectionId>,
     versions: HashSet<(CollectionId, BuildId)>,
     downloads: HashSet<TransactionId>,
 }
@@ -41,8 +42,8 @@ pub(super) struct Previewed(Mutex<HashMap<Option<CollectionId>, Shown>>);
 pub(super) struct Removal {
     /// Grouped by item, the order of the preview.
     versions: Versions,
-    /// Installed versions held in full for a safety copy that is off.
-    copies: Versions,
+    /// What is left of safety copies that are off.
+    copies: Vec<(CollectionId, Leftover)>,
     /// Items whose original files are no longer hidden by add-ons.
     originals: Vec<CollectionId>,
     /// Of updates that could be continued.
@@ -77,7 +78,7 @@ fn stale_transactions(engine: &Inner, store: &ChunkStore) -> Result<Vec<Transact
 }
 
 /// The kept versions of an item that its retention setting does not ask for.
-fn unwanted(engine: &Inner, item: &ItemRecord) -> Result<Vec<BuildId>> {
+pub(super) fn unwanted(engine: &Inner, item: &ItemRecord) -> Result<Vec<BuildId>> {
     // An update to a kept version that was interrupted can only be finished
     // while that version is still there.
     let started: Vec<BuildId> = engine.db.checkpoints(item.id())?.iter().map(|update| update.target).collect();
@@ -102,15 +103,15 @@ fn removal(
     let (versions, copies, originals, downloads, transactions) = Default::default();
     let mut removal = Removal { versions, copies, originals, downloads, transactions, everything };
     for item in items {
-        removal.versions.extend(unwanted(engine, item)?.into_iter().map(|build| (item.id(), build)));
+        let versions = unwanted(engine, item)?;
+        removal.copies.extend(copy::leftover(engine, item, &versions)?.map(|leftover| (item.id(), leftover)));
+        removal.versions.extend(versions.into_iter().map(|build| (item.id(), build)));
         if originals_are_unused(engine, item)? {
             removal.originals.push(item.id());
         }
         if is_idle(item.id()) {
             removal.downloads.extend(update::waiting_downloads(engine, item.id())?);
         }
-        removal.copies.extend(copy::unwanted(engine, item)?.map(|build| (item.id(), build)));
-        removal.downloads.extend(copy::abandoned(engine, item)?);
     }
     if everything {
         removal.transactions = stale_transactions(engine, &*engine.store()?)?;
@@ -132,16 +133,17 @@ impl Removal {
         // While the store is being tidied or moved, which can take minutes,
         // what the versions take is the best answer there is.
         let ctx = OpContext::detached();
-        let by_releasing = |owners: &[Owner]| match store.collectable_bytes(owners, &ctx)? {
+        let needed: Vec<BlobRef> = self.copies.iter().flat_map(|(_, copy)| copy.needed.iter().copied()).collect();
+        let by_releasing = |owners: &[Owner]| match store.collectable_bytes(owners, &needed, &ctx)? {
             Some(bytes) => Ok(bytes),
-            None => store.freed_by_releasing(owners),
+            None => store.freed_by_releasing(owners, &needed),
         };
         let mut owners = self.temporary_owners();
         // Includes what lost its owner earlier and was not collected yet.
         let leftovers = by_releasing(&owners)?;
         let already = owners.len();
-        let versions = self.versions.iter().chain(&self.copies);
-        owners.extend(versions.map(|&(collection, build)| Owner::Version { collection, build }));
+        owners.extend(self.versions.iter().map(|&(collection, build)| Owner::Version { collection, build }));
+        owners.extend(self.copies.iter().flat_map(|(_, copy)| &copy.owners));
         owners.extend(self.originals.iter().map(|id| Owner::ProfileOriginals(*id)));
         let total = if owners.len() == already { leftovers } else { by_releasing(&owners)? };
         Ok(Freed { total: total.max(leftovers), temporary: leftovers })
@@ -187,11 +189,11 @@ pub(crate) fn preview_cleanup(engine: &Inner, id: Option<CollectionId>) -> Resul
     let removed_versions = names(engine, &items, &removal.versions)?;
     let removed_copies = items
         .iter()
-        .filter(|item| removal.copies.iter().any(|(copy, _)| *copy == item.id()))
+        .filter(|item| removal.copies.iter().any(|(id, _)| *id == item.id()))
         .map(|item| item.collection.name.clone())
         .collect();
     let shown = Shown {
-        copies: removal.copies,
+        copies: removal.copies.iter().map(|(id, _)| *id).collect(),
         versions: removal.versions.into_iter().collect(),
         downloads: removal.downloads.into_iter().collect(),
     };
@@ -234,7 +236,7 @@ pub(crate) fn clean_up(engine: &Arc<Inner>, id: Option<CollectionId>) -> Result<
         let mut removal = removal(engine, &now, id.is_none(), |_| true)?;
         removal.versions.retain(|version| shown.versions.contains(version));
         removal.downloads.retain(|download| shown.downloads.contains(download));
-        removal.copies.retain(|copy| shown.copies.contains(copy));
+        removal.copies.retain(|(id, _)| shown.copies.contains(id));
         let store = engine.store()?;
         let _disk = job.disk()?;
         // From here on versions are gone, and "cancelled" would be untrue.
@@ -247,8 +249,8 @@ pub(crate) fn clean_up(engine: &Arc<Inner>, id: Option<CollectionId>) -> Result<
             let builds: Vec<BuildId> = versions.iter().map(|version| version.1).collect();
             forget_unpinned(engine, versions[0].0, &builds)?;
         }
-        for &(item, build) in &removal.copies {
-            copy::remove(engine, item, build)?;
+        for item in now.iter().filter(|item| removal.copies.iter().any(|(id, _)| *id == item.id())) {
+            copy::give_up(engine, item, &store)?;
         }
         for &item in &removal.originals {
             store.release_owner(Owner::ProfileOriginals(item))?;
@@ -262,13 +264,16 @@ pub(crate) fn clean_up(engine: &Arc<Inner>, id: Option<CollectionId>) -> Result<
         let collected = store.collect_garbage(false, &job.ctx);
         // Also after a failure: the versions are gone.
         engine.emit(Event::StorageChanged);
-        let versions = removal.versions.iter().chain(&removal.copies).map(|version| version.0);
-        let changed: HashSet<CollectionId> = versions.chain(removal.originals.iter().copied()).collect();
+        let versions = removal.versions.iter().map(|version| version.0);
+        let copies = removal.copies.iter().map(|copy| copy.0);
+        let changed: HashSet<CollectionId> = versions.chain(copies).chain(removal.originals.iter().copied()).collect();
         for item in now.iter().map(ItemRecord::id) {
             match changed.contains(&item) {
                 true => items::content_changed(engine, item),
                 false => engine.emit(Event::ItemChanged(item)),
             }
+            // There may be room now for a safety copy that did not fit.
+            copy::recorded(engine, item);
         }
         let freed_bytes = match collected {
             Ok(report) => report.freed_bytes,
@@ -299,6 +304,7 @@ pub(crate) fn remove_kept_version(engine: &Arc<Inner>, id: CollectionId, build: 
         job.ctx.check()?;
         job.plan(vec![Step::one(1.0, Phase::CleaningUp)]);
         let before = store.total_bytes()?;
+        copy::before_removing(engine, &item, &store, build)?;
         engine.db.forget_kept_version(id, build)?;
         store.release_owner(Owner::Version { collection: id, build })?;
         // Previews may count on blocks that go now.

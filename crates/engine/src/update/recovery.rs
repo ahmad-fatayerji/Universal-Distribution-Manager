@@ -375,6 +375,7 @@ fn restore_item(engine: &Arc<Inner>, id: CollectionId, transaction: TransactionI
 fn finished(engine: &Inner, id: CollectionId) {
     items::observe::job_finished(engine, Some(id));
     items::content_changed(engine, id);
+    keeping::copy::recorded(engine, id);
     engine.jobs.background.submit(Task::Compare(id));
 }
 

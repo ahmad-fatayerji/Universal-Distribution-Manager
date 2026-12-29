@@ -60,6 +60,19 @@ pub(crate) fn delete_owner(connection: &Connection, owner: Owner) -> Result<()> 
     execute(connection, "DELETE FROM owners WHERE kind = ?1 AND key = ?2", params![kind, key]).map(drop)
 }
 
+/// Hands everything that `from` holds to `to`, which gives up what it held. Both
+/// name their collection by themselves, if they have one.
+pub(crate) fn change_owner(connection: &Connection, from: Owner, to: Owner) -> Result<()> {
+    delete_owner(connection, to)?;
+    let ((old_kind, old_key, _), (kind, key, collection)) = (from.columns(), to.columns());
+    let query = "UPDATE owners SET kind = ?3, key = ?4, collection = ?5 WHERE kind = ?1 AND key = ?2";
+    let collection = collection.map(|c| c.0.into_bytes());
+    match execute(connection, query, params![old_kind, old_key, kind, key, collection])? {
+        0 => Err(Error::new(ErrorKind::MissingData, "what was gathered is no longer stored")),
+        _ => Ok(()),
+    }
+}
+
 /// Gives the kept versions and original files of a collection to another id,
 /// which is part of their keys. Where the new id owns the same thing already,
 /// the old claim goes with its collection.
@@ -115,13 +128,17 @@ impl Listed {
         Ok(())
     }
 
-    /// The chunks of everybody but these. Not to be updated afterwards.
-    pub fn update_without(&mut self, connection: &Connection, released: &[Owner]) -> Result<()> {
+    /// The chunks of everybody but these, and `needed`. Not to be updated
+    /// afterwards.
+    pub fn update_without(&mut self, connection: &Connection, released: &[Owner], needed: &[BlobRef]) -> Result<()> {
         let released = released.iter().map(|owner| row_id(connection, *owner)).collect::<Result<Vec<_>>>()?;
         for owner in rows(connection, "SELECT id FROM owners", [], |r| r.get(0))? {
             if !released.contains(&Some(owner)) {
                 owned(connection, owner, |chunk| _ = self.ids.insert(chunk.id))?;
             }
+        }
+        for blob in needed {
+            find(connection, &blob.hash)?.inspect(|found| _ = self.ids.insert(found.id));
         }
         Ok(())
     }
@@ -137,7 +154,7 @@ impl Listed {
 impl ChunkStore {
     /// Adds references inside the caller's transaction. `had` is what the owner
     /// is known to have; it is only right afterwards if the transaction
-    /// succeeds. Gives the chunks that are not stored.
+    /// succeeds. Gives the chunks that are not stored, in order.
     fn attach(&self, tx: &Connection, owner: Owner, blobs: &[BlobRef], had: &mut Listed) -> Result<Vec<BlobRef>> {
         let (kind, key, collection) = owner.columns();
         execute(
@@ -178,7 +195,7 @@ impl ChunkStore {
     }
 
     /// Ownership now protects these, so the protection of new chunks can go.
-    fn claimed(&self, blobs: &[BlobRef]) {
+    fn claimed<'a>(&self, blobs: impl IntoIterator<Item = &'a BlobRef>) {
         let mut state = self.state.lock();
         if !state.unclaimed.is_empty() {
             for blob in blobs {
@@ -232,9 +249,15 @@ impl ChunkStore {
     /// Adds those of `blobs` that are stored to what the owner has, and gives
     /// the others.
     pub fn add_stored_blobs(&self, owner: Owner, blobs: &[BlobRef]) -> Result<Vec<BlobRef>> {
+        self.attach_stored(owner, blobs, &mut Listed::default())
+    }
+
+    /// `had` is only right afterwards if this succeeds.
+    fn attach_stored(&self, owner: Owner, blobs: &[BlobRef], had: &mut Listed) -> Result<Vec<BlobRef>> {
         let _shared = self.enter()?;
-        let missing = self.commit(|tx| self.attach(tx, owner, blobs, &mut Listed::default()))?;
-        self.claimed(blobs);
+        let missing = self.commit(|tx| self.attach(tx, owner, blobs, had))?;
+        // One that is missing may be arriving right now, from somebody else.
+        self.claimed(blobs.iter().filter(|blob| missing.binary_search(blob).is_err()));
         Ok(missing)
     }
 
@@ -274,6 +297,19 @@ pub struct OwnerSink {
     /// What the owner has, so that a flush costs as much as what is new. Taken
     /// away during a flush, which leaves nothing wrong if that fails.
     given: Mutex<Listed>,
+}
+
+impl OwnerSink {
+    /// Gives those of `blobs` that are stored to the owner at once, durably, and
+    /// returns the others. For a long list, call it with one part after the
+    /// other: it costs as much as what is new to the owner, and a call keeps
+    /// others from writing until it is done.
+    pub fn claim(&self, blobs: &[BlobRef]) -> Result<Vec<BlobRef>> {
+        let mut had = std::mem::take(&mut *self.given.lock());
+        let missing = self.store.attach_stored(self.owner, blobs, &mut had)?;
+        *self.given.lock() = had;
+        Ok(missing)
+    }
 }
 
 impl BlobSource for OwnerSink {

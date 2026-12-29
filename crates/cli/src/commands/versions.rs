@@ -98,11 +98,17 @@ pub fn change(session: &Session, command: VersionCommand) -> Result<Report, Fail
             backend.set_version_pinned(id, version.build, true)?;
             let detail = backend.item(id)?;
             let mut text = format!("{} is kept until you unpin it.", version.title());
-            if detail.copy == CopyState::Off {
-                text += &format!(
-                    " That holds when this app replaces it. To keep it also when {} does, run: keep ITEM --copy on",
-                    changer(detail.item.origin.as_deref())
-                );
+            let changer = changer(detail.item.origin.as_deref());
+            match detail.copy {
+                CopyState::Complete(_) => {}
+                CopyState::Off => {
+                    text += &format!(
+                        " That holds when this app replaces it. To keep it also when {changer} does, run: keep ITEM --copy on"
+                    );
+                }
+                CopyState::Making { .. } | CopyState::Behind { .. } => {
+                    text += &format!(" When {changer} replaces it, that holds only once the safety copy is complete.");
+                }
             }
             Ok(Report::done(text))
         }

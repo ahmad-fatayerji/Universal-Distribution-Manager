@@ -97,7 +97,7 @@ impl Inner {
     pub(crate) fn start_store_over(&self, folder: &Path) -> Result<()> {
         self.store.start_over(folder, &self.db)?;
         self.emit(Event::StorageChanged);
-        Ok(())
+        keeping::copy::look_at_all(self)
     }
 
     /// The saved settings, or the defaults.
@@ -284,6 +284,7 @@ impl Backend for Engine {
     fn set_retention(&self, id: CollectionId, policy: RetentionPolicy) -> Result<()> {
         keeping::set_retention(&self.inner, id, policy)
     }
+
     fn keep_copy_needs(&self, id: CollectionId) -> Result<CopyNeeds> {
         keeping::copy::needs(&self.inner, id)
     }

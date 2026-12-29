@@ -24,6 +24,10 @@ use windows::Win32::System::Ioctl::{
 use windows::Win32::System::RestartManager::{
     CCH_RM_SESSION_KEY, RM_PROCESS_INFO, RmEndSession, RmGetList, RmRegisterResources, RmStartSession,
 };
+use windows::Win32::System::Threading::{
+    GetCurrentThread, SetThreadPriority, THREAD_MODE_BACKGROUND_BEGIN, THREAD_MODE_BACKGROUND_END,
+    THREAD_PRIORITY_BELOW_NORMAL,
+};
 use windows::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToFileTime, SystemTimeToTzSpecificLocalTimeEx};
 use windows::core::{PCWSTR, PWSTR};
 
@@ -375,12 +379,27 @@ pub fn local_offset_seconds(unix: i64) -> i32 {
     offset().and_then(|seconds| i32::try_from(seconds).ok()).unwrap_or(0)
 }
 
-/// Lets everything else on the computer go first from now on: the processor, the
-/// disk and memory pages of the calling thread get low priority. For work
-/// nobody waits for.
-pub fn run_in_background() {
-    use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_MODE_BACKGROUND_BEGIN};
-    // SAFETY: the pseudo handle of the calling thread needs no closing. It fails
-    // if the thread is in background mode already, which is what is wanted.
-    let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN) };
+/// From now on the calling thread leaves the processor to others first.
+pub fn lower_priority() {
+    // SAFETY: the pseudo handle of the calling thread needs no closing. If it
+    // fails, the work is done with the usual priority.
+    let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL) };
+}
+
+/// Lets everybody else use the disk, the processor and the memory first while
+/// the calling thread does `read`. Hold no lock that others wait for: on a busy
+/// computer this can take long.
+pub fn in_background<T>(read: impl FnOnce() -> T) -> T {
+    struct Back;
+    impl Drop for Back {
+        fn drop(&mut self) {
+            // SAFETY: as above. It fails only if the thread is not in this mode.
+            let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_END) };
+        }
+    }
+    // SAFETY: as above. It fails if the thread is in this mode already, which
+    // whoever began it ends.
+    let begun = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN) }.is_ok();
+    let _back = begun.then(|| Back);
+    read()
 }

@@ -129,13 +129,14 @@ pub(crate) fn description_changed(engine: &Inner, id: CollectionId) {
 
 /// An item goes on under the id of a shared collection. Call right after the
 /// database changed, still holding the folder.
-pub(crate) fn identity_changed(engine: &Inner, old: CollectionId, new: CollectionId) {
+pub(crate) fn identity_changed(engine: &Arc<Inner>, old: CollectionId, new: CollectionId) {
     engine.items.rename(old, new);
     engine.jobs.collection_renamed(old, new);
     engine.items.forget_usage();
     engine.versions.forget_item(old);
     update::item_changed(engine, old);
     content_changed(engine, new);
+    keeping::copy::stop(engine, old);
     keeping::copy::recorded(engine, new);
     engine.emit(Event::LibraryChanged);
 }

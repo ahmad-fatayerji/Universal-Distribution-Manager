@@ -11,8 +11,8 @@ use udm_core::{
 
 use crate::retention::RetentionPolicy;
 use crate::{
-    Checkpoint, Collection, Database, Device, Following, Installation, JOB_HISTORY_LIMIT, JobRecord, SharedWith,
-    StoredRelease, VersionEvent,
+    Checkpoint, Collection, Database, Device, Following, Installation, JOB_HISTORY_LIMIT, JobRecord, SafetyCopy,
+    SharedWith, StoredRelease, VersionEvent,
 };
 
 fn database() -> (tempfile::TempDir, Database) {
@@ -524,8 +524,18 @@ fn a_collection_goes_on_under_the_id_of_a_shared_one_with_everything_it_has() {
     store.set_owner_blobs(crate::Owner::Version { collection: old, build: build(1) }, &[chunk]).unwrap();
     store.set_owner_blobs(crate::Owner::ProfileOriginals(old), &[chunk]).unwrap();
 
+    db.set_keep_copy(old, true).unwrap();
+    let gathered = udm_core::TransactionId::new();
+    store.set_owner_blobs(crate::Owner::Transaction(gathered), &[chunk]).unwrap();
+    db.gather_safety_copy(old, build(1), gathered).unwrap();
+    assert!(db.finish_safety_copy(old, build(1)).unwrap());
+    db.gather_safety_copy(old, build(2), gathered).unwrap();
+
     db.change_collection_id(old, new).unwrap();
     assert!(db.collection(old).unwrap().is_none());
+    let gathering = Some((build(2), gathered));
+    let copy = SafetyCopy { keep: true, copied: Some(build(1)), before: None, gathering };
+    assert_eq!((db.safety_copy(old).unwrap(), db.safety_copy(new).unwrap()), (SafetyCopy::default(), copy));
     let moved = db.installations_of(new).unwrap();
     assert_eq!((moved[0].id, moved[0].active_profile), (installation.id, Some(profile)));
     let known = db.known_version(new, build(1)).unwrap().unwrap();
@@ -538,7 +548,7 @@ fn a_collection_goes_on_under_the_id_of_a_shared_one_with_everything_it_has() {
     let report = store.collect_garbage(false, &udm_core::OpContext::detached()).unwrap();
     assert_eq!(report.removed_chunks, 0, "the kept chunk still has its owners");
     let owners = [crate::Owner::Version { collection: new, build: build(1) }, crate::Owner::ProfileOriginals(new)];
-    assert!(store.freed_by_releasing(&owners).unwrap() > 0, "they belong to the new id now");
+    assert!(store.freed_by_releasing(&owners, &[]).unwrap() > 0, "they belong to the new id now");
 
     db.withdraw_statements_by(new, friend).unwrap();
     let left = db.claims(new, build(1)).unwrap();

@@ -11,6 +11,7 @@ use udm_core::{BlobRef, BlobSink, BlobSource, ErrorKind, OpContext, TransactionI
 
 use super::tests::{Fixture, SMALL_PACK, put};
 use super::*;
+use crate::SafetyCopy;
 use crate::repo::rows;
 
 type Watcher = Box<dyn FnMut(&'static str) -> Result<()> + Send>;
@@ -295,6 +296,7 @@ fn a_cut_or_vanished_pack_costs_only_what_was_in_it() {
 fn a_store_that_is_gone_for_good_can_be_started_over() {
     let fixture = Fixture::with_packs(SMALL_PACK);
     let data = random_bytes(1, 3_000);
+    let copied = fixture.copied_item();
     let old = put(&*fixture.store, &data);
     fixture.store.set_owner_blobs(Owner::Cache, &[old]).unwrap();
     let fresh = fixture.dir.path().join("fresh");
@@ -309,6 +311,8 @@ fn a_store_that_is_gone_for_good_can_be_started_over() {
     let store = ChunkStore::start_over(&fresh, &db).unwrap();
     assert_eq!(store.folder(), fresh);
     assert!(!store.contains(&old) && store.usage().unwrap() == StoreUsage::default());
+    let copy = SafetyCopy { keep: true, ..SafetyCopy::default() };
+    assert_eq!(db.safety_copy(copied).unwrap(), copy, "it is wanted, and to be made again");
     store.put(&old, &data).unwrap();
     store.set_owner_blobs(Owner::Cache, &[old]).unwrap();
     drop(store);

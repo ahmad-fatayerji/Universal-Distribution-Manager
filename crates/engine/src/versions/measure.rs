@@ -19,8 +19,10 @@ use crate::{Inner, versions};
 
 /// How long a list waits for sizes that are not known yet.
 const MOMENT: Duration = Duration::from_millis(100);
-/// Folders with more blocks than this are left to the background at once.
+/// Folders with more blocks than this are left to the background at once, but
+/// for the kept versions, for which a list waits this long.
 const QUICK_BLOCKS: u64 = 300_000;
+const PATIENCE: Duration = Duration::from_secs(2);
 /// Background work lets others go first after this long.
 const SLICE: Duration = Duration::from_secs(2);
 
@@ -33,9 +35,9 @@ static NOTHING: LazyLock<Arc<Manifest>> = LazyLock::new(|| {
 pub(crate) struct Measured {
     /// Neither in the folder nor in the store.
     pub download_bytes: u64,
-    /// Everything is in the folder, or in the store and held there for good.
-    /// What is stored for nobody, or for an unfinished download, can be
-    /// collected at any moment and is not counted.
+    /// Everything is in the folder, or in the store and held there for this
+    /// very item. What is stored for nobody, for an unfinished download or for
+    /// another item can go at any moment, so nothing is promised about it.
     pub complete: bool,
 }
 
@@ -134,9 +136,9 @@ pub(super) fn known(engine: &Inner, id: CollectionId, from: Option<BuildId>, tar
 
 /// Works out as many of the `targets` as a list can wait for, in their order,
 /// and leaves the others to the background. The first `certain` of them are
-/// worked out however long it takes: they are the kept versions, of which the
-/// list must know whether they can be restored. They are few, and only what the
-/// folder does not have is looked up.
+/// worth waiting for: they are the kept versions, and a list says nothing about
+/// whether they can be restored that it does not know. They are few, and only
+/// what the folder does not have is looked up.
 ///
 /// Returns what was looked at. What is remembered can be forgotten at any
 /// moment, so the list goes by this first.
@@ -147,21 +149,27 @@ pub(super) fn measure_briefly(
     targets: &[BuildId],
     certain: usize,
 ) -> HashMap<BuildId, Option<Measured>> {
+    let until = Instant::now() + MOMENT;
+    let (first, rest) = targets.split_at(certain.min(targets.len()));
     let mut results = HashMap::new();
     let Some(from) = folder_content(engine, item) else {
         engine.jobs.background.submit(Task::Measure(id));
+        // Whatever the folder holds by now, what is stored in full can be
+        // restored. That is what a safety copy is for.
+        let from_store = work(engine, id, item, &NOTHING, first, || Instant::now() < until + PATIENCE);
+        let measured = from_store.into_iter().flat_map(|done| done.measured);
+        results.extend(measured.filter(|(_, result)| result.is_some_and(|result| result.complete)));
         return results;
     };
     if targets.iter().all(|target| engine.versions.get(id, from, *target).is_some()) {
         results.extend(targets.iter().filter_map(|target| Some((*target, engine.versions.get(id, from, *target)?))));
         return results;
     }
-    let until = Instant::now() + MOMENT;
     let quick = is_quick(engine, item, from);
     let done = start_list(engine, item, from).is_ok_and(|start| {
         start.is_some_and(|start| {
-            let (first, rest) = targets.split_at(certain.min(targets.len()));
-            let first = work(engine, id, item, &start, first, || true);
+            let patience = until + PATIENCE;
+            let first = work(engine, id, item, &start, first, || quick || Instant::now() < patience);
             let rest = work(engine, id, item, &start, rest, || quick && Instant::now() < until);
             let mut all = true;
             for done in [first, rest] {
@@ -270,9 +278,9 @@ fn work(
         let generation = engine.versions.0.lock().generation;
         let present = present.get_or_insert_with(|| chunk_set(start));
         if store.as_ref().is_none_or(|(asked, _)| *asked != generation) {
-            store = Some((generation, open_store(engine)));
+            store = Some((generation, Stored::open(engine, id)));
         }
-        let store = store.as_ref().and_then(|(_, store)| store.as_ref());
+        let store = store.as_mut().and_then(|(_, store)| store.as_mut());
         let chunking = item.map(|item| item.installation.chunking);
         let result = match engine.db.manifest(*target, chunking)? {
             Some(target) if has_others => {
@@ -289,18 +297,43 @@ fn work(
     Ok(done)
 }
 
-/// The store, with what it holds for good.
-fn open_store(engine: &Inner) -> Option<(Arc<ChunkStore>, Lasting)> {
-    // Without the store only the folder's own content counts.
-    let store = engine.store().and_then(|store| Ok((store.clone(), store.lasting()?)));
-    store.map_err(|error| tracing::warn!(%error, "kept versions cannot be read")).ok()
+/// The store, and what it holds for good for an item.
+struct Stored {
+    store: Arc<ChunkStore>,
+    id: CollectionId,
+    /// Only asked for when everything is there, which it seldom is.
+    lasting: Option<Lasting>,
+}
+
+impl Stored {
+    fn open(engine: &Inner, id: CollectionId) -> Option<Self> {
+        // Without the store only the folder's own content counts.
+        let store = engine.store().map_err(|error| tracing::warn!(%error, "kept versions cannot be read")).ok()?;
+        Some(Self { store, id, lasting: None })
+    }
+
+    /// Those of `lacking` that are not here, and whether all others stay.
+    fn compare(&mut self, lacking: Vec<BlobRef>) -> Result<(Vec<BlobRef>, bool)> {
+        if lacking.is_empty() {
+            return Ok((lacking, true));
+        }
+        let missing = self.store.missing(lacking.clone())?;
+        if !missing.is_empty() {
+            return Ok((missing, false));
+        }
+        let lasting = match &mut self.lasting {
+            Some(lasting) => lasting,
+            none => none.insert(self.store.lasting(self.id)?),
+        };
+        Ok((missing, self.store.passing(lasting, lacking)?.is_empty()))
+    }
 }
 
 fn compare(
     start: &Manifest,
     target: &Manifest,
     present: &HashSet<ContentHash>,
-    store: Option<&(Arc<ChunkStore>, Lasting)>,
+    store: Option<&mut Stored>,
 ) -> Result<Measured> {
     let mut seen = HashSet::new();
     let chunks = target.files.iter().flat_map(|file| &file.chunks);
@@ -313,11 +346,7 @@ fn compare(
         lacking.retain(|blob| needed.contains(blob));
     }
     let (missing, complete) = match store {
-        Some((store, lasting)) => {
-            let missing = store.missing(lacking.clone())?;
-            let complete = missing.is_empty() && store.passing(lasting, lacking)?.is_empty();
-            (missing, complete)
-        }
+        Some(store) => store.compare(lacking)?,
         None => {
             let complete = lacking.is_empty();
             (lacking, complete)

@@ -15,8 +15,8 @@ use udm_integrations::{FolderWatcher, WatchEvent};
 
 use super::memory::OnDisk;
 use super::{ItemRecord, applied, content_changed, lookup, needs_recovery, notes, records, scan};
-use crate::Inner;
 use crate::jobs::{self, Task};
+use crate::{Inner, keeping};
 
 /// Starts watching every item and compares each with what was installed.
 pub(crate) fn start(engine: &Arc<Inner>) -> Result<()> {
@@ -179,6 +179,10 @@ pub(super) fn set_on_disk(engine: &Inner, item: &ItemRecord, now: OnDisk) {
         notes::set_changed(engine, item.installation.id, applied, now != OnDisk::Installed);
     }
     content_changed(engine, item.id());
+    if now == OnDisk::Installed {
+        // A safety copy may have stopped at what was different.
+        keeping::copy::recorded(engine, item.id());
+    }
 }
 
 /// What the folder holds as far as is known, at first from the last run.

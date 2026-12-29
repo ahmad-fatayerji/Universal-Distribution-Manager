@@ -47,7 +47,7 @@ fn run(cli: Cli) -> Result<report::Report, Failed> {
     let session = Session::new(engine.clone(), cli.json);
     let result = session.wait_for_earlier_work().and_then(|()| {
         let report = commands::run(&session, cli.command)?;
-        session.finish_copies()?;
+        commands::finish_copies(&session)?;
         Ok(report)
     });
     engine.close();

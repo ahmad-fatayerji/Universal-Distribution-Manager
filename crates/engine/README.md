@@ -160,11 +160,13 @@ it there without replacing anything.
   stricter policy and unpinning only change what the next update and the next
   preview remove.
 * A version is shown as available offline when every block is in files that
-  belong to the installed version or is held in the store by a kept version, an
-  add-on or the originals behind one. The user's own files do not count, and
-  neither do blocks that nobody or only an unfinished download holds: they can go
-  at any time without anyone being asked. Until that has been looked at nothing
-  is promised; kept versions are looked at before the list is answered.
+  belong to the installed version or is held in the store for this item, by a
+  kept version, an add-on or the originals behind one (`ChunkStore::lasting`).
+  The user's own files do not count, and neither do blocks that nobody, only an
+  unfinished download or only another item holds: they can go at any time without
+  anyone being asked. Until that has been looked at nothing is promised; kept
+  versions are looked at before the list is answered, in huge folders as far as
+  two seconds allow.
 * A kept version owns the blocks that the folder does not have. Whatever makes
   blocks disappear from a folder asks `keeping` first (`history_sink`,
   `before_recording`).
@@ -179,28 +181,49 @@ it there without replacing anything.
 
 ## Safety copies
 
-`keeping/copy.rs`. The copy of the installed version is a kept version like any
-other (`Owner::Version` and a row in `kept`), and `collections.copied` says for
-which build it was last completed.
+`keeping/copy`. The copy of the installed version is a kept version like any
+other (`Owner::Version` and a row in `kept`), only that it owns all of its
+blocks. `Database::safety_copy` says which version was copied last, which one
+that replaced, and what has been gathered for the next. Two rules hold at every
+moment, also after a crash:
 
-* The row and the version's owner appear only once every block is stored.
-  Before that the blocks belong to `Owner::Transaction` of an id derived from
-  item and build, which `transactions_in_use` counts, so a restart goes on.
-* Earlier kept versions are completed first, into their own owners: what they
-  find in the folder is what a change from outside takes away.
-* The job names no folder, so the item does not show as busy. It takes the
-  folder with `jobs::hold` for one file at a time and steps back when the hold
-  is cancelled, when paused and while the launcher is updating.
-* Whatever records a state calls `copy::recorded`; `items::record::record_state`
-  does, and `settle` again. It may be called without an `Arc`: the background
-  thread starts the job.
-* While the flag is on, `settle` does not release the installed version, and
-  `candidates` protects the newest earlier one. Retention is applied when a copy
-  of a new state is complete.
-* Turned off, the complete copy is listed by the clean-up preview
-  (`removed_copies`) and a partial one counts as a download to remove.
-* The command line ends the engine with the command, so it waits for copy jobs
-  (`Session::finish_copies`) and not for those resumed at its start.
+1. A kept version that is not installed owns at least what the recorded folder
+   does not have.
+2. The version that is noted as `copied` is kept and owns all of its blocks.
+   Whatever takes some of them away first ends that (`retire_safety_copy`,
+   `forget_kept_version`).
+
+From them follows who has to do what:
+
+* Until every block is stored they belong to `Owner::Transaction` of a random id
+  in `collections.gathered_by`, which `transactions_in_use` counts.
+  `finish_safety_copy` turns that owner into the version's, lists the version and
+  notes it as copied, all at once. A new version claims what it needs before the
+  gathered blocks of the one before are released.
+* Whatever records a state calls `copy::before_recording` first, by which the
+  older versions take over what they had only in the folder, and then
+  `copy::recorded`; `items::record::record_state` does, and `settle` again. It may
+  be called without an `Arc`: the background thread starts the job.
+* Whoever takes blocks from a version that is held in full lets the others take
+  over what they need: `share` and `slim`.
+* The job names no folder, so the item does not show as busy. `making` takes the
+  disk, then the folder with `jobs::hold`, reads for at most a second and saves
+  once. It opens only files of which the store lacks blocks, and reads only
+  those. It steps back when the hold is cancelled, when paused, while the
+  launcher is updating and while the only files left are locked.
+* A run has a serial number. One that was replaced or turned off meanwhile finds
+  that out with its next step and changes nothing. Whether something was recorded
+  since is asked in the same breath in which a run ends.
+* While the option is on, `candidates` protects the version that the installed one
+  replaced. Retention is applied when a copy of another version is finished, and
+  never by turning the option on.
+* Turned off, what is left is listed by the clean-up preview (`removed_copies`),
+  finished or not. A pin on the installed version stays, for when this app
+  replaces it.
+* Off, it costs a look at one row of the database when something is recorded or
+  shown.
+* The command line ends the engine with the command, so it waits for the copy of
+  what the command recorded (`commands::finish_copies`) and for no other.
 
 ## Sharing
 

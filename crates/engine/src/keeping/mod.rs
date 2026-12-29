@@ -16,7 +16,7 @@
 //! enabled add-ons are never removed here.
 //!
 //! With a safety copy ([`copy`]) the installed version is held in full as well,
-//! and the version before it stays whatever the policy says.
+//! and the one that it replaced stays whatever the policy says.
 
 mod cleanup;
 pub(crate) mod copy;
@@ -37,9 +37,9 @@ use udm_manifest::FolderBlobs;
 use udm_storage::retention::{Candidate, RetentionPolicy, cost_order, decide};
 use udm_storage::{KeptVersion, Owner, OwnerSink, chunk_set};
 
-use crate::Inner;
 use crate::items::{self, ItemRecord, retention_from_api};
 use crate::jobs::{self, Task};
+use crate::{Inner, versions};
 
 pub(crate) use cleanup::{clean_up, free_space, preview_cleanup, remove_kept_version};
 pub(crate) use overview::storage_overview;
@@ -61,7 +61,7 @@ pub(crate) fn on_open(engine: &Arc<Inner>) -> Result<()> {
     if engine.config.background {
         engine.jobs.background.submit(Task::FreeSpace);
     }
-    copy::on_open(engine)
+    copy::look_at_all(engine)
 }
 
 /// Changes what happens after the next update and what clean-up suggests.
@@ -88,11 +88,13 @@ pub(crate) fn set_version_pinned(engine: &Arc<Inner>, id: CollectionId, build: B
     } else {
         None
     };
+    if pinned && versions::is_lost(engine, &item, build) {
+        return Err(Error::new(ErrorKind::NotPossible, "files of this version are gone, so it cannot be kept"));
+    }
     engine.db.batch(|| {
         let current = items::find(engine, id)?.installation.base_build == Some(build);
         // What a safety copy holds of the installed version is not the pin's.
-        let copy = engine.db.safety_copy(id)?;
-        let copied = copy.copied == Some(build);
+        let copied = engine.db.safety_copy(id)?.copied == Some(build);
         let kept = engine.db.kept_versions(id)?.iter().any(|kept| kept.build == build);
         match (kept || current, pinned) {
             (true, false) if current && !copied => engine.db.forget_kept_version(id, build),
@@ -271,7 +273,6 @@ pub(crate) fn settle(
     let store = engine.store()?;
     let folder = InFolder::new(&applied);
     let current = base.build_id();
-    let copying = engine.db.safety_copy(id)?.keep;
     let previous = previous.filter(|build| *build != current);
 
     // New owners first, so that at no moment a block is without one.
@@ -320,9 +321,9 @@ pub(crate) fn settle(
         }
     }
     // The folder, or what was just set aside for its add-ons, has all of it.
-    // Only a pinned version stays on the list, for when it is replaced.
-    // With a safety copy it stays: the folder can change without this app.
-    if !copying {
+    // Only a pinned version stays on the list, for when it is replaced. A
+    // safety copy of it stays as well: the folder can change without this app.
+    if engine.db.safety_copy(id)?.copied != Some(current) {
         if engine.db.kept_versions(id)?.iter().any(|kept| kept.build == current && kept.pinned) {
             store.release_owner(Owner::Version { collection: id, build: current })?;
         } else {
@@ -365,12 +366,13 @@ fn candidates(
             bytes: 0,
         });
     }
-    // With a safety copy the version before the installed one always stays:
-    // going back to it is what the copy is for.
-    if engine.db.safety_copy(id)?.keep
-        && let Some(before) = candidates.iter_mut().filter(|c| !c.current).max_by_key(|c| c.installed)
-    {
-        before.pinned = true;
+    // Going back to the version that the installed one replaced is what a safety
+    // copy is for. Until the installed one has been copied, that is the last one
+    // that was.
+    let copy = engine.db.safety_copy(id)?;
+    let previous = copy.copied.filter(|copied| Some(*copied) != current).or(copy.before).filter(|_| copy.keep);
+    for candidate in candidates.iter_mut().filter(|candidate| Some(candidate.build) == previous) {
+        candidate.pinned = true;
     }
     if matches!(item.collection.retention, RetentionPolicy::Budget { .. }) {
         cost_order(&mut candidates);
@@ -398,7 +400,7 @@ fn forget_unpinned(engine: &Inner, id: CollectionId, builds: &[BuildId]) -> Resu
 /// The file list of an item is about to change without an update: a scan found
 /// other content or follows other rules. Files that are only no longer tracked
 /// have not gone anywhere, so what kept versions relied on finding in them is
-/// saved now.
+/// saved now. What other files had is saved only if there is a safety copy.
 pub(crate) fn before_recording(
     engine: &Inner,
     item: &ItemRecord,
@@ -409,6 +411,7 @@ pub(crate) fn before_recording(
     if engine.db.kept_versions(item.id())?.is_empty() {
         return Ok(());
     }
+    copy::before_recording(engine, item, found)?;
     // A file that was changed no longer has its old blocks; what is left of
     // them was found by the scan.
     let untracked = installed.files.iter().filter(|file| found.file(&file.path).is_none()).cloned().collect();

@@ -2,18 +2,16 @@
 
 use std::collections::{HashMap, HashSet};
 
-use rusqlite::Connection;
+use rusqlite::{Connection, params};
 use udm_core::{BlobRef, BuildId, CollectionId, ContentHash, Error, ErrorKind, Manifest, PackageId, Result};
 
 use super::index::Lengths;
-use super::owners::{CACHE, PACKAGE, PROFILE_ORIGINALS, TRANSACTION, VERSION, owned, row_id};
+use super::owners::{CACHE, Listed, PACKAGE, PROFILE_ORIGINALS, TRANSACTION, VERSION, owned, row_id};
 use super::refs::IdSet;
 use super::{ChunkStore, Owner, find, pack};
 use crate::repo::rows;
 
-/// The chunks that stay until somebody decides otherwise: those of kept
-/// versions, add-ons and the original files behind them. See
-/// [`ChunkStore::lasting`].
+/// What a collection holds for good, see [`ChunkStore::lasting`].
 pub struct Lasting(IdSet);
 
 /// Space one kept version takes.
@@ -172,22 +170,31 @@ impl ChunkStore {
     }
 
     /// What releasing all of these owners would free on disk, given that chunks
-    /// may be shared among them and with others.
-    pub fn freed_by_releasing(&self, owners: &[Owner]) -> Result<u64> {
+    /// may be shared among them and with others, and that those in `needed` stay.
+    pub fn freed_by_releasing(&self, owners: &[Owner], needed: &[BlobRef]) -> Result<u64> {
         self.db.read(|c| {
             let ids = owners.iter().map(|owner| row_id(c, *owner)).collect::<Result<Vec<_>>>()?;
             let going: HashSet<i64> = ids.into_iter().flatten().collect();
-            let mut needed = IdSet::default();
-            for owner in OwnerRow::all(c)?.iter().filter(|o| !going.contains(&o.id)) {
-                owned(c, owner.id, |chunk| {
-                    needed.insert(chunk.id);
-                })?;
-            }
+            let mut staying = Listed::default();
+            staying.update_without(c, owners, needed)?;
             let mut freed = 0;
             for owner in going {
-                owned(c, owner, |chunk| freed += if needed.insert(chunk.id) { u64::from(chunk.stored) } else { 0 })?;
+                owned(c, owner, |chunk| {
+                    freed += if staying.ids.insert(chunk.id) { u64::from(chunk.stored) } else { 0 };
+                })?;
             }
             Ok(freed)
+        })
+    }
+
+    /// What an owner has on disk, shared with others or not.
+    pub fn owned_bytes(&self, owner: Owner) -> Result<u64> {
+        self.db.read(|c| {
+            let mut bytes = 0;
+            if let Some(owner) = row_id(c, owner)? {
+                owned(c, owner, |chunk| bytes += u64::from(chunk.stored))?;
+            }
+            Ok(bytes)
         })
     }
 
@@ -221,13 +228,17 @@ impl ChunkStore {
         Ok(if missing.is_empty() { Vec::new() } else { chunks.filter(|blob| missing.remove(blob)).collect() })
     }
 
-    /// Who holds what for good, to be asked with [`ChunkStore::passing`]. It
-    /// reads every list of those owners, so ask once for many questions.
-    pub fn lasting(&self) -> Result<Lasting> {
+    /// The chunks that stay until somebody decides something about this very
+    /// collection: those of its kept versions, its add-ons and the original
+    /// files behind them. What only another collection keeps goes when that one
+    /// no longer needs it. For [`ChunkStore::passing`]; it reads every list of
+    /// those owners, so ask once for many questions.
+    pub fn lasting(&self, collection: CollectionId) -> Result<Lasting> {
         self.db.read(|c| {
             let mut ids = IdSet::default();
-            let query = "SELECT id FROM owners WHERE kind IN (?1, ?2, ?3)";
-            for owner in rows(c, query, [VERSION, PACKAGE, PROFILE_ORIGINALS], |r| r.get(0))? {
+            let query = "SELECT id FROM owners WHERE collection = ?1 AND kind IN (?2, ?3, ?4)";
+            let wanted = params![collection.0.as_bytes(), VERSION, PACKAGE, PROFILE_ORIGINALS];
+            for owner in rows(c, query, wanted, |r| r.get(0))? {
                 owned(c, owner, |chunk| _ = ids.insert(chunk.id))?;
             }
             Ok(Lasting(ids))
@@ -260,26 +271,26 @@ impl ChunkStore {
         wanted.sort_unstable();
         wanted.dedup();
         let mut missing = Vec::new();
-        // With each, where the index had it when the packs did not show it.
-        let mut doubtful: Vec<(BlobRef, Option<(u32, u64)>)> = wanted.into_iter().map(|blob| (blob, None)).collect();
-        while !doubtful.is_empty() {
+        // Where the index has those that the packs do not show. That is not yet
+        // a loss: a collection may have moved one since the packs were listed.
+        let mut doubtful: HashMap<BlobRef, (u32, u64)> = HashMap::new();
+        while !wanted.is_empty() {
             // What is really there now, not what was there at the start.
             let lengths = Lengths::of(&pack::list(&self.folder())?);
             self.reached("packs listed")?;
-            doubtful = self.db.read(|c| {
+            wanted = self.db.read(|c| {
                 let mut again = Vec::new();
-                for &(blob, before) in &doubtful {
+                for blob in wanted {
                     match find(c, &blob.hash)?.filter(|f| !f.bad && f.record.len == blob.len) {
                         None => missing.push(blob),
                         Some(found) if lengths.holds(&found.record) => {}
                         Some(found) => {
-                            // A collection may have moved it since the packs
-                            // were listed. Only a place that stays is lost.
                             let at = (found.record.pack, found.record.start);
-                            if before == Some(at) {
+                            // Lost, if it is still said to be where it is not.
+                            if doubtful.insert(blob, at) == Some(at) {
                                 missing.push(blob);
                             } else {
-                                again.push((blob, Some(at)));
+                                again.push(blob);
                             }
                         }
                     }

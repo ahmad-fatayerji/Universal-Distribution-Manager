@@ -1,14 +1,19 @@
 //! Kept versions, space and cleaning up.
 
+use std::time::{Duration, Instant};
+
 use serde_json::{Value, json};
-use udm_api::{CopyBehind, CopyState, JobOutcome, RetentionPolicy, VersionLabel, format};
-use udm_core::{Error, ErrorKind};
+use udm_api::{CopyBehind, CopyState, JobInfo, JobKind, JobOutcome, RetentionPolicy, VersionLabel, format};
+use udm_core::{CollectionId, Error, ErrorKind};
 
 use super::words::table;
 use crate::args::Toggle;
 use crate::find;
-use crate::report::{Failed, Report, exit};
-use crate::session::Session;
+use crate::report::{Failed, Report, exit, tell};
+use crate::session::{POLL, ProgressLine, Session};
+
+/// How often it is asked what the copy waits for while it is being made.
+const ASK_AGAIN: Duration = Duration::from_secs(1);
 
 /// `512`, `20GB`, `1.5 TB`.
 pub(super) fn parse_size(text: &str) -> Option<u64> {
@@ -68,24 +73,24 @@ fn copy_words(state: &CopyState) -> String {
         Some(version) => format!(" {} can be restored.", version.title()),
         None => " No version can be restored from it yet.".to_owned(),
     };
+    let going_on = "\"keep ITEM --copy on\" goes on with it";
     match state {
         CopyState::Off => "No safety copy.".into(),
         CopyState::Complete(version) => format!("Safety copy complete: {} can be restored.", version.title()),
-        CopyState::Making { done_bytes, total_bytes, complete } => format!(
-            "Making the safety copy: {} of {}.{}",
-            format::bytes(*done_bytes),
-            format::bytes(*total_bytes),
-            can(complete)
-        ),
+        CopyState::Making { complete, .. } => {
+            format!("The safety copy is not finished; {going_on}.{}", can(complete))
+        }
         CopyState::Behind { complete, why } => {
             let why = match why {
                 CopyBehind::FolderChanged => "the files changed; \"scan\" records them and copies them".into(),
-                CopyBehind::LauncherUpdating => "waiting until the launcher has finished".into(),
+                CopyBehind::LauncherUpdating => format!("the launcher is changing the files; {going_on} afterwards"),
+                CopyBehind::FileInUse => format!("another program is using a file; {going_on} afterwards"),
+                CopyBehind::NotConnected => "a drive is not connected".into(),
                 CopyBehind::NotEnoughSpace { needed, free } => {
                     format!("it needs {} and {} are free", format::bytes(*needed), format::bytes(*free))
                 }
-                CopyBehind::NotMade => "it has not been made".into(),
-                CopyBehind::Failed => "making it failed".into(),
+                CopyBehind::NotMade => format!("it has not been finished; {going_on}"),
+                CopyBehind::Failed => format!("making it failed; {going_on}"),
             };
             format!("The safety copy is not up to date: {why}.{}", can(complete))
         }
@@ -100,6 +105,48 @@ fn copy_json(state: &CopyState) -> Value {
         CopyState::Behind { complete, .. } => ("behind", complete.as_ref()),
     };
     json!({ "state": word, "canRestore": complete.map(|version| version.title().to_owned()) })
+}
+
+/// Waits for the safety copy of an item, because the task ends with this
+/// program: until it is complete, waits for something itself or cannot be made.
+/// Ctrl+C leaves the rest for another time; what is stored by then stays.
+fn finish_copy(session: &Session, id: CollectionId) -> Result<CopyState, Failed> {
+    let mut line = ProgressLine::default();
+    let state = loop {
+        let state = session.backend.item(id)?.copy;
+        if !matches!(state, CopyState::Making { .. }) || udm_platform::interrupted() {
+            break state;
+        }
+        // Asking for the whole item can take longer than a look at the task.
+        let until = Instant::now() + ASK_AGAIN;
+        while Instant::now() < until && !udm_platform::interrupted() {
+            let jobs = session.backend.jobs()?;
+            let making = |job: &&JobInfo| job.kind == JobKind::KeepCopy && job.collection == Some(id);
+            let Some(job) = jobs.iter().filter(making).find(|job| job.state.is_active()) else { break };
+            line.show(session, job);
+            std::thread::sleep(POLL);
+        }
+        // What was just recorded is taken up a moment later.
+        std::thread::sleep(POLL);
+    };
+    line.clear();
+    Ok(state)
+}
+
+/// The safety copies of what a command has recorded. One that cannot be made
+/// does not make the command fail: that has done what it was asked to.
+pub fn finish_copies(session: &Session) -> Result<(), Failed> {
+    for id in session.take_recorded() {
+        // It may be known under another id by now, or not at all.
+        let Ok(detail) = session.backend.item(id) else { continue };
+        if detail.copy != CopyState::Off {
+            let state = finish_copy(session, id)?;
+            if !matches!(state, CopyState::Complete(_)) {
+                tell(&format!("{}: {}", detail.item.name, copy_words(&state)));
+            }
+        }
+    }
+    Ok(())
 }
 
 pub fn keep(session: &Session, item: &str, policy: Option<&str>, copy: Option<Toggle>) -> Result<Report, Failed> {
@@ -121,7 +168,7 @@ pub fn keep(session: &Session, item: &str, policy: Option<&str>, copy: Option<To
                 needs.folder.display(),
                 format::bytes(needs.free_bytes)
             ));
-            session.finish_copies()?;
+            finish_copy(session, item.id)?;
         }
         Some(Toggle::Off) => {
             session.backend.set_keep_copy(item.id, false)?;

@@ -3,6 +3,7 @@
 mod support;
 
 use std::fs;
+use std::os::windows::fs::OpenOptionsExt as _;
 use std::process::Stdio;
 
 use serde_json::Value;
@@ -100,6 +101,21 @@ fn a_copy_lets_one_go_back_after_another_program_changed_the_files() {
     computer.ok(&["keep", "Game", "--copy", "off"]);
     let shown = computer.expect(5, &["clean-up", "Game"]);
     assert_eq!(shown["removedCopies"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn no_command_waits_for_a_copy_that_waits_for_another_program() {
+    let temp = tempfile::tempdir().unwrap();
+    let computer = Computer::new(temp.path().join("data"));
+    let game = temp.path().join("Game");
+    folder(&game, &old_version());
+    computer.ok(&["add", text(&game), "--name", "Game"]);
+    let running = fs::OpenOptions::new().read(true).share_mode(0).open(game.join("app.exe")).unwrap();
+    assert_eq!(computer.ok(&["keep", "Game", "--copy", "on"])["copy"]["state"], "behind");
+    computer.ok(&["versions", "Game"]);
+    computer.ok(&["version", "pin", "Game", "current"]);
+    drop(running);
+    assert_eq!(computer.ok(&["keep", "Game", "--copy", "on"])["copy"]["state"], "complete");
 }
 
 fn find(computer: &Computer, number: &str) -> Value {

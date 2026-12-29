@@ -19,8 +19,8 @@ compile_error!("udm-platform is only implemented for Windows");
 mod interrupt;
 pub use interrupt::{catch_interrupts, interrupted};
 pub use sys::{
-    FileStamp, file_stamp, free_space, is_link, keeps_order, local_offset_seconds, move_new, processes_using,
-    replace_file, run_in_background, same_volume, seek_penalty, set_read_only, volume_size, write_out,
+    FileStamp, file_stamp, free_space, in_background, is_link, keeps_order, local_offset_seconds, lower_priority,
+    move_new, processes_using, replace_file, same_volume, seek_penalty, set_read_only, volume_size, write_out,
 };
 
 /// A folder that files may be read from and written to, and nothing outside it.
@@ -196,6 +196,30 @@ mod tests {
             String::from_utf8(output.stdout).unwrap().lines().map(|line| line.trim().parse().unwrap()).collect();
         assert_eq!(moments.map(local_offset_seconds).to_vec(), expected);
         assert_eq!([i64::MIN, i64::MAX].map(local_offset_seconds), [0, 0]);
+    }
+
+    #[test]
+    fn work_in_the_background_ends_with_what_it_was_for() {
+        use windows::Win32::System::Threading::*;
+        // It cannot be begun twice, which is the only way to ask.
+        let is_background = || unsafe {
+            let begun = SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN).is_ok();
+            if begun {
+                SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_END).unwrap();
+            }
+            !begun
+        };
+        std::thread::spawn(move || {
+            lower_priority();
+            assert!(!is_background());
+            let nested = in_background(|| [is_background(), in_background(is_background), is_background()]);
+            assert_eq!((nested, is_background()), ([true; 3], false));
+            assert!(std::panic::catch_unwind(|| in_background(|| panic!("on purpose"))).is_err());
+            assert!(!is_background());
+            assert_eq!(unsafe { GetThreadPriority(GetCurrentThread()) }, THREAD_PRIORITY_BELOW_NORMAL.0);
+        })
+        .join()
+        .unwrap();
     }
 
     /// Junctions need no special privilege, unlike symbolic links.

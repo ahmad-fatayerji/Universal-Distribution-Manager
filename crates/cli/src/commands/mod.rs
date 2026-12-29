@@ -13,6 +13,8 @@ use crate::args::{Command, ShareCommand};
 use crate::report::{Failed, Report};
 use crate::session::Session;
 
+pub use storage::finish_copies;
+
 pub fn run(session: &Session, command: Command) -> Result<Report, Failed> {
     match command {
         Command::List => library::list(session),

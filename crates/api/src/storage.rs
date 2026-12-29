@@ -32,7 +32,7 @@ pub enum CopyState {
     },
     /// All of the installed version is stored.
     Complete(VersionLabel),
-    /// Something of what the folder holds is not stored.
+    /// Something of what the folder holds is not stored, or cannot be got at.
     Behind { complete: Option<VersionLabel>, why: CopyBehind },
 }
 
@@ -44,6 +44,12 @@ pub enum CopyBehind {
     FolderChanged,
     /// Waiting for the launcher to finish changing the folder.
     LauncherUpdating,
+    /// Waiting for another program to let go of a file, for example a game that
+    /// is running.
+    FileInUse,
+    /// The drive with the folder or with the kept versions is not there. It goes
+    /// on by itself when it is.
+    NotConnected,
     NotEnoughSpace {
         needed: u64,
         free: u64,
@@ -86,8 +92,9 @@ pub struct ItemStorage {
     /// Size on disk of what kept versions and profiles add.
     pub history_bytes: u64,
     pub profile_bytes: u64,
-    /// The part of `history_bytes` that the installed version takes, which is
-    /// stored for a safety copy.
+    /// What the safety copy takes, also one that is not finished. It shares most
+    /// of that with the kept versions: a finished one is counted in
+    /// `history_bytes` too.
     pub copy_bytes: u64,
     /// What the kept versions would take as full copies.
     pub logical_history_bytes: u64,

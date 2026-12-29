@@ -183,6 +183,14 @@ fn by_interest(offers: &[(BuildId, Vec<Offer>)], kept: &[KeptVersion], known: &[
     builds.filter(|build| seen.insert(*build)).collect()
 }
 
+/// Whether files of a version are known to be neither in the folder nor stored.
+/// Then no pin can keep it.
+pub(crate) fn is_lost(engine: &Inner, item: &ItemRecord, build: BuildId) -> bool {
+    let from = measure::folder_content(engine, Some(item));
+    item.installation.base_build != Some(build)
+        && matches!(measure::known(engine, item.id(), from, build), Known::Measured(measured) if !measured.complete)
+}
+
 /// Every known version of an item, one per distinct content, newest first where
 /// the order is known and otherwise by the date shown. Works for shared items
 /// without a folder here.

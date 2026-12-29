@@ -357,6 +357,9 @@ fn what_can_be_collected_at_any_moment_is_not_shown_as_available() {
     let transaction = TransactionId::new();
     store.add_owner_blobs(Owner::Transaction(transaction), &chunks).unwrap();
     assert_eq!(availability(), Availability::Unavailable);
+    // Kept for another item, which knows nothing of this one.
+    store.add_owner_blobs(Owner::Version { collection: CollectionId::new(), build: other }, &chunks).unwrap();
+    assert_eq!(availability(), Availability::Unavailable);
     store.add_owner_blobs(Owner::Version { collection: id, build: builds[0] }, &chunks).unwrap();
     assert_eq!(availability(), Availability::Offline);
 }
