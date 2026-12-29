@@ -82,6 +82,10 @@ pub fn start(
         match instances.send(folder, &message) {
             Ok(()) => return Startup::HandedOver,
             Err(error) if Instant::now() >= until => {
+                // That it did not answer can mean that it has closed.
+                if let Ok(Some(listener)) = instances.claim(folder) {
+                    return Startup::First(listener);
+                }
                 let detail = format!("another copy of the app is running and did not answer: {error}");
                 return Startup::Refused(Error::new(ErrorKind::Busy, detail));
             }
@@ -229,8 +233,12 @@ mod tests {
     fn a_start_while_the_first_one_closes_takes_its_place() {
         let memory = Memory::default();
         let _closing = start_at(&memory, "D:/data", None);
-        memory.closing.set(3);
-        assert!(matches!(start_at(&memory, "D:/data", None), Startup::First(_)));
+        // After several attempts, and also if it was gone by the last one.
+        for (attempts, patience) in [(3, Duration::from_secs(60)), (1, Duration::ZERO)] {
+            memory.closing.set(attempts);
+            let next = start(&memory, Path::new("D:/data"), None, false, patience);
+            assert!(matches!(next, Startup::First(_)), "{attempts}");
+        }
     }
 
     #[test]

@@ -161,13 +161,14 @@ fn details_line(live: &LiveProgress) -> String {
 
 /// What an install actually saved; nothing to say without a download.
 fn saving_line(summary: &InstallSummary) -> Option<String> {
-    (summary.downloaded_bytes > 0).then(|| {
-        format!(
-            "{} downloaded instead of {}",
-            format::bytes(summary.downloaded_bytes),
-            format::bytes(summary.full_size)
-        )
-    })
+    let downloaded = format::bytes(summary.downloaded_bytes);
+    // An original can take more than what changes, which is all that counts as
+    // the size of a change of add-ons.
+    match format::saved_percent(summary.downloaded_bytes, summary.full_size) {
+        _ if summary.downloaded_bytes == 0 => None,
+        Some(_) => Some(format!("{downloaded} downloaded instead of {}", format::bytes(summary.full_size))),
+        None => Some(format!("{downloaded} downloaded")),
+    }
 }
 
 /// A sentence with a small glyph, for how something ended.
@@ -291,6 +292,8 @@ mod tests {
     fn a_saving_is_said_only_for_what_was_downloaded() {
         let mut summary = InstallSummary { downloaded_bytes: 1, full_size: 2048, ..InstallSummary::default() };
         assert_eq!(saving_line(&summary).as_deref(), Some("1 B downloaded instead of 2.0 KB"));
+        summary.full_size = 0;
+        assert_eq!(saving_line(&summary).as_deref(), Some("1 B downloaded"));
         summary.downloaded_bytes = 0;
         assert_eq!(saving_line(&summary), None);
     }

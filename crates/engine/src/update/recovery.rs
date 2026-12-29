@@ -8,15 +8,15 @@ use std::sync::Arc;
 use parking_lot::Mutex;
 use udm_api::{InterruptedUpdate, JobId, JobKind, JobOutcome, PeerRef, RecoveryAction};
 use udm_core::{
-    BlobRef, BlobSink, BlobSource, CollectionId, ContentHash, Error, ErrorKind, Manifest, OpContext, Phase, RelPath,
-    Result, TransactionId,
+    BlobRef, BlobSink, BlobSource, CollectionId, ContentHash, Error, ErrorKind, Manifest, OpContext, Phase, Result,
+    TransactionId,
 };
 use udm_patch::PatchFile;
 use udm_storage::{Owner, chunk_set};
-use udm_transactions::{Interrupted, InterruptedStage, interrupted};
+use udm_transactions::{Interrupted, InterruptedStage, interrupted, managed_base};
 
 use super::install::{self, Done};
-use super::intent::{self, Outside, Pending, Stage};
+use super::intent::{self, Outside, Pending, Stage, Witness};
 use super::sources::{self, Sources};
 use crate::items::{self, ItemRecord, notes};
 use crate::jobs::{self, DiskPermit, JobContext, JobSpec, Step, Task};
@@ -83,40 +83,36 @@ pub(crate) fn settle_pending(engine: &Arc<Inner>, id: CollectionId, job: &JobCon
     Ok(())
 }
 
-/// The version of an update and what it gives with the add-ons. They are stored
-/// together with the intent; without them it cannot be written down.
-fn file_lists(engine: &Inner, item: &ItemRecord, pending: &Pending) -> Result<Option<(Arc<Manifest>, Arc<Manifest>)>> {
-    let base = items::manifest(engine, item, pending.base)?;
-    let lists = base.zip(items::manifest(engine, item, pending.intent.applied)?);
-    if lists.is_none() {
-        tracing::warn!("the file list of an interrupted update is missing");
-    }
-    Ok(lists)
+/// What an update brings, see [`items::record::NewState`].
+struct Lists {
+    base: Arc<Manifest>,
+    applied: Arc<Manifest>,
+    given: Arc<Manifest>,
 }
 
-/// Whether a transaction from `before` to `after` came to its end. It changes
-/// all of its files or none, so most of them tell, even if somebody has changed
-/// a few since.
-fn has_finished(before: Option<&Manifest>, after: &Manifest, found: &Manifest) -> bool {
-    let hash = |list: &Manifest, path: &RelPath| list.file(path).map(|file| file.hash);
-    let mut votes = (0u64, 0u64);
-    let mut count = |path: &RelPath, old: Option<ContentHash>, new: Option<ContentHash>| {
-        let now = hash(found, path);
-        if old != new {
-            votes.0 += u64::from(now == new);
-            votes.1 += u64::from(now == old);
-        }
+/// They are stored together with the intent; without them it cannot be written
+/// down.
+fn file_lists(engine: &Inner, item: &ItemRecord, pending: &Pending) -> Result<Option<Lists>> {
+    let base = items::manifest(engine, item, pending.base)?;
+    let applied = items::manifest(engine, item, pending.intent.applied)?;
+    let given = items::manifest(engine, item, pending.intent.given)?;
+    let (Some(base), Some(applied), Some(given)) = (base, applied, given) else {
+        tracing::warn!("the file list of an interrupted update is missing");
+        return Ok(None);
     };
-    for file in &after.files {
-        count(&file.path, before.and_then(|before| hash(before, &file.path)), Some(file.hash));
-    }
-    for file in before.iter().flat_map(|before| &before.files) {
-        if after.file(&file.path).is_none() {
-            count(&file.path, Some(file.hash), None);
-        }
-    }
+    Ok(Some(Lists { base, applied, given }))
+}
+
+/// Whether a transaction came to its end. It changes all of its files or none,
+/// so most of them tell, even if somebody has changed a few since. Only files
+/// that it changes are asked: all others, such as what a game has written, are
+/// the same on both sides.
+fn has_finished(witnesses: &[Witness], found: &Manifest) -> bool {
+    let now = |witness: &Witness| found.file(&witness.path).map(|file| file.hash);
+    let new = witnesses.iter().filter(|witness| now(witness) == witness.after).count();
+    let old = witnesses.iter().filter(|witness| now(witness) == witness.before).count();
     // Without any difference it does not matter.
-    votes.0 >= votes.1
+    new >= old
 }
 
 /// The transaction has ended without a journal: it either finished, and is
@@ -126,7 +122,7 @@ fn settle(engine: &Arc<Inner>, item: &ItemRecord, pending: &Pending, job: &JobCo
     let installation = &item.installation;
     let recorded = (installation.base_build, installation.applied_build, installation.active_profile);
     let wanted = (Some(pending.base), Some(pending.intent.applied), pending.intent.profile);
-    let Some((base, applied)) = file_lists(engine, item, pending)? else {
+    let Some(Lists { base, applied, given }) = file_lists(engine, item, pending)? else {
         // What the folder holds is found by comparing.
         intent::discard(engine, pending.transaction);
         engine.jobs.background.submit(Task::Compare(id));
@@ -142,15 +138,16 @@ fn settle(engine: &Arc<Inner>, item: &ItemRecord, pending: &Pending, job: &JobCo
     } else {
         Arc::new(Manifest::empty(installation.chunking))
     };
-    if recorded != wanted && !has_finished(before.as_deref(), &applied, &found) {
+    if recorded != wanted && !has_finished(&pending.intent.witnesses, &found) {
         intent::remove_made(item.root(), pending.intent.made_folder.as_deref());
         intent::step_back(engine, id, pending.transaction, pending.base, &pending.intent);
         engine.jobs.background.submit(Task::Compare(id));
         return Ok(());
     }
     let beside = notes::beside(&found, before.as_deref(), &applied, &[]);
-    let done = Done { base, applied, beside, serving: None };
-    install::record(engine, id, pending.transaction, &pending.intent, done, job)?;
+    let folder = managed_base(&found, before.as_deref(), &applied)?;
+    let done = Done { base, applied, given, beside, serving: None };
+    install::record(engine, id, pending.transaction, &pending.intent, done, &folder, job)?;
     // Something may have been changed in the folder since.
     engine.jobs.background.submit(Task::Compare(id));
     Ok(())
@@ -430,7 +427,9 @@ fn adopt(engine: &Arc<Inner>, item: &ItemRecord, transaction: TransactionId, job
     // A first installation can have stopped before there was anything.
     if before.is_some() || items::observe::has_content(item) {
         items::scan::record(engine, id, job)?;
-        keeping::settle(engine, id, transaction, before, true)?;
+        if let Some(folder) = items::applied(engine, &items::find(engine, id)?)? {
+            keeping::settle(engine, id, transaction, before, true, &folder)?;
+        }
     }
     intent::discard(engine, transaction);
     finished(engine, id);
@@ -449,15 +448,17 @@ fn continue_item(engine: &Arc<Inner>, id: CollectionId, transaction: Transaction
     let store = engine.store()?;
     let history: Option<Arc<dyn BlobSink>> = match (&pending, &lists) {
         _ if !journal.needs_history => None,
-        (Some(pending), Some((base, applied))) => {
-            let build = items::given_build(engine, &item, pending.intent.applied);
-            let gave = items::manifest(engine, &item, build)?.unwrap_or_else(|| applied.clone());
+        (Some(pending), Some(lists)) => {
+            // Other files than the update's may not be as recorded. Only what the
+            // folder loses for good is offered to the history, so it need not
+            // know what stays.
+            let nothing = Manifest::empty(lists.applied.chunking);
             let change = keeping::Change {
                 item: &item,
                 transaction,
-                new_base: base,
-                new_applied: applied,
-                new_gave: &gave,
+                new_base: &lists.base,
+                new_applied: &nothing,
+                new_gave: &lists.given,
                 keep_previous: pending.intent.keep_previous,
             };
             keeping::history_sink(engine, &change)?
@@ -476,24 +477,25 @@ fn continue_item(engine: &Arc<Inner>, id: CollectionId, transaction: Transaction
         peers: sharing::sources(engine, id, wanted)?,
         transaction,
         sources: Sources { patch, store },
-        blocks: lists.as_ref().map(|(_, applied)| chunk_set(applied)),
+        blocks: lists.as_ref().map(|lists| chunk_set(&lists.applied)),
         job,
         disk: Mutex::new(Some(job.disk()?)),
     };
     let serving = sharing::pause_serving(engine, id);
     let report = udm_transactions::resume(item.root(), &blobs, history.as_deref(), &job.ctx)?;
-    if let Some((_, applied)) = &lists {
-        items::scan::remember_written(engine, item.root(), applied, &report.verified);
+    if let Some(lists) = &lists {
+        items::scan::remember_written(engine, item.root(), &lists.applied, &report.verified);
     }
     items::observe::job_finished(engine, Some(id));
     match (pending, lists) {
-        (Some(pending), Some((base, applied))) => {
+        (Some(pending), Some(Lists { base, applied, given })) => {
             let before = items::applied(engine, &item)?;
             let found = items::scan::read_folder(engine, &item, &job.ctx)?;
             drop(blobs);
             let beside = notes::beside(&found, before.as_deref(), &applied, &report.kept_copies);
-            let done = Done { base, applied, beside, serving: Some(serving) };
-            install::record(engine, id, transaction, &pending.intent, done, job)?;
+            let folder = managed_base(&found, before.as_deref(), &applied)?;
+            let done = Done { base, applied, given, beside, serving: Some(serving) };
+            install::record(engine, id, transaction, &pending.intent, done, &folder, job)?;
         }
         // Whatever the folder holds now is its version.
         _ => {
@@ -538,13 +540,15 @@ mod tests {
         };
         let before = list(&[("a", "1"), ("b", "1"), ("gone", "1"), ("same", "s")]);
         let after = list(&[("a", "2"), ("b", "2"), ("new", "2"), ("same", "s")]);
-        let finished = |found: &[(&str, &str)]| has_finished(Some(&before), &after, &list(found));
+        let witnesses = intent::witnesses(&before, &after);
+        let finished = |found: &[(&str, &str)]| has_finished(&witnesses, &list(found));
         assert!(finished(&[("a", "2"), ("b", "2"), ("new", "2"), ("same", "s")]));
         assert!(finished(&[("a", "mine"), ("b", "2"), ("new", "2"), ("same", "mine")]));
         assert!(finished(&[("a", "1"), ("b", "2"), ("new", "2"), ("same", "s")]), "one file was put back since");
         assert!(!finished(&[("a", "1"), ("b", "1"), ("gone", "1"), ("same", "s")]));
         assert!(!finished(&[("a", "mine"), ("b", "1"), ("gone", "1"), ("same", "s"), ("own", "x")]));
-        assert!(!has_finished(None, &after, &list(&[])), "a first installation that did not begin");
-        assert!(has_finished(Some(&after), &after, &after), "only another profile, with the same files");
+        let first = intent::witnesses(&list(&[]), &after);
+        assert!(!has_finished(&first, &list(&[])), "a first installation that did not begin");
+        assert!(has_finished(&intent::witnesses(&after, &after), &after), "only another profile, with the same files");
     }
 }

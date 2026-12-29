@@ -64,13 +64,16 @@ pub struct Installation {
     /// enabled at that moment. Settings of the active profile that would give
     /// something else have not been applied yet.
     pub applied_build: Option<BuildId>,
+    /// The base with what those add-ons gave, if that is not `applied_build`: a
+    /// program had changed files of theirs when the folder was recorded.
+    pub given_build: Option<BuildId>,
     pub last_scan: Option<i64>,
     pub last_check: Option<i64>,
 }
 
 const COLLECTION: &str = "SELECT id, name, retention, following, created FROM collections";
 const INSTALLATION: &str = "SELECT id, collection, root, scope, chunking, origin, base_build, active_profile, \
-                            applied_build, last_scan, last_check FROM installations";
+                            applied_build, last_scan, last_check, given_build FROM installations";
 
 fn collection(row: &Row) -> rusqlite::Result<Collection> {
     Ok(Collection {
@@ -86,6 +89,7 @@ fn installation(row: &Row) -> rusqlite::Result<Installation> {
     let base: Option<[u8; 32]> = row.get(6)?;
     let profile: Option<[u8; 16]> = row.get(7)?;
     let applied: Option<[u8; 32]> = row.get(8)?;
+    let given: Option<[u8; 32]> = row.get(11)?;
     Ok(Installation {
         id: id(row, 0, InstallationId)?,
         collection: id(row, 1, CollectionId)?,
@@ -98,6 +102,7 @@ fn installation(row: &Row) -> rusqlite::Result<Installation> {
         applied_build: applied.map(BuildId),
         last_scan: row.get(9)?,
         last_check: row.get(10)?,
+        given_build: given.map(BuildId),
     })
 }
 
@@ -268,7 +273,9 @@ impl Database {
                          UNION SELECT target FROM checkpoints WHERE collection = ?1 \
                          UNION SELECT base_build FROM installations WHERE collection = ?1 AND base_build NOT NULL \
                          UNION SELECT applied_build FROM installations \
-                               WHERE collection = ?1 AND applied_build NOT NULL";
+                               WHERE collection = ?1 AND applied_build NOT NULL \
+                         UNION SELECT given_build FROM installations \
+                               WHERE collection = ?1 AND given_build NOT NULL";
             let builds = rows(tx, query, [key], |r| bytes32(r, 0).map(BuildId))?;
             execute(tx, "DELETE FROM owners WHERE collection = ?1", [key])?;
             execute(tx, "DELETE FROM releases WHERE collection = ?1", [key])?;
@@ -299,7 +306,7 @@ impl Database {
             }
             execute(
                 tx,
-                "INSERT INTO installations VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12) \
+                "INSERT INTO installations VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13) \
                  ON CONFLICT(id) DO UPDATE SET root = excluded.root, root_key = excluded.root_key, \
                  scope = excluded.scope, chunking = excluded.chunking, origin = excluded.origin",
                 params![
@@ -315,6 +322,7 @@ impl Database {
                     value.applied_build.map(|b| b.0),
                     value.last_scan,
                     value.last_check,
+                    value.given_build.map(|b| b.0),
                 ],
             )
             .map(drop)
@@ -345,14 +353,16 @@ impl Database {
     }
 
     /// Records the base version, the active profile and the content they gave
-    /// together. The profile must belong to the folder's collection. The file
-    /// list of what was applied before goes, unless a version still needs it.
+    /// together, see [`Installation`]. The profile must belong to the folder's
+    /// collection. The file lists of what was applied and given before go,
+    /// unless something still needs them.
     pub fn set_installed_state(
         &self,
         wanted: InstallationId,
         base: Option<BuildId>,
         profile: Option<ProfileId>,
         applied: Option<BuildId>,
+        given: Option<BuildId>,
     ) -> Result<()> {
         let unknown = || Error::new(ErrorKind::NotFound, "this folder or profile is not known");
         let profile = profile.map(|p| p.0.into_bytes());
@@ -361,15 +371,22 @@ impl Database {
             let before = optional(tx, &query, [wanted.0.as_bytes()], installation)?.ok_or_else(unknown)?;
             let changed = execute(
                 tx,
-                "UPDATE installations SET base_build = ?2, active_profile = ?3, applied_build = ?4 \
+                "UPDATE installations SET base_build = ?2, active_profile = ?3, applied_build = ?4, \
+                 given_build = ?5 \
                  WHERE id = ?1 AND (?3 IS NULL \
                  OR EXISTS (SELECT 1 FROM profiles p WHERE p.id = ?3 AND p.collection = installations.collection))",
-                params![wanted.0.as_bytes(), base.map(|b| b.0), profile, applied.map(|b| b.0)],
+                params![
+                    wanted.0.as_bytes(),
+                    base.map(|b| b.0),
+                    profile,
+                    applied.map(|b| b.0),
+                    given.filter(|given| Some(*given) != applied).map(|b| b.0)
+                ],
             )?;
             if changed == 0 {
                 return Err(unknown());
             }
-            prune(tx, before.applied_build)
+            prune(tx, before.applied_build.into_iter().chain(before.given_build))
         })
     }
 

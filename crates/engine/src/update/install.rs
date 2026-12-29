@@ -5,6 +5,7 @@
 //! was not shown. A failed install can be tried again: it is then previewed
 //! afresh and goes on only if it would do what was shown the first time.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
@@ -13,8 +14,8 @@ use udm_api::{
     ConflictChoice, InstallRequest, InstallSummary, JobId, JobKind, JobOutcome, JobUpdate, PreviewId, UpdateSource,
 };
 use udm_core::{
-    BlobRef, BlobSource, BuildId, CollectionId, Error, ErrorKind, Manifest, PackageId, Phase, ProfileId, RelPath,
-    Result, TransactionId,
+    BlobRef, BlobSource, BuildId, CollectionId, Error, ErrorKind, FilePlan, Manifest, PackageId, Phase, ProfileId,
+    RelPath, Result, Segment, TransactionId,
 };
 use udm_storage::{ChunkStore, Owner, chunk_set};
 use udm_transactions::{Apply, ConflictPolicy, Preflight, apply, managed_base};
@@ -228,6 +229,8 @@ fn begin(engine: &Inner, prepared: &Prepared, keep_previous: bool, downloads: bo
         has_downloads: downloads,
         profile: target.profile,
         applied: target.applied.build_id(),
+        given: target.composed.build_id(),
+        witnesses: intent::witnesses(&prepared.managed, &target.files),
         previous: prepared.previous,
         keep_previous,
         patch,
@@ -258,12 +261,10 @@ fn begin(engine: &Inner, prepared: &Prepared, keep_previous: bool, downloads: bo
     // Also when nothing is missing any more: that is because it was downloaded.
     intent.has_downloads |= resumed.as_ref().is_some_and(|old| old.intent.has_downloads);
     let transaction = resumed.map_or_else(TransactionId::new, |old| old.transaction);
-    if let Some(item) = &target.item {
-        items::remember_given(engine, item, &target.applied, &target.composed)?;
-    }
     engine.db.batch(|| {
         engine.db.put_manifest(&target.base)?;
         engine.db.put_manifest(&target.applied)?;
+        engine.db.put_manifest(&target.composed)?;
         intent::save(engine, id, transaction, base, &intent)
     })?;
     Ok((transaction, intent))
@@ -274,6 +275,43 @@ fn give_up_other_downloads(engine: &Inner, id: CollectionId, kept: TransactionId
     let others = intent::of_item(engine, id).unwrap_or_default();
     for old in others.iter().filter(|old| old.transaction != kept && old.intent.stage == Stage::Fetching) {
         intent::discard(engine, old.transaction);
+    }
+}
+
+/// Damage in the store only shows when it is read, and an update stops at the
+/// first it meets. If it met any, this reads the rest of what it needs, so that
+/// the next preview names all that is gone and not one more with each attempt.
+fn find_all_damage(engine: &Inner, prepared: &Prepared, job: &JobContext) {
+    let patch = prepared.target.patch.as_ref();
+    let from_store = |blob: &BlobRef| patch.is_none_or(|patch| !patch.contains(blob));
+    let mut needed = prepared.plan.needed_blobs();
+    needed.retain(from_store);
+    let Ok(store) = engine.store() else { return };
+    if !store.missing(needed).is_ok_and(|gone| !gone.is_empty()) {
+        return;
+    }
+    let Ok(_disk) = job.disk() else { return };
+    // By file, which is about how they lie on the disk.
+    let mut read = HashSet::new();
+    for file in &prepared.plan.files {
+        let (segments, delta) = match file {
+            FilePlan::Assemble { segments, .. } => (segments.as_slice(), None),
+            FilePlan::Delta { delta, .. } => (&[][..], Some(delta)),
+            FilePlan::CopyOf { .. } => continue,
+        };
+        let blobs = segments.iter().filter_map(|segment| match segment {
+            Segment::Blob(blob) => Some(blob),
+            Segment::Local { .. } => None,
+        });
+        for blob in blobs.chain(delta).filter(|blob| from_store(blob)) {
+            if job.ctx.check().is_err() {
+                return;
+            }
+            if read.insert(blob.hash) {
+                // The store itself takes note of what is damaged.
+                let _ = store.read(blob);
+            }
+        }
     }
 }
 
@@ -331,6 +369,7 @@ pub(super) fn run(
     let applied = match update.apply(folder, &needs, &downloads, &mut intent) {
         Ok(applied) => applied,
         Err(error) => {
+            find_all_damage(engine, prepared, job);
             abandon(engine, prepared, transaction, &intent);
             return Err(error);
         }
@@ -341,16 +380,17 @@ pub(super) fn run(
             let done = Done {
                 base: target.base.clone(),
                 applied: target.applied.clone(),
+                given: target.composed.clone(),
                 beside: applied.beside,
                 serving: applied.serving,
             };
             // The files are in place. What goes wrong from here on is tried
             // again before anything else is done with the folder.
             write_down(engine, id, &intent, done, job).inspect_err(|_| recovery::settle_later(engine, item))?;
-            if let Some(now) = &applied.now {
+            if let Some(now) = applied.now {
                 items::observe::still_changed(engine, id, now)?;
             }
-            let kept = settle(engine, id, transaction, &intent).unwrap_or_else(|error| {
+            let kept = settle(engine, id, transaction, &intent, &target.files).unwrap_or_else(|error| {
                 tracing::error!(%error, "the kept versions could not be updated");
                 recovery::settle_later(engine, item);
                 false
@@ -521,6 +561,7 @@ fn after(folder: &Folder, written: &Manifest) -> Result<Manifest> {
 pub(super) struct Done {
     pub base: Arc<Manifest>,
     pub applied: Arc<Manifest>,
+    pub given: Arc<Manifest>,
     /// The user's own files in the folder.
     pub beside: Vec<RelPath>,
     /// Others get nothing from the folder until it is known what it holds.
@@ -529,7 +570,7 @@ pub(super) struct Done {
 
 /// Records the new state. Repeating it is harmless.
 fn write_down(engine: &Arc<Inner>, id: CollectionId, intent: &Intent, done: Done, job: &JobContext) -> Result<()> {
-    let Done { base, applied, beside, serving } = done;
+    let Done { base, applied, given, beside, serving } = done;
     let cut_as = base.chunking;
     // One that was deleted all the same cannot be named, and then the files are
     // at least known to be this version with something laid over it.
@@ -537,7 +578,7 @@ fn write_down(engine: &Arc<Inner>, id: CollectionId, intent: &Intent, done: Done
         Some(profile) => engine.db.profile(profile)?.map(|profile| profile.id),
         None => None,
     };
-    let state = NewState { base, profile, applied };
+    let state = NewState { base, profile, applied, given };
     record_state(engine, id, &state, Cause::Installed { beside }, || {
         for claim in &intent.claims {
             // They came with a file. That it says too much must not keep the
@@ -572,11 +613,17 @@ fn write_down(engine: &Arc<Inner>, id: CollectionId, intent: &Intent, done: Done
     Ok(())
 }
 
-/// Settles the stored blocks and only then removes the intent. Returns whether
-/// the replaced version can be restored.
-fn settle(engine: &Inner, id: CollectionId, transaction: TransactionId, intent: &Intent) -> Result<bool> {
+/// Settles the stored blocks and only then removes the intent. `folder` is what
+/// the files are now. Returns whether the replaced version can be restored.
+fn settle(
+    engine: &Inner,
+    id: CollectionId,
+    transaction: TransactionId,
+    intent: &Intent,
+    folder: &Manifest,
+) -> Result<bool> {
     let previous: Option<BuildId> = intent.previous;
-    let kept = keeping::settle(engine, id, transaction, previous, intent.keep_previous)?;
+    let kept = keeping::settle(engine, id, transaction, previous, intent.keep_previous, folder)?;
     intent::remove(engine, transaction)?;
     engine.jobs.background.submit(Task::FreeSpace);
     Ok(kept)
@@ -589,8 +636,9 @@ pub(super) fn record(
     transaction: TransactionId,
     intent: &Intent,
     done: Done,
+    folder: &Manifest,
     job: &JobContext,
 ) -> Result<bool> {
     write_down(engine, id, intent, done, job)?;
-    settle(engine, id, transaction, intent)
+    settle(engine, id, transaction, intent, folder)
 }

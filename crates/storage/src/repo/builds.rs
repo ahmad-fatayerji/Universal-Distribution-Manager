@@ -27,7 +27,8 @@ pub(super) fn prune(tx: &rusqlite::Connection, builds: impl IntoIterator<Item = 
     let unused = "NOT EXISTS (SELECT 1 FROM versions WHERE build = ?1) \
                   AND NOT EXISTS (SELECT 1 FROM kept WHERE build = ?1) \
                   AND NOT EXISTS (SELECT 1 FROM checkpoints WHERE target = ?1) \
-                  AND NOT EXISTS (SELECT 1 FROM installations WHERE base_build = ?1 OR applied_build = ?1)";
+                  AND NOT EXISTS (SELECT 1 FROM installations \
+                                  WHERE base_build = ?1 OR applied_build = ?1 OR given_build = ?1)";
     for build in builds {
         execute(tx, &format!("DELETE FROM manifests WHERE build = ?1 AND {unused}"), [build.0])?;
         execute(tx, &format!("DELETE FROM builds WHERE build = ?1 AND {unused}"), [build.0])?;

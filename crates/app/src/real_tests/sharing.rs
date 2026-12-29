@@ -10,14 +10,10 @@ use super::*;
 use crate::desktop::TrayEvent;
 use crate::nav::SettingsSection;
 
-/// An engine that others can reach, with the name they see.
+/// An engine that others can reach, with the name they see. It waits for them as
+/// long as the app does, so that a slow computer does not pass for a lost one.
 fn person(name: &str) -> TestEngine {
-    let test = TestEngine::with(|config| {
-        let network = config.network.as_mut().expect("tests set their own network");
-        network.connect_timeout = Duration::from_secs(2);
-        network.request_timeout = Duration::from_secs(10);
-        network.stall_timeout = Duration::from_secs(3);
-    });
+    let test = TestEngine::with(|_| ());
     test.engine.set_display_name(name).expect("a name");
     test
 }
@@ -237,7 +233,8 @@ async fn closing_during_a_download_asks_first_and_leaves_no_half_of_it(cx: &mut 
         let asked = Instant::now();
         click_and_go(&app, cx, "Quit UDM");
         assert!(is_gone(&app, cx), "paused: {paused}");
-        assert!(asked.elapsed() < Duration::from_secs(5), "nobody waits for the rest of the download");
+        // That would take three quarters of a minute.
+        assert!(asked.elapsed() < Duration::from_secs(20), "nobody waits for the rest of the download");
 
         ben.reopen();
         assert!(ben.engine.interrupted_updates().expect("read").is_empty(), "nothing was replaced yet");

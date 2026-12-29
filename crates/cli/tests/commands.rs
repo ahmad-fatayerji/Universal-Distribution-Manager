@@ -244,6 +244,32 @@ fn a_patch_is_made_between_versions_the_app_knows_in_both_directions() {
     assert!(!none.exists());
 }
 
+/// A game writes into its folder while add-ons are on. Switching them off is
+/// said in plain words and touches nothing of that.
+#[test]
+fn add_ons_are_switched_off_in_a_folder_that_was_played_in() {
+    let temp = tempfile::tempdir().unwrap();
+    let computer = Computer::new(temp.path().join("data"));
+    let (game, source) = (temp.path().join("Game"), temp.path().join("Mod"));
+    let played = |tree: Tree| tree.file("users/save.dat", "level 7").file("users/log.txt", "played");
+    folder(&game, &old_version().file("users/save.dat", "level 1"));
+    folder(&source, &Tree::new().file("mods/settings.ini", "fov=90"));
+    computer.ok(&["add", text(&game), "--name", "Game"]);
+    computer.ok(&["addon", "import", "Game", "--name", "Mod", "--folder", text(&source)]);
+    computer.ok(&["profile", "create", "Game", "Modded", "--addon", "Mod"]);
+    computer.ok(&["profile", "switch", "Game", "Modded", "--yes"]);
+    folder(&game, &played(Tree::new()));
+
+    let off = computer.command().args(["profile", "switch", "Game", "original", "--yes"]).output().unwrap();
+    let words = String::from_utf8(off.stdout).unwrap();
+    assert_eq!(off.status.code(), Some(0), "{words}");
+    assert!(words.contains("To download: nothing") && words.contains("Nothing had to be downloaded."), "{words}");
+    assert!(!words.contains("Conflict") && !words.contains(" 0 B"), "{words}");
+    assert_folder(&game, &played(old_version()));
+    let differs = computer.expect(9, &["check", "Game"]);
+    assert_eq!(differs["changed"], serde_json::json!(["users/save.dat"]), "{differs:#}");
+}
+
 #[test]
 fn sharing_status_works_without_sharing() {
     let temp = tempfile::tempdir().unwrap();

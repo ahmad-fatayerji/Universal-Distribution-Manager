@@ -1,10 +1,17 @@
 //! Nodes on the loopback interface with relays and public lookup off.
 //!
+//! The computer that runs the tests may be so busy that nothing moves for
+//! seconds. Nodes are therefore patient unless a test is about giving up, and
+//! what must happen first is waited for. How a download counts the time it
+//! stands still is tested in virtual time, in `stall.rs`.
+//!
 //! Each test file uses part of this.
 #![allow(dead_code)]
 
 use std::collections::{HashMap, HashSet};
+use std::io::Write;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
@@ -16,6 +23,10 @@ pub const INVITATION: &[u8] = b"let me in";
 /// A request that the other side cannot make sense of.
 pub const UNKNOWN: &[u8] = b"what is new?";
 pub const BLOB: usize = 64 * 1024;
+/// Longer than any test runs.
+pub const FOR_EVER: Duration = Duration::from_secs(3600);
+/// A test that is not done by then hangs.
+const LONGEST_TEST: Duration = Duration::from_secs(300);
 
 #[derive(Default)]
 pub struct TestHost {
@@ -70,16 +81,37 @@ pub fn settings() -> Settings {
         relays: Relays::Disabled,
         public_discovery: false,
         bind: Some("127.0.0.1:0".parse().unwrap()),
-        connect_timeout: Duration::from_secs(3),
-        request_timeout: Duration::from_secs(3),
-        stall_timeout: Duration::from_secs(2),
+        stall_timeout: FOR_EVER,
         ..Settings::default()
     }
+}
+
+/// Gives up soon. For downloads that cannot succeed: being too slow for this
+/// only makes them end the same way for another reason.
+pub fn hasty() -> Settings {
+    Settings { stall_timeout: Duration::from_secs(1), ..settings() }
 }
 
 pub struct Device {
     pub node: Node,
     pub host: Arc<TestHost>,
+    /// Dropped with the device, which tells the guard that the test went on.
+    _guard: Sender<()>,
+}
+
+/// Ends the whole program when a test still uses a device after so long, since
+/// a thread that hangs cannot be ended.
+fn guard() -> Sender<()> {
+    let (guard, dropped) = channel();
+    let test = std::thread::current().name().unwrap_or("a test").to_owned();
+    std::thread::spawn(move || {
+        if dropped.recv_timeout(LONGEST_TEST) == Err(RecvTimeoutError::Timeout) {
+            // Not with `eprintln`, whose output is kept for the end of the test.
+            let _ = writeln!(std::io::stderr(), "{test} hangs: not done after {LONGEST_TEST:?}");
+            std::process::exit(101);
+        }
+    });
+    guard
 }
 
 impl Device {
@@ -91,7 +123,7 @@ impl Device {
         let secret = random_bytes(seed, 32).try_into().unwrap();
         let host = Arc::new(TestHost::default());
         let node = Node::start(secret, settings, host.clone()).unwrap();
-        Self { node, host }
+        Self { node, host, _guard: guard() }
     }
 
     pub fn id(&self) -> DeviceId {

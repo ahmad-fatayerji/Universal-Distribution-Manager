@@ -263,8 +263,11 @@ pub(super) fn manifest(
     id: CollectionId,
     build: BuildId,
 ) -> Result<Option<Vec<u8>>> {
-    let withheld = facts(engine)?.only(device, id).is_some_and(|only| only != build);
-    if withheld || !offering(engine, id)?.has(build) {
+    // Asked again although the network has asked: an offer may have ended since,
+    // and the one version it was for must not turn into all of them.
+    let current = facts(engine)?;
+    let withheld = current.only(device, id).is_some_and(|only| only != build);
+    if withheld || !current.may_download(device, id) || !offering(engine, id)?.has(build) {
         return Ok(None);
     }
     let Some(item) = items::lookup(engine, id)? else { return Ok(None) };
@@ -273,10 +276,11 @@ pub(super) fn manifest(
 
 pub(super) fn blobs(engine: &Arc<Inner>, device: DeviceId, id: CollectionId) -> Result<Option<Arc<dyn BlobSource>>> {
     let offering = offering(engine, id)?;
-    if offering.builds.is_empty() {
+    let current = facts(engine)?;
+    if offering.builds.is_empty() || !current.may_download(device, id) {
         return Ok(None);
     }
-    let only = match facts(engine)?.only(device, id) {
+    let only = match current.only(device, id) {
         Some(build) => Some((build, offering.blocks_of(engine, id, build)?)),
         None => None,
     };

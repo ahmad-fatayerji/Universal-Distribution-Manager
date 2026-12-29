@@ -184,16 +184,20 @@ pub(super) fn note(engine: &Inner, item: &ItemRecord, found: &Manifest) -> Resul
 /// After add-ons were switched in a folder in which other files had changed:
 /// those are as they were, so the folder still is not what is recorded. `now` is
 /// what it holds.
-pub(crate) fn still_changed(engine: &Inner, id: CollectionId, now: &Manifest) -> Result<()> {
-    if let Some(item) = lookup(engine, id)? {
-        note(engine, &item, now)?;
-    }
-    Ok(())
+pub(crate) fn still_changed(engine: &Inner, id: CollectionId, now: Manifest) -> Result<()> {
+    let Some(item) = lookup(engine, id)? else { return Ok(()) };
+    // As after a scan: what can be restored and offered is told from this list.
+    let now = Arc::new(now);
+    engine.items.manifests.lock().put(now.build_id(), item.installation.chunking, now.clone());
+    note(engine, &item, &now)
 }
 
 pub(super) fn set_on_disk(engine: &Inner, item: &ItemRecord, now: OnDisk) {
     let before = on_disk(engine, item);
     if before == now {
+        if now == OnDisk::Installed {
+            keeping::copy::found_unchanged(engine, item.id());
+        }
         return;
     }
     engine.items.with(item.id(), |memory| memory.on_disk = Some(now));

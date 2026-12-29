@@ -109,17 +109,10 @@ impl Drop for Pack {
     }
 }
 
-/// The usual timeouts instead of the short ones for tests, because a disk may
-/// be busy for seconds.
-fn patient() -> Settings {
-    let usual = Settings::default();
-    Settings { request_timeout: usual.request_timeout, stall_timeout: usual.stall_timeout, ..settings() }
-}
-
 fn run(label: &str, publishers: u64, source: Arc<dyn BlobSource>, landing: Arc<dyn LandingStore>, refs: &[BlobRef]) {
-    let receiver = Device::with(900, patient());
+    let receiver = Device::new(900);
     let collection = CollectionId::new();
-    let peers: Vec<Device> = (0..publishers).map(|i| Device::with(901 + i, patient())).collect();
+    let peers: Vec<Device> = (0..publishers).map(|i| Device::new(901 + i)).collect();
     for peer in &peers {
         peer.share(&receiver, collection, source.clone());
     }

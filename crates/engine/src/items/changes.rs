@@ -4,15 +4,16 @@
 //! Many programs write settings, saves and logs into their own folder. That
 //! something changed is then true and says little.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use udm_core::scope::TrackedScope;
 use udm_core::version::{MetadataSource, VersionFact};
-use udm_core::{Manifest, RelPath};
+use udm_core::{FileEntry, Manifest, RelPath};
 use udm_integrations::steam::{self, InstallState};
 
 use super::{ItemRecord, notes, paths};
 use crate::Inner;
+use crate::differences::Differences;
 
 /// Changed files listed by name.
 const EXAMPLES: usize = 20;
@@ -26,20 +27,18 @@ const OWN_WRITING: [&str; 6] = ["ini", "cfg", "sav", "save", "log", "dmp"];
 /// The files of `found` that are not as `installed` has them, apart from the
 /// user's `own`, which are no change.
 pub(super) fn between(installed: &Manifest, found: &Manifest, own: &HashSet<RelPath>) -> notes::Changes {
-    let by_path = |list: &'_ Manifest| -> BTreeMap<RelPath, (udm_core::ContentHash, u64)> {
-        let files = list.files.iter().filter(|file| !own.contains(&file.path));
-        files.map(|file| (file.path.clone(), (file.hash, file.size))).collect()
-    };
-    let (before, now) = (by_path(installed), by_path(found));
-    let differing = now.iter().filter(|(path, file)| before.get(*path).is_none_or(|old| old.0 != file.0));
-    let removed = before.iter().filter(|(path, _)| !now.contains_key(*path));
-    let changed: BTreeMap<&RelPath, u64> = differing.chain(removed).map(|(path, file)| (path, file.1)).collect();
-    let all: BTreeSet<&RelPath> = before.keys().chain(now.keys()).collect();
+    let different = Differences::between(installed, found);
+    let mut changed: Vec<&FileEntry> =
+        different.sides().filter_map(|(old, new)| new.or(old)).filter(|file| !own.contains(&file.path)).collect();
+    changed.sort_unstable_by(|a, b| a.path.cmp(&b.path));
+    let removed = different.sides().filter_map(|(old, new)| old.filter(|_| new.is_none()));
+    let all = found.files.iter().chain(removed).map(|file| &file.path).filter(|path| !own.contains(*path));
+    let paths: Vec<&RelPath> = changed.iter().map(|file| &file.path).collect();
     notes::Changes {
         files: changed.len() as u64,
-        bytes: changed.values().sum(),
-        examples: changed.keys().take(EXAMPLES).map(|path| (*path).clone()).collect(),
-        leave_out: suggestions(&all, &changed.keys().copied().collect()),
+        bytes: changed.iter().map(|file| file.size).sum(),
+        examples: paths.iter().take(EXAMPLES).map(|path| (*path).clone()).collect(),
+        leave_out: suggestions(all, &paths),
     }
 }
 
@@ -72,46 +71,50 @@ impl Under {
     }
 }
 
+/// The folders above a path, the highest first.
+fn folders(path: &RelPath) -> impl Iterator<Item = &str> {
+    let path = path.as_str();
+    path.match_indices('/').map(move |(end, _)| &path[..end])
+}
+
+/// The path up to the first separator in the name, as "data/dynamic_" for
+/// "data/dynamic_01.pack".
+fn family(path: &RelPath) -> Option<&str> {
+    let path = path.as_str();
+    let name = path.rfind('/').map_or(0, |end| end + 1);
+    path[name..].find(['_', '-']).map(|end| &path[..=name + end])
+}
+
 /// "users/**" for a folder, "data/packs/dynamic_*" for files named alike, or one
 /// file's own name. Those that cover the most changed files come first.
-fn suggestions(all: &BTreeSet<&RelPath>, changed: &BTreeSet<&RelPath>) -> Vec<String> {
-    let parts =
-        |path: &RelPath| path.as_str().rsplit_once('/').map(|(folder, name)| (folder.to_owned(), name.to_owned()));
-    // The first part of a name up to a separator, as in "dynamic_01.pack".
-    let family = |path: &RelPath| {
-        let (folder, name) = parts(path).unwrap_or_else(|| (String::new(), path.as_str().to_owned()));
-        let end = name.find(['_', '-'])?;
-        Some((folder, name[..=end].to_lowercase()))
-    };
-    let mut folders: BTreeMap<String, Under> = BTreeMap::new();
-    let mut families: BTreeMap<(String, String), Under> = BTreeMap::new();
+fn suggestions<'a>(all: impl Iterator<Item = &'a RelPath>, changed: &[&RelPath]) -> Vec<String> {
+    // Only what holds a changed file is counted, or every folder would have to be.
+    let mut above: HashMap<&str, Under> = HashMap::new();
+    let mut alike: HashMap<&str, Under> = HashMap::new();
+    for path in changed {
+        above.extend(folders(path).map(|folder| (folder, Under::default())));
+        alike.extend(family(path).map(|start| (start, Under::default())));
+    }
     for path in all {
-        let is_changed = changed.contains(path);
-        for folder in path.ancestors() {
-            folders.entry(folder.as_str().to_owned()).or_default().count(path, is_changed);
+        let is_changed = changed.binary_search(&path).is_ok();
+        for folder in folders(path) {
+            // What is below it holds no changed file either.
+            let Some(under) = above.get_mut(folder) else { break };
+            under.count(path, is_changed);
         }
-        if let Some(family) = family(path) {
-            families.entry(family).or_default().count(path, is_changed);
+        if let Some(under) = family(path).and_then(|start| alike.get_mut(start)) {
+            under.count(path, is_changed);
         }
     }
 
     let mut found: BTreeMap<String, u64> = BTreeMap::new();
     for path in changed.iter().filter(|path| !is_program(path)) {
+        let worth = |under: Option<&Under>| under.filter(|under| under.is_worth_it()).map(|under| under.changed);
         // The highest folder that is worth it covers the most.
-        let mut above: Vec<RelPath> = path.ancestors().collect();
-        above.sort_by_key(|folder| folder.as_str().len());
-        let folder = above.iter().find_map(|folder| {
-            let under = folders.get(folder.as_str()).filter(|under| under.is_worth_it())?;
-            Some((format!("{}/**", folder.as_str()), under.changed))
-        });
-        let alike = || {
-            let (folder, start) = family(path)?;
-            let under = families.get(&(folder.clone(), start.clone())).filter(|under| under.is_worth_it())?;
-            let pattern = if folder.is_empty() { format!("{start}*") } else { format!("{folder}/{start}*") };
-            Some((pattern, under.changed))
-        };
+        let folder = folders(path).find_map(|folder| Some((format!("{folder}/**"), worth(above.get(folder))?)));
+        let named = || family(path).and_then(|start| Some((format!("{start}*"), worth(alike.get(start))?)));
         let single = || OWN_WRITING.contains(&ending(path.as_str()).as_str()).then(|| (path.as_str().to_owned(), 1));
-        if let Some((pattern, covers)) = folder.or_else(alike).or_else(single)
+        if let Some((pattern, covers)) = folder.or_else(named).or_else(single)
             && is_plain(&pattern)
         {
             found.insert(pattern, covers);

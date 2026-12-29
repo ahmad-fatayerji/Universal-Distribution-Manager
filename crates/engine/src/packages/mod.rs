@@ -240,8 +240,7 @@ fn profile_info(
         let enabled: Vec<PackageId> = enabled(&profile).collect();
         let key = (base.build_id(), enabled.clone());
         let given = engine.packages.given.get_or(key, || given(engine, base, &enabled).map(Arc::new))?;
-        let recorded = installation.applied_build.map(|applied| items::given_build(engine, item, applied));
-        needs_apply = is_active && given.build != recorded;
+        needs_apply = is_active && given.build != item.given_build();
         found.clone_from(&given.overlaps);
     }
     let members = profile.packages.iter().map(|entry| ProfilePackage {

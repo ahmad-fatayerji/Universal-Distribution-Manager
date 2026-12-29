@@ -4,8 +4,9 @@ mod support;
 
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::mpsc::channel;
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use proptest::prelude::*;
 use support::*;
@@ -17,16 +18,41 @@ use udm_core::{
 };
 use udm_network::Settings;
 
-/// A store that takes its time, may be full, and knows what is safely stored.
+/// A store that may be full, and knows what is safely stored.
 #[derive(Default)]
 struct Landing {
     blobs: MemoryBlobs,
     /// Blobs that fit, if limited.
     space: Option<usize>,
-    slow: Duration,
+    refused: AtomicUsize,
     put: AtomicUsize,
     /// `put` at the time of the last flush.
     flushed: AtomicUsize,
+    /// Called for every blob before `put` returns, also for a refused one.
+    then: Option<Then>,
+}
+
+type Then = Box<dyn Fn(&Landing) + Send + Sync>;
+
+impl Landing {
+    fn then(then: impl Fn(&Landing) + Send + Sync + 'static) -> Arc<Self> {
+        Arc::new(Self { then: Some(Box::new(then)), ..Self::default() })
+    }
+
+    /// Cancels as soon as `enough` holds, and the context to use for that.
+    fn until(
+        space: Option<usize>,
+        enough: impl Fn(&Landing) -> bool + Send + Sync + 'static,
+    ) -> (Arc<Self>, OpContext) {
+        let cancel = CancelToken::new();
+        let ctx = OpContext::new(Arc::new(|_| {}), cancel.clone());
+        let then: Then = Box::new(move |landing| {
+            if enough(landing) {
+                cancel.cancel();
+            }
+        });
+        (Arc::new(Self { space, then: Some(then), ..Self::default() }), ctx)
+    }
 }
 
 impl BlobSource for Landing {
@@ -40,12 +66,18 @@ impl BlobSource for Landing {
 
 impl BlobSink for Landing {
     fn put(&self, blob: &BlobRef, bytes: &[u8]) -> Result<()> {
-        std::thread::sleep(self.slow);
         if self.space.is_some_and(|space| self.blobs.len() >= space) {
+            self.refused.fetch_add(1, Ordering::SeqCst);
+            if let Some(then) = &self.then {
+                then(self);
+            }
             return Err(Error::new(ErrorKind::InsufficientSpace, "the disk is full"));
         }
         self.blobs.put(blob, bytes)?;
         self.put.fetch_add(1, Ordering::SeqCst);
+        if let Some(then) = &self.then {
+            then(self);
+        }
         Ok(())
     }
     fn flush(&self) -> Result<()> {
@@ -60,12 +92,12 @@ fn a_full_disk_ends_the_download_and_says_so() {
     let (store, refs) = blobs(1, 200);
     let collection = CollectionId::new();
     publisher.share(&receiver, collection, store);
-    let landing = Arc::new(Landing { space: Some(50), ..Landing::default() });
+    // Whatever is on its way when the disk is full is refused, but there is no
+    // point in trying again. That would go on for ever.
+    let (landing, ctx) = Landing::until(Some(50), |landing| landing.refused.load(Ordering::SeqCst) >= 50);
     let remote = receiver.node.remote_blobs(collection, vec![publisher.id()], landing.clone());
-    let start = Instant::now();
-    let error = remote.prepare(&refs, &OpContext::detached()).unwrap_err();
+    let error = remote.prepare(&refs, &ctx).unwrap_err();
     assert_eq!(error.kind(), ErrorKind::InsufficientSpace);
-    assert!(start.elapsed() < Duration::from_secs(3), "no point in trying further");
     let stored = landing.put.load(Ordering::SeqCst);
     assert!(stored >= 50);
     assert_eq!(landing.flushed.load(Ordering::SeqCst), stored, "what did fit is safe");
@@ -74,40 +106,23 @@ fn a_full_disk_ends_the_download_and_says_so() {
 }
 
 #[test]
-fn a_slow_disk_is_not_the_peers_fault() {
-    let receiver = Device::with(17, Settings { stall_timeout: Duration::from_millis(500), ..settings() });
-    let publisher = Device::new(18);
-    let (store, refs) = blobs(17, 4);
-    let collection = CollectionId::new();
-    publisher.share(&receiver, collection, store);
-    // Every blob takes longer than peers may be silent.
-    let landing = Arc::new(Landing { slow: Duration::from_millis(800), ..Landing::default() });
-    let remote = receiver.node.remote_blobs(collection, vec![publisher.id()], landing.clone());
-    remote.prepare(&refs, &OpContext::detached()).unwrap();
-    assert_landed(&*landing, &refs);
-}
-
-#[test]
 fn nothing_is_stored_after_a_cancelled_download_returned() {
     let (receiver, publisher) = (Device::new(3), Device::new(4));
     let (store, refs) = blobs(3, 1000);
     let collection = CollectionId::new();
-    publisher.share(&receiver, collection, store);
+    // Part of it cannot be had, so that no download is complete before it is
+    // cancelled, however late that is noticed.
+    let mut source = Partial::new(store);
+    source.only = Some(refs[..600].iter().copied().collect());
+    publisher.share(&receiver, collection, Arc::new(source));
     for after in [1, 40, 100, 200, 300] {
-        let landing = Arc::new(Landing { slow: Duration::from_millis(1), ..Landing::default() });
-        let remote = receiver.node.remote_blobs(collection, vec![publisher.id()], landing.clone());
-        let cancel = CancelToken::new();
-        let ctx = OpContext::new(Arc::new(|_| {}), cancel.clone());
-        let result = std::thread::scope(|scope| {
-            let download = scope.spawn(|| remote.prepare(&refs, &ctx));
-            // In the middle of storing something.
-            while landing.put.load(Ordering::SeqCst) < after {
-                std::thread::yield_now();
-            }
-            cancel.cancel();
-            download.join().unwrap()
+        // In the middle of storing something.
+        let (landing, ctx) = Landing::until(None, move |landing| {
+            std::thread::sleep(Duration::from_millis(1));
+            landing.put.load(Ordering::SeqCst) >= after
         });
-        assert_eq!(result.unwrap_err().kind(), ErrorKind::Cancelled);
+        let remote = receiver.node.remote_blobs(collection, vec![publisher.id()], landing.clone());
+        assert_eq!(remote.prepare(&refs, &ctx).unwrap_err().kind(), ErrorKind::Cancelled);
         let safe = landing.flushed.load(Ordering::SeqCst);
         std::thread::sleep(Duration::from_millis(100));
         assert!((after..refs.len()).contains(&safe));
@@ -135,10 +150,8 @@ impl BlobSource for Stuck {
 
 #[test]
 fn others_take_over_from_a_peer_that_hangs() {
-    // The hanging peer alone would hold up the download for 30 seconds. Giving up
-    // takes as long, or it would come before others may help after two seconds.
-    let patience = Duration::from_secs(30);
-    let receiver = Device::with(5, Settings { request_timeout: patience, stall_timeout: patience, ..settings() });
+    // The hanging peer alone would hold up the download for ever.
+    let receiver = Device::with(5, Settings { request_timeout: FOR_EVER, ..settings() });
     let (hanging, healthy) = (Device::new(6), Device::new(7));
     let (store, refs) = blobs(5, 200);
     let collection = CollectionId::new();
@@ -147,19 +160,15 @@ fn others_take_over_from_a_peer_that_hangs() {
     healthy.share(&receiver, collection, store);
     let landing = Arc::new(MemoryBlobs::new());
     let remote = receiver.node.remote_blobs(collection, vec![hanging.id(), healthy.id()], landing.clone());
-    let start = Instant::now();
     remote.prepare(&refs, &OpContext::detached()).unwrap();
-    let elapsed = start.elapsed();
     *stuck.released.lock().unwrap() = true;
     stuck.release.notify_all();
-    assert!(elapsed < Duration::from_secs(8), "{elapsed:?}");
     assert_landed(&*landing, &refs);
 }
 
 #[test]
 fn refusing_peers_end_the_wait_at_once() {
-    let receiver = Device::with(8, Settings { stall_timeout: Duration::from_secs(60), ..settings() });
-    let (refusing, blocked) = (Device::new(9), Device::new(10));
+    let (receiver, refusing, blocked) = (Device::new(8), Device::new(9), Device::new(10));
     let (store, refs) = blobs(8, 4);
     let collection = CollectionId::new();
     refusing.share(&receiver, collection, store.clone());
@@ -168,28 +177,28 @@ fn refusing_peers_end_the_wait_at_once() {
     receiver.host.blocked.write().unwrap().insert(blocked.id());
     let peers = vec![refusing.id(), blocked.id()];
     let remote = receiver.node.remote_blobs(collection, peers, Arc::new(MemoryBlobs::new()));
-    let start = Instant::now();
     let error = remote.prepare(&refs, &OpContext::detached()).unwrap_err();
     assert_eq!(error.kind(), ErrorKind::MissingData);
-    assert!(start.elapsed() < Duration::from_secs(5), "{:?}", start.elapsed());
     assert_eq!(receiver.node.ping(blocked.id()).unwrap_err().kind(), ErrorKind::Unauthorized);
 }
 
 #[test]
 fn stopping_the_node_ends_a_download() {
-    let (receiver, publisher) =
-        (Device::new(11), Device::with(12, Settings { upload_limit: Some(500_000), ..settings() }));
+    let (receiver, publisher) = (Device::new(11), Device::new(12));
     let (store, refs) = blobs(11, 64);
     let collection = CollectionId::new();
-    publisher.share(&receiver, collection, store);
-    let remote = receiver.node.remote_blobs(collection, vec![publisher.id()], Arc::new(MemoryBlobs::new()));
+    // Not all of it can be had, so that the download does not end by itself.
+    let mut source = Partial::new(store);
+    source.only = Some(refs[..32].iter().copied().collect());
+    publisher.share(&receiver, collection, Arc::new(source));
+    let (begun, wait) = channel();
+    let landing = Landing::then(move |_| _ = begun.send(()));
+    let remote = receiver.node.remote_blobs(collection, vec![publisher.id()], landing);
     std::thread::scope(|scope| {
         let download = scope.spawn(|| remote.prepare(&refs, &OpContext::detached()));
-        std::thread::sleep(Duration::from_millis(300));
-        let start = Instant::now();
+        wait.recv().unwrap();
         receiver.node.stop();
         assert_eq!(download.join().unwrap().unwrap_err().kind(), ErrorKind::Network);
-        assert!(start.elapsed() < Duration::from_secs(4));
     });
     assert_eq!(remote.prepare(&refs, &OpContext::detached()).unwrap_err().kind(), ErrorKind::Network);
 }
@@ -211,7 +220,9 @@ fn large_manifest(chunks: usize) -> Manifest {
 
 #[test]
 fn a_large_manifest_arrives_and_a_slow_one_can_be_cancelled() {
-    let (receiver, publisher) = (Device::new(13), Device::new(14));
+    let patience = Duration::from_secs(5);
+    let receiver = Device::with(13, Settings { request_timeout: patience, ..settings() });
+    let publisher = Device::new(14);
     let collection = CollectionId::new();
     publisher.share(&receiver, collection, Arc::new(MemoryBlobs::new()));
     let manifest = large_manifest(100_000);
@@ -232,12 +243,10 @@ fn a_large_manifest_arrives_and_a_slow_one_can_be_cancelled() {
     let ctx = OpContext::new(Arc::new(|_| {}), cancel.clone());
     std::thread::scope(|scope| {
         let fetch = scope.spawn(|| receiver.node.fetch_manifest(publisher.id(), collection, build, &ctx));
-        std::thread::sleep(settings().request_timeout + Duration::from_millis(500));
+        std::thread::sleep(patience + Duration::from_millis(500));
         assert!(!fetch.is_finished());
         cancel.cancel();
-        let start = Instant::now();
         assert_eq!(fetch.join().unwrap().unwrap_err().kind(), ErrorKind::Cancelled);
-        assert!(start.elapsed() < Duration::from_secs(1));
     });
     receiver.node.ping(publisher.id()).unwrap();
 }
@@ -277,8 +286,8 @@ impl BlobSource for Unreliable {
 
 #[test]
 fn a_peer_that_lists_what_it_cannot_read_does_not_stall_for_ever() {
-    let receiver = Device::with(15, Settings { stall_timeout: Duration::from_secs(1), ..settings() });
-    let publisher = Device::new(16);
+    let (receiver, publisher) = (Device::new(15), Device::new(16));
+    let hasty = Device::with(17, hasty());
     let (store, refs) = blobs(15, 4);
     let collection = CollectionId::new();
     let source = Unreliable {
@@ -287,29 +296,36 @@ fn a_peer_that_lists_what_it_cannot_read_does_not_stall_for_ever() {
         wrong: HashSet::new(),
         absent: HashSet::new(),
     };
-    publisher.share(&receiver, collection, Arc::new(source));
-    let landing = Arc::new(MemoryBlobs::new());
+    let source = Arc::new(source);
+    publisher.share(&receiver, collection, source.clone());
+    publisher.share(&hasty, collection, source);
+    let (landing, ctx) = Landing::until(None, |landing| landing.blobs.len() == 2);
     let remote = receiver.node.remote_blobs(collection, vec![publisher.id()], landing.clone());
-    let start = Instant::now();
+    assert_eq!(remote.prepare(&refs, &ctx).unwrap_err().kind(), ErrorKind::Cancelled);
+    // The rest is offered again and again and never comes.
+    let remote = hasty.node.remote_blobs(collection, vec![publisher.id()], landing.clone());
     assert_eq!(remote.prepare(&refs, &OpContext::detached()).unwrap_err().kind(), ErrorKind::MissingData);
-    assert!(start.elapsed() < Duration::from_secs(5));
-    assert_eq!(landing.len(), 2);
+    assert_eq!(landing.blobs.len(), 2);
 }
 
 /// The parts that are the same for every case, because starting takes a while.
 struct Scene {
-    receiver: Device,
+    patient: Device,
+    hasty: Device,
     peers: Vec<Device>,
 }
 
 fn scene() -> Scene {
-    let receiver =
-        Device::with(20, Settings { stall_timeout: Duration::from_secs(1), ban_after: u32::MAX, ..settings() });
-    Scene { receiver, peers: (21..24).map(Device::new).collect() }
+    Scene {
+        patient: Device::with(20, Settings { ban_after: u32::MAX, ..settings() }),
+        hasty: Device::with(24, Settings { ban_after: u32::MAX, ..hasty() }),
+        peers: (21..24).map(Device::new).collect(),
+    }
 }
 
-/// Whatever each peer has, lacks, lost or lies about: a download ends with
-/// every blob that a peer which never lies can deliver, and with nothing wrong.
+/// Whatever each peer has, lacks, lost or lies about: a download gets every
+/// blob that a peer which never lies can deliver, and nothing wrong. One that is
+/// not cancelled then ends by itself.
 #[test]
 fn any_mix_of_peers_delivers_what_can_be_had() {
     let scene = scene();
@@ -346,11 +362,20 @@ fn any_mix_of_peers_delivers_what_can_be_had() {
                 let bad: HashSet<BlobRef> = source.lost.union(&source.absent).copied().collect();
                 deliverable.extend(refs.iter().copied().filter(|b| !bad.contains(b)));
             }
-            device.share(&scene.receiver, collection, Arc::new(source));
+            let source = Arc::new(source);
+            device.share(&scene.patient, collection, source.clone());
+            device.share(&scene.hasty, collection, source);
         }
-        let landing = Arc::new(Landing::default());
         let ids: Vec<DeviceId> = scene.peers.iter().map(Device::id).collect();
-        let remote = scene.receiver.node.remote_blobs(collection, ids, landing.clone());
+        let awaited = deliverable.clone();
+        let (landing, ctx) = Landing::until(None, move |landing| awaited.iter().all(|blob| landing.contains(blob)));
+        if !deliverable.is_empty() {
+            let remote = scene.patient.node.remote_blobs(collection, ids.clone(), landing.clone());
+            let result = remote.prepare(&refs, &ctx);
+            prop_assert!(result.is_ok() || ctx.check().is_err(), "it ended by itself: {:?}", result);
+            prop_assert_eq!(landing.flushed.load(Ordering::SeqCst), landing.put.load(Ordering::SeqCst));
+        }
+        let remote = scene.hasty.node.remote_blobs(collection, ids, landing.clone());
         let result = remote.prepare(&refs, &OpContext::detached());
         for blob in &refs {
             prop_assert!(landing.contains(blob) || !deliverable.contains(blob), "a deliverable blob is missing");

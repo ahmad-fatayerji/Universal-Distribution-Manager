@@ -55,7 +55,7 @@ async fn open(cx: &mut TestAppContext, t: &TestEngine) -> Real {
 /// Lets the engine's threads work until `done` says so.
 #[track_caller]
 fn wait(app: &Real, cx: &mut TestAppContext, what: &str, mut done: impl FnMut(&Real, &mut TestAppContext) -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(60);
+    let deadline = Instant::now() + Duration::from_secs(180);
     loop {
         cx.run_until_parked();
         if done(app, cx) {

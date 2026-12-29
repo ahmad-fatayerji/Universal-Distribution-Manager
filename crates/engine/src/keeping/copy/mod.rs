@@ -188,6 +188,15 @@ pub(crate) fn recorded(engine: &Inner, id: CollectionId) {
     }
 }
 
+/// The folder was read and holds what is recorded. A copy may have come upon
+/// files that were being replaced, and nobody else has seen a difference.
+pub(crate) fn found_unchanged(engine: &Inner, id: CollectionId) {
+    let is_concerned = |known: &Known| known.run.is_some() || known.behind == Some(CopyBehind::FolderChanged);
+    if engine.keeping.copies.known.lock().get(&id).is_some_and(is_concerned) {
+        recorded(engine, id);
+    }
+}
+
 /// Goes on with every copy that is not finished, and looks whether the others
 /// are still whole.
 pub(crate) fn look_at_all(engine: &Inner) -> Result<()> {
