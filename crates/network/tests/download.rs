@@ -220,11 +220,11 @@ fn a_raised_limit_applies_to_a_running_download() {
 
 #[test]
 fn a_very_low_limit_is_slow_but_works() {
-    // One block takes a second, longer than a request may stand still.
-    let short = Settings { request_timeout: Duration::from_millis(700), ..settings() };
+    // One block takes almost three seconds, longer than a request may stand still.
+    let short = Settings { request_timeout: Duration::from_secs(2), ..settings() };
     let collection = CollectionId::new();
-    let (store, refs) = blobs(76, 3);
-    for (seed, upload, download) in [(76, Some(64_000), None), (78, None, Some(64_000))] {
+    let (store, refs) = blobs(76, 2);
+    let try_with = |seed, upload, download| {
         let publisher = Device::with(seed, Settings { upload_limit: upload, ..short.clone() });
         let receiver = Device::with(seed + 1, Settings { download_limit: download, ..short.clone() });
         publisher.share(&receiver, collection, store.clone());
@@ -233,11 +233,16 @@ fn a_very_low_limit_is_slow_but_works() {
         let start = Instant::now();
         remote.prepare(&refs, &OpContext::detached()).unwrap();
         let seconds = start.elapsed().as_secs_f64();
-        assert!((2.2..15.0).contains(&seconds), "upload {upload:?} download {download:?}: {seconds}");
+        // 128 KiB at 24 kB/s is 5.5 s.
+        assert!((4.0..25.0).contains(&seconds), "upload {upload:?} download {download:?}: {seconds}");
         let once = (refs.len() * BLOB) as u64;
         let received = receiver.node.traffic().received;
         assert!(received < once + BLOB as u64, "{received} received for {once}");
-    }
+    };
+    std::thread::scope(|scope| {
+        scope.spawn(|| try_with(76, Some(24_000), None));
+        scope.spawn(|| try_with(78, None, Some(24_000)));
+    });
 }
 
 #[test]
