@@ -20,7 +20,7 @@ use crate::nav::{self, Dialog, PatchSides};
 use crate::pages::actions::{is_single_file, locate};
 use crate::store::{Loaded, StoreEvent, perform};
 use crate::theme::{TITLE_BAR, TextRole as _, dp, tokens};
-use crate::ui::chain::{Version, VersionChain, chain_with};
+use crate::ui::chain::{VersionChain, chain_with};
 use crate::ui::folder::{own_click, travel};
 use crate::ui::person::Disc;
 use crate::ui::room::{Room, Step};
@@ -343,7 +343,7 @@ fn offered(offer: &IncomingOffer, room: &Room, window: &mut Window, cx: &App) ->
         said,
         size: offer.version.full_size,
         tooltip: format!("{} offers it", offer.from.name).into(),
-        middle: VersionChain(vec![Version::Away]).into_any_element(),
+        middle: Empty.into_any_element(),
         sewn: false,
         right,
     }

@@ -41,8 +41,9 @@ pub fn chain(versions: &[VersionInfo], offered: Option<BuildId>) -> Vec<Version>
     chain
 }
 
-/// The same where the folder may know nothing of the version on offer, because it
-/// only looks like the one it is offered for.
+/// What a row draws. The folder may know nothing of the version on offer, because it
+/// only looks like the one it is offered for. One version alone is no chain: a single
+/// piece says nothing and looks like something to tick.
 pub fn chain_with(versions: &[VersionInfo], offered: Option<BuildId>) -> Vec<Version> {
     let mut links = chain(versions, offered);
     let unknown = offered.is_some_and(|build| !versions.iter().any(|version| version.build == build));
@@ -50,6 +51,9 @@ pub fn chain_with(versions: &[VersionInfo], offered: Option<BuildId>) -> Vec<Ver
     if unknown && !versions.is_empty() && !matches!(links.last(), Some(Version::Away | Version::Ahead)) {
         links.truncate(LIMIT - 1);
         links.push(Version::Away);
+    }
+    if links.len() < 2 {
+        links.clear();
     }
     links
 }
@@ -91,7 +95,7 @@ mod tests {
     // Not `super::*`: GPUI's `test` macro would shadow Rust's.
     use udm_api::Backend as _;
 
-    use super::{LIMIT, Version, chain};
+    use super::{LIMIT, Version, chain, chain_with};
     use crate::cli::DemoState;
     use crate::demo::DemoBackend;
 
@@ -106,5 +110,21 @@ mod tests {
             assert!(installed <= 1);
             assert!(links.iter().take_while(|v| **v != Version::Installed).all(|v| *v == Version::Kept));
         }
+    }
+
+    #[test]
+    fn one_version_alone_is_no_chain() {
+        let backend = DemoBackend::manual(DemoState::Full);
+        let library = backend.library().expect("the sample library");
+        let installed = library
+            .iter()
+            .flat_map(|item| backend.versions(item.id).expect("versions"))
+            .find(|version| version.is_current)
+            .expect("something is installed");
+        let versions = [installed];
+        assert_eq!(chain(&versions, None), [Version::Installed]);
+        assert!(chain_with(&versions, None).is_empty());
+        let offered = Some(udm_api::BuildId([7; 32]));
+        assert_eq!(chain_with(&versions, offered), [Version::Installed, Version::Away]);
     }
 }
