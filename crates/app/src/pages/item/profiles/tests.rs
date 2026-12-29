@@ -49,12 +49,34 @@ async fn what_was_switched_is_named_and_can_be_discarded(cx: &mut TestAppContext
 }
 
 #[gpui_kit::test]
+async fn while_it_is_applied_the_foot_shows_the_work(cx: &mut TestAppContext) {
+    let (app, id, part) = opened_late(cx).await;
+    let applying = |app: &App, cx: &mut TestAppContext| {
+        app.dialog(cx, Dialog::Preview(UpdateSource::Profile { item: id, profile: None }));
+        app.advance(cx, 1.0);
+        app.click(cx, "Go back");
+        app.advance(cx, 0.3);
+    };
+    applying(&app, cx);
+    assert!(app.shows(cx, "Changing the add-ons"), "{:?}", app.labels(cx));
+    assert!(!app.shows(cx, "Not applied yet") && !app.shows(cx, "Discard"));
+    app.click(cx, "Cancel this task");
+    app.advance(cx, 2.0);
+    assert!(!app.shows(cx, "Changing the add-ons"));
+    let kept = cx.read(|cx| part.read(cx).data(cx).expect("read").profiles.iter().any(|profile| profile.is_active));
+    assert!(kept, "cancelled, the profile is still in use");
+    assert!(!app.shows(cx, "2 files cannot be put back as they were"), "nothing was lost");
+}
+
+#[gpui_kit::test]
 async fn what_could_not_be_put_back_is_said_until_it_was_read(cx: &mut TestAppContext) {
     let (app, id, _) = opened_late(cx).await;
     let said = "2 files cannot be put back as they were";
     app.dialog(cx, Dialog::Preview(UpdateSource::Profile { item: id, profile: None }));
     app.advance(cx, 1.0);
     assert!(app.labels(cx).iter().any(|label| label.contains(said)), "before it is done: {:?}", app.labels(cx));
+    app.click(cx, "Details");
+    assert!(app.shows(cx, "2 files not put back \u{b7} 12 MB"), "with their names: {:?}", app.labels(cx));
     app.click(cx, "Go back");
     app.advance(cx, 60.0);
     assert!(!app.has_dialog(cx));

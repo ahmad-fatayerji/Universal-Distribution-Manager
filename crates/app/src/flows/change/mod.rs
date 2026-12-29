@@ -67,7 +67,7 @@ pub struct Change {
     decided_for: Vec<Conflict>,
     details: bool,
     /// The names of the changed files, for the summaries that are open.
-    lists: [Option<Entity<FileList>>; 4],
+    lists: [Option<Entity<FileList>>; view::KINDS],
     conflict_list: Option<Entity<FileList>>,
     /// Why the last attempt to install was refused.
     refused: Option<Failure>,

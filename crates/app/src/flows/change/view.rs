@@ -20,13 +20,17 @@ use crate::theme::{TextRole as _, dp, tokens};
 use crate::ui::seam::SmallSeam;
 use crate::ui::{ButtonExt as _, DataBar, Disclosure, ErrorNotice, Notice, Segmented, SkeletonRows};
 
+/// How many kinds of change there are.
+pub(super) const KINDS: usize = 5;
+
 /// The kinds of change, in the order they are shown.
-fn change_lists(preview: &UpdatePreview) -> [(&'static str, &ChangeList); 4] {
+fn change_lists(preview: &UpdatePreview) -> [(&'static str, &ChangeList); KINDS] {
     [
         ("added", &preview.added),
         ("changed", &preview.modified),
         ("removed", &preview.removed),
         ("moved", &preview.moved),
+        ("not put back", &preview.not_restored),
     ]
 }
 
@@ -67,7 +71,6 @@ impl Change {
         }
         let now = model::now_line(preview, self.switch.as_ref());
         let origin = crate::flows::change::origin_of(preview, cx);
-        let again = model::again_line(preview, origin.as_deref());
         let lost = (preview.not_restored.count > 0).then(|| {
             Notice::info("preview-not-restored", model::not_restored_title(preview.not_restored.count))
                 .text(model::not_restored_help(origin.as_deref()))
@@ -75,7 +78,6 @@ impl Change {
         column()
             .child(say("preview-now", now).text_color(tokens(cx).fg_muted).test_support())
             .children(bar(preview))
-            .children(again.map(|line| say("preview-again", line).text_color(tokens(cx).fg_muted).test_support()))
             .children(can_choose_history(preview).then(|| {
                 let keep = Checkbox::new("preview-keep")
                     .label(model::keep_label(preview))
@@ -147,12 +149,7 @@ impl Change {
     fn conflict_choice(&self, preview: &UpdatePreview, cx: &mut Context<Self>) -> AnyElement {
         let changed = model::changed_here(preview);
         let title = model::conflicts_title(preview);
-        let names: Vec<_> = preview.conflicts.iter().map(|c| c.path.as_str().to_string()).collect();
-        let named = if names.len() <= 2 { join_names(&names) } else { "See Details for their names.".into() };
-        let notice = Notice::warning("preview-conflicts", title).text(match changed {
-            true => format!("{named} · Keep a copy of the changes?"),
-            false => named,
-        });
+        let notice = Notice::warning("preview-conflicts", title).text(model::conflicts_text(preview));
         let selected = match self.conflicts {
             ConflictChoice::Stop => 2,
             ConflictChoice::KeepCopies => 0,

@@ -62,13 +62,6 @@ pub fn issue_line(preview: &UpdatePreview, issue: Issue, choices: Choices) -> St
     }
 }
 
-/// Going back in a folder that a launcher keeps up to date does not last.
-pub fn again_line(preview: &UpdatePreview, origin: Option<&str>) -> Option<String> {
-    let goes_back = matches!(preview.source, UpdateSource::Version { .. })
-        && matches!(preview.relationship, Relationship::Older(_));
-    origin.filter(|_| goes_back).map(|launcher| format!("{launcher} may update it again."))
-}
-
 /// Whether switching add-ons meets files that were changed on this PC, by the
 /// program or by hand. Those are asked about as changes, not as files in the way.
 pub fn changed_here(preview: &UpdatePreview) -> bool {
@@ -89,6 +82,20 @@ pub fn conflicts_title(preview: &UpdatePreview) -> String {
     }
 }
 
+/// Which files they are. About changes it is the question that the two answers
+/// below it are for.
+pub fn conflicts_text(preview: &UpdatePreview) -> String {
+    let names: Vec<String> =
+        preview.conflicts.iter().take(3).map(|conflict| conflict.path.as_str().to_owned()).collect();
+    match (changed_here(preview), names.len()) {
+        (true, 1) => format!("Keep a copy of {} as it is now?", names[0]),
+        (true, 2) => format!("Keep copies of {} as they are now?", join_names(&names)),
+        (true, _) => "Keep copies of them as they are now? See Details for their names.".into(),
+        (false, 1 | 2) => join_names(&names),
+        (false, _) => "See Details for their names.".into(),
+    }
+}
+
 /// Files whose originals are nowhere to be had when add-ons are switched off.
 pub fn not_restored_title(count: u64) -> String {
     match count {
@@ -101,7 +108,7 @@ pub fn not_restored_title(count: u64) -> String {
 pub fn not_restored_help(origin: Option<&str>) -> String {
     match origin {
         Some(launcher) => format!("Let {launcher} check the game's files to get them back."),
-        None => "They stay as they are. Getting this version again, from a friend or a patch, brings them back.".into(),
+        None => "They stay as they are. To get them back, repair or reinstall the program.".into(),
     }
 }
 
@@ -432,15 +439,6 @@ mod tests {
     }
 
     #[test]
-    fn only_going_back_says_that_the_launcher_may_update_again() {
-        let mut preview = preview();
-        assert_eq!(again_line(&preview, Some("Steam")), None);
-        preview.relationship = Relationship::Older(udm_core::version::RelationBasis::ReleaseHistory);
-        assert_eq!(again_line(&preview, Some("Steam")).as_deref(), Some("Steam may update it again."));
-        assert_eq!(again_line(&preview, None), None);
-    }
-
-    #[test]
     fn a_change_of_add_ons_asks_about_what_was_changed_here() {
         let mut preview = preview();
         let conflict = |reason| udm_api::Conflict { path: udm_api::RelPath::parse("a").expect("valid"), reason };
@@ -448,8 +446,15 @@ mod tests {
         assert_eq!(conflicts_title(&preview), "1 file of yours is in the way", "another change, another question");
         preview.source = UpdateSource::Profile { item: CollectionId::new(), profile: None };
         assert_eq!(conflicts_title(&preview), "1 file was changed here");
+        assert_eq!(conflicts_text(&preview), "Keep a copy of a as it is now?");
+        preview.conflicts.push(conflict(udm_api::ConflictReason::ModifiedLocally));
+        assert_eq!(conflicts_text(&preview), "Keep copies of a and a as they are now?");
+        preview.conflicts.push(conflict(udm_api::ConflictReason::ModifiedLocally));
+        assert!(conflicts_text(&preview).ends_with("See Details for their names."));
+        preview.conflicts.truncate(1);
         preview.conflicts.push(conflict(udm_api::ConflictReason::UntrackedInTheWay));
         assert_eq!(conflicts_title(&preview), "2 files of yours are in the way");
+        assert_eq!(conflicts_text(&preview), "a and a");
     }
 
     #[test]
@@ -457,7 +462,7 @@ mod tests {
         assert_eq!(not_restored_title(1), "1 file cannot be put back as it was");
         assert_eq!(not_restored_title(3), "3 files cannot be put back as they were");
         assert!(not_restored_help(Some("Steam")).contains("Let Steam check"));
-        assert!(!not_restored_help(None).contains("check"));
+        assert!(not_restored_help(None).contains("repair or reinstall the program"));
     }
 
     #[test]
