@@ -160,7 +160,7 @@ All measures are design pixels: window pixels divided by the text size factor. T
 
 The slope of the tab is 45°. Every corner is rounded with 21, where two edges are too short for it with less. Coordinates lie on half pixels, so that the outline is one sharp pixel.
 
-**Whole:** the outline filled with `piece`. **Two pieces:** the same outline cut along the seam line; the old piece, with the tab, is filled with `piece_old`, the new one with `piece`. **Hollow:** a left piece that is not there yet has `bg` inside and its outline in `border_strong`; it is filled the moment the folder exists. A whole folder has the faint logo inside when nothing stands there: `ghost_surface`, 760 square, cut off at the lower right, in the space right of the text.
+**Whole:** the outline filled with `piece`. **Two pieces:** the same outline cut along the seam line; the old piece, with the tab, is filled with `piece_old`, the new one with `piece`. **Hollow:** a left piece that is not there yet has `bg` inside and its outline in `border_strong`; it is filled the moment the folder exists. A whole folder has the faint logo inside when nothing stands there: `ghost_surface`, at most 760 square and never higher than half as much again as the folder, so that its tab stays in view, cut off at the lower right, in the space right of the text.
 
 ### The seam line
 

@@ -427,7 +427,9 @@ impl Render for ItemPage {
     }
 }
 
-/// A whole folder with nothing to say but the faint logo.
+/// A whole folder with nothing to say but the faint logo. It grows with the height of
+/// the folder: cut off at its upper edge it would only be a rectangle.
 fn faint_logo(cx: &App) -> Div {
-    div().absolute().inset(dp(14.0)).overflow_hidden().child(ghost_in_folder(cx))
+    let logo = ghost_in_folder(cx).w_auto().h(relative(1.5)).max_h(dp(760.0)).aspect_square();
+    div().absolute().inset(dp(14.0)).overflow_hidden().child(logo.bottom(relative(-0.55)).right(relative(-0.12)))
 }

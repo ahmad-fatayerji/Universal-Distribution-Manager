@@ -41,6 +41,7 @@ impl Whom {
 
 /// The quiet "…" of a friend or a group. `folder` is the one that the page is about,
 /// if it is shared with them, and `first` are the entries only that page has.
+#[allow(dead_code)] // For the friends in the settings.
 pub fn person_menu(
     id: impl Into<SharedString>,
     whom: Whom,
@@ -50,18 +51,23 @@ pub fn person_menu(
     cx: &mut App,
 ) -> Popover {
     let id: SharedString = id.into();
-    let trigger = Button::new(SharedString::from(format!("{id}-button")))
+    let trigger = more_button(&id, whom.name());
+    menu(id, trigger, move |_| entries(&whom, folder.as_ref(), first.clone()), window, cx)
+}
+
+/// The "…" of the menu with this id, for a place that decides about more than its entries.
+pub fn more_button(id: &SharedString, about: &str) -> Button {
+    Button::new(SharedString::from(format!("{id}-button")))
         .ghost()
         .icon(gpui_kit::assets::IconName::Ellipsis)
         .size(dp(36.0))
         .px(dp(0.0))
         .rounded(px(10.0))
-        .accessibility_label(format!("More about {}", whom.name()))
-        .tooltip("More");
-    menu(id, trigger, move |_| entries(&whom, folder.as_ref(), first.clone()), window, cx)
+        .accessibility_label(format!("More about {about}"))
+        .tooltip("More")
 }
 
-fn entries(whom: &Whom, folder: Option<&(CollectionId, String)>, first: Vec<MenuItem>) -> Vec<MenuItem> {
+pub fn entries(whom: &Whom, folder: Option<&(CollectionId, String)>, first: Vec<MenuItem>) -> Vec<MenuItem> {
     let mut items = first;
     if let Whom::Group(group) = whom {
         let id = group.id;

@@ -340,3 +340,14 @@ fn a_size_that_is_not_known_exactly_is_not_said_as_if_it_were() {
         },
     );
 }
+
+#[gpui_kit::test]
+async fn tab_stops_at_the_menu_of_the_chosen_one_only(cx: &mut TestAppContext) {
+    let app = App::open(cx, 900.0).await;
+    app.go(cx, page(&app, "V1.4.0"));
+    assert!(app.has_focus(cx, "Sam, Offline, has V1.3.9"));
+    app.press(cx, "tab");
+    assert!(app.has_focus(cx, "More about Sam"));
+    app.press(cx, "tab");
+    assert!(app.has_focus(cx, "Someone new…"));
+}

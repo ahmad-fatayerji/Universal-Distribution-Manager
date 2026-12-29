@@ -3,14 +3,13 @@
 
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use udm_api::{Offer, OfferState, PeerRef, format};
 
 use super::OfferPage;
 use super::model::{member_word, members, part};
-use crate::flows::people::{Whom, person_menu};
+use crate::flows::people::{Whom, entries, more_button};
 use crate::nav::{self, Dialog, OfferTo};
 use crate::store::{People, perform, perform_then};
 use crate::theme::{TextRole as _, dp, tokens};
@@ -213,33 +212,33 @@ impl OfferPage {
         let name = crate::app::store(cx).read(cx).item(self.item).map(|item| item.name.clone()).unwrap_or_default();
         let folder = shared.then_some((self.item, name));
         let id = SharedString::from(format!("about-{at}"));
+        // Only the "…" of the chosen one is always in view, and Tab never stops at
+        // something that is not.
+        let chosen = self.chosen == Some(to);
+        let about = |name: &str| more_button(&id, name).tab_stop(chosen);
         let menu = match to {
             OfferTo::Friend(who) => {
                 let friend = people.friends.iter().find(|friend| friend.id == who)?.clone();
                 let mut first = Vec::new();
-                if self.chosen == Some(to) && self.can_make_file() && !self.with_facts(build, cx, |f| f.has_newer(who))
-                {
+                if chosen && self.can_make_file() && !self.with_facts(build, cx, |f| f.has_newer(who)) {
                     let page = cx.entity();
                     let make = move |window: &mut Window, cx: &mut App| {
                         page.update(cx, |page, cx| page.make_file(window, cx));
                     };
                     first.push(MenuRow::new(format!("Create a file for {}", friend.name), make).into());
                 }
-                person_menu(id, Whom::Friend(friend), folder, first, window, cx)
+                let trigger = about(&friend.name);
+                let whom = Whom::Friend(friend);
+                menu(id, trigger, move |_| entries(&whom, folder.as_ref(), first.clone()), window, cx)
             }
             OfferTo::Group(group) => {
                 let group = people.groups.iter().find(|known| known.id == group)?.clone();
-                person_menu(id, Whom::Group(group), folder, Vec::new(), window, cx)
+                let trigger = about(&group.name);
+                let whom = Whom::Group(group);
+                menu(id, trigger, move |_| entries(&whom, folder.as_ref(), Vec::new()), window, cx)
             }
             OfferTo::Invited(invitation) => {
-                let trigger = Button::new(SharedString::from(format!("{id}-button")))
-                    .ghost()
-                    .icon(IconName::Ellipsis)
-                    .size(dp(36.0))
-                    .px(dp(0.0))
-                    .rounded(px(10.0))
-                    .accessibility_label("More about the invitation")
-                    .tooltip("More");
+                let trigger = about("the invitation");
                 menu(id, trigger, move |_| invitation_entries(invitation), window, cx)
             }
             OfferTo::SomeoneNew => return None,
