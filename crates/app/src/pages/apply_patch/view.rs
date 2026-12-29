@@ -185,7 +185,13 @@ impl ApplyPatchPage {
                     .child(div().min_w_0().child(div().text_color(t.fg).child(words)).child(TRUST)),
             }
         });
+        // What whoever made it says is new, before it is applied.
+        let news = self.opened().map(|opened| opened.info.notes.trim()).filter(|notes| !notes.is_empty());
+        let news = news.map(|notes| format!("What\u{2019}s new: {notes}"));
+        let said = news.iter().fold(said, |said, news| format!("{said}, {news}"));
+        let news = news.map(|news| div().line_clamp(3).child(news));
         let below = div().flex().flex_col().gap(dp(10.0)).child(div().truncate().child(place)).children(signed);
+        let below = below.children(news);
         let piece = Piece::lines(Lines::new("Patch", shown).date(below)).hollow(name.is_none());
         if !free {
             return piece;

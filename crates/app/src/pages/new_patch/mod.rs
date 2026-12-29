@@ -150,6 +150,15 @@ pub struct NewPatchPage {
 pub const PRESETS: [(Preset, &str); 3] =
     [(Preset::Fast, "Fast"), (Preset::Balanced, "Balanced"), (Preset::MaximumSavings, "Smallest")];
 
+/// What each of them means, in the same words in both places.
+pub fn preset_words(preset: Preset) -> &'static str {
+    match preset {
+        Preset::Fast => "Done sooner, the patch is larger.",
+        Preset::Balanced => "Right for almost everything.",
+        Preset::MaximumSavings => "Takes much longer, good for a slow connection.",
+    }
+}
+
 impl NewPatchPage {
     pub fn new(sides: PatchSides, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let library = Loaded::new(cx, folders, |event| matches!(event, StoreEvent::Library));
@@ -177,7 +186,7 @@ impl NewPatchPage {
             open: None,
             preset: None,
             name: cx.new(|cx| InputState::new(window, cx).placeholder("For example: December Update")),
-            notes: cx.new(|cx| TextareaState::new(window, cx).rows(3).placeholder("What changed")),
+            notes: cx.new(|cx| TextareaState::new(window, cx).rows(3).placeholder("Shown to whoever gets the patch")),
             saved_as: None,
             save_in: None,
             gone: None,

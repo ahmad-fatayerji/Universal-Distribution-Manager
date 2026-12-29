@@ -281,12 +281,17 @@ impl Backend for DemoBackend {
                 true => PeerRef { id: seed::device(8), name: String::new(), presence: Presence::Offline },
                 false => seed::peer(1),
             });
+            let made = s.patched.iter().rev().find(|(made, ..)| made == path);
+            let (label, notes) = match made {
+                Some((_, label, notes)) => (label.clone().or_else(|| Some("V1.4.2".into())), notes.clone()),
+                None => (Some("V1.4.2".into()), "Fixes the crash on the harbour map.".into()),
+            };
             Ok(PatchInfo {
                 path: path.to_path_buf(),
                 patch_bytes: 14 * GB / 10,
                 full_size: 48 * GB,
-                label: Some("V1.4.2".into()),
-                notes: "Fixes the crash on the harbour map.".into(),
+                label,
+                notes,
                 publisher,
                 // What the first folder has, or V1.4.0.
                 from_build: seed::build(0, if for_nobody(path) { 5 } else { 0 }),

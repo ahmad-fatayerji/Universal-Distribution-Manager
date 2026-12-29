@@ -35,6 +35,8 @@ pub struct State {
     pub(super) temporary_bytes: u64,
     /// Items with a safety copy.
     pub(super) copies: HashSet<CollectionId>,
+    /// Patches made here, with the name and the notes that were typed for them.
+    pub(super) patched: Vec<(PathBuf, Option<String>, String)>,
     /// Orders jobs started within the same instant, and numbers them.
     pub(super) clock: i64,
     /// Seconds of work until a followed friend offers something new.
@@ -86,6 +88,7 @@ impl State {
             },
             temporary_bytes: if empty { 0 } else { 620 * MB },
             copies: HashSet::new(),
+            patched: Vec::new(),
             clock: 0,
             offer_in: None,
             share_breaks: true,

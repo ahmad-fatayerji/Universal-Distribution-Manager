@@ -79,12 +79,16 @@ impl State {
                 JobOutcome::Done
             }
             Effect::Patch(request) if self.identical(&request) => JobOutcome::NothingToPatch,
-            Effect::Patch(request) => JobOutcome::PatchCreated(PatchSummary {
-                path: request.output,
-                patch_bytes: GB * 14 / 10,
-                full_size: 48 * GB,
-                changed_files: 37,
-            }),
+            Effect::Patch(request) => {
+                // Whoever opens it reads what was typed.
+                self.patched.push((request.output.clone(), request.label, request.notes));
+                JobOutcome::PatchCreated(PatchSummary {
+                    path: request.output,
+                    patch_bytes: GB * 14 / 10,
+                    full_size: 48 * GB,
+                    changed_files: 37,
+                })
+            }
             Effect::PreviewImport(item, from) => JobOutcome::ImportPreview(Box::new(self.import_preview(item, from)?)),
             Effect::Import(request) => JobOutcome::PackageImported(self.import(request, events)?),
             Effect::Export(output) => JobOutcome::Exported(output),
