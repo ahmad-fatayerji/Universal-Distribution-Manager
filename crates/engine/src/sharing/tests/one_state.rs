@@ -1,4 +1,7 @@
-//! What others are told is one state of things, however many threads are at it.
+//! What others are told is one state of things, however many threads are at it,
+//! and what they were told before does not make an offer news again.
+
+use udm_api::{IncomingState, OfferAnswer};
 
 use super::*;
 
@@ -143,4 +146,92 @@ fn nothing_is_told_about_an_item_under_its_former_id() {
     alex.engine.link_shared_item(theirs, LinkTarget::ExistingFolder(folder)).unwrap();
     assert!(offered_to(&alex, sam).is_empty() && alex.engine.offers().unwrap().is_empty());
     assert!(!facts(alex.inner()).unwrap().may_download(sam, item));
+}
+
+/// Sam, who knows version `n` of an item, for the numbers used here.
+fn listener() -> (TestEngine, CollectionId, impl Fn(u8) -> BuildId) {
+    let sam = person("Sam");
+    let item = sam.add(&sam.folder("Game", &game(902)));
+    for n in 1..=3 {
+        sam.inner().db.record_version(item, BuildId([n; 32]), VersionEvent::Seen, now_unix()).unwrap();
+    }
+    (sam, item, |n| BuildId([n; 32]))
+}
+
+#[test]
+fn an_offer_that_was_left_out_for_a_moment_comes_back_as_it_was() {
+    let (sam, item, build) = listener();
+    let eve = absent_friend(&sam, "Eve");
+    let mut events = sam.engine.subscribe();
+    let only = || {
+        let mut offers = sam.engine.incoming_offers().unwrap();
+        assert_eq!(offers.len(), 1);
+        offers.remove(0)
+    };
+    says(&sam, eve, 1, offers_this(item, build(1), "Look"));
+    assert_eq!(notes(&mut events), 1);
+    let first = only();
+    sam.engine.answer_offer(first.id, OfferAnswer::NotNow).unwrap();
+
+    // Taken back, for all anybody here can know.
+    says(&sam, eve, 2, wire::Social::default());
+    assert!(sam.engine.incoming_offers().unwrap().is_empty());
+    assert_eq!(sam.engine.answer_offer(first.id, OfferAnswer::NotNow).unwrap_err().kind(), ErrorKind::NotFound);
+    let again = offers_this(item, build(1), "Look again");
+    let theirs = again.offers[0].id;
+    let wire::Reply::Social(reply) = says(&sam, eve, 3, again) else { panic!("no answer") };
+    assert_eq!(reply.answers, [(theirs, wire::WireAnswer::NotNow)]);
+    assert_eq!((only().id, only().state), (first.id, IncomingState::NotNow));
+    assert_eq!(only().text.as_deref(), Some("Look again"));
+    assert_eq!(notes(&mut events), 0);
+
+    // What is offered after a while is offered anew.
+    says(&sam, eve, 4, wire::Social::default());
+    sam.inner().sharing.social.time_is_up();
+    says(&sam, eve, 5, offers_this(item, build(1), ""));
+    assert_eq!((only().state, notes(&mut events)), (IncomingState::Open, 1));
+    assert_ne!(only().id, first.id);
+
+    // So is a version that another one had replaced: somebody chose it again.
+    sam.engine.answer_offer(only().id, OfferAnswer::NotNow).unwrap();
+    says(&sam, eve, 6, offers_this(item, build(2), ""));
+    says(&sam, eve, 7, offers_this(item, build(1), ""));
+    assert_eq!((only().state, notes(&mut events)), (IncomingState::Open, 2));
+
+    // Nothing is remembered of somebody who was blocked.
+    sam.engine.answer_offer(only().id, OfferAnswer::NotNow).unwrap();
+    says(&sam, eve, 8, wire::Social::default());
+    sam.engine.set_blocked(eve, true).unwrap();
+    sam.engine.set_blocked(eve, false).unwrap();
+    says(&sam, eve, 9, offers_this(item, build(1), ""));
+    assert_eq!(only().state, IncomingState::Open);
+}
+
+#[test]
+fn what_was_said_to_an_offer_is_told_once_more_when_it_is_made_again() {
+    let (sam, item, build) = listener();
+    let eve = absent_friend(&sam, "Eve");
+    let numbered = |number: u64, social: wire::Social| wire::Social { number, ..social };
+    let first = offers_this(item, build(1), "");
+    assert!(social::apply(sam.inner(), eve, numbered(1, first.clone())).unwrap(), "it is new");
+    assert!(!social::apply(sam.inner(), eve, numbered(2, first)).unwrap(), "it is known, and Eve knows that");
+    // She does not know yet that the answer to the first one is for this, too.
+    assert!(social::apply(sam.inner(), eve, numbered(3, offers_this(item, build(1), ""))).unwrap());
+}
+
+#[test]
+fn offers_that_are_missing_cannot_fill_the_memory() {
+    let (sam, _, _) = listener();
+    let eve = absent_friend(&sam, "Eve");
+    let build = BuildId([1; 32]);
+    for number in 1..=8 {
+        let items: Vec<CollectionId> = (0..wire::MAX_OFFERS).map(|_| CollectionId::new()).collect();
+        let one =
+            |collection| wire::WireOffer { id: OfferId::new(), collection, build, text: String::new(), gone: false };
+        let offers = items.into_iter().map(one).collect();
+        social::apply(sam.inner(), eve, wire::Social { number, offers, ..wire::Social::default() }).unwrap();
+        // As if all of them had been described and shown.
+        ledger(sam.inner()).change(|ledger| ledger.received.iter_mut().for_each(|o| o.announced = true)).unwrap();
+    }
+    assert!(sam.inner().sharing.social.missing() <= 256);
 }

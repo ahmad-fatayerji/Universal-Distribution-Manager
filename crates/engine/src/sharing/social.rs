@@ -48,6 +48,13 @@ const MEMBER_OFFERS: usize = 32;
 const ALL_MEMBER_OFFERS: usize = 1024;
 /// Installed versions kept of everybody who is no friend.
 const ALL_MEMBER_VERSIONS: usize = 16_384;
+/// How long it is remembered what the user said to an offer that its sender does
+/// not mention any more. It is not shown meanwhile. If it comes back this soon
+/// it was left out or taken back by mistake, and is no news to anybody; later it
+/// is an offer like any other.
+const MISSING_FOR: Duration = Duration::from_secs(600);
+/// Offers remembered like that at once; the oldest give way.
+const MAX_MISSING: usize = 256;
 
 /// Counts what each device does in a while.
 #[derive(Default)]
@@ -74,6 +81,12 @@ struct Told {
     at: Instant,
 }
 
+/// An offer that its sender does not mention any more.
+struct Missing {
+    offer: Received,
+    until: Instant,
+}
+
 pub(super) struct State {
     /// Tells the messages of this run from those of others.
     run: u64,
@@ -86,6 +99,8 @@ pub(super) struct State {
     /// here, and whether that is the present connection.
     old: Mutex<HashMap<DeviceId, bool>>,
     told: Mutex<HashMap<DeviceId, Told>>,
+    /// Oldest first. Not kept on disk: it is only about the next few minutes.
+    missing: Mutex<Vec<Missing>>,
     /// How much of the offers made from here each device said it has fetched.
     progress: Mutex<HashMap<DeviceId, HashMap<OfferId, u64>>>,
     /// Something that others are told may be different now.
@@ -109,6 +124,7 @@ impl Default for State {
             notes: Rate::default(),
             old: Mutex::default(),
             told: Mutex::default(),
+            missing: Mutex::default(),
             progress: Mutex::default(),
             dirty: AtomicBool::new(false),
             waiting: Mutex::default(),
@@ -151,10 +167,41 @@ impl State {
         }
     }
 
+    /// Remembers offers that are not mentioned any more, as far as the user knew
+    /// of them.
+    fn miss(&self, offers: Vec<Received>) {
+        let mut missing = self.missing.lock();
+        for offer in offers.into_iter().filter(|offer| offer.announced) {
+            missing.retain(|past| past.offer.id != offer.id);
+            missing.push(Missing { offer, until: Instant::now() + MISSING_FOR });
+        }
+        let excess = missing.len().saturating_sub(MAX_MISSING);
+        missing.drain(..excess);
+    }
+
+    /// One of them that is mentioned again soon enough.
+    fn is_back(&self, is_it: impl Fn(&Received) -> bool) -> Option<Received> {
+        let mut missing = self.missing.lock();
+        missing.retain(|past| Instant::now() < past.until);
+        let at = missing.iter().position(|past| is_it(&past.offer))?;
+        Some(missing.remove(at).offer)
+    }
+
+    /// As if those that are missing had been for long.
+    #[cfg(test)]
+    pub(super) fn time_is_up(&self) {
+        self.missing.lock().iter_mut().for_each(|past| past.until = Instant::now());
+    }
+
     /// The messages that were begun.
     #[cfg(test)]
     pub(super) fn begun(&self) -> u64 {
         self.count.load(Ordering::Relaxed)
+    }
+
+    #[cfg(test)]
+    pub(super) fn missing(&self) -> usize {
+        self.missing.lock().len()
     }
 
     /// Whether this message is newer than all before it, of which it is then
@@ -402,24 +449,32 @@ pub(super) fn outgoing(engine: &Inner, device: DeviceId) -> Result<Option<Social
 /// item, offered and said.
 pub(super) fn forget_strangers(engine: &Inner) -> Result<()> {
     let current = facts(engine)?;
-    let forgotten = ledger(engine).change_if_different(|ledger| {
-        let before = ledger.received.len() + ledger.versions.len();
-        ledger.received.retain(|offer| current.concerns(offer.from, offer.collection));
+    let state = &engine.sharing.social;
+    let (over, forgotten) = ledger(engine).change_if_different(|ledger| {
+        let before = ledger.versions.len();
+        let received = std::mem::take(&mut ledger.received).into_iter();
+        let (kept, over): (Vec<_>, Vec<_>) = received.partition(|offer| current.concerns(offer.from, offer.collection));
+        ledger.received = kept;
         ledger.versions.retain(|(device, collection), _| current.concerns(*device, *collection));
         for sent in &mut ledger.sent {
             sent.answers.retain(|device, _| current.is_known(*device));
         }
-        before != ledger.received.len() + ledger.versions.len()
+        let forgotten = !over.is_empty() || before != ledger.versions.len();
+        (over, forgotten)
     })?;
-    engine.sharing.social.progress.lock().retain(|device, _| current.is_known(*device));
+    // An item that is not in the list of a group any more may be again soon.
+    state.miss(over);
+    state.missing.lock().retain(|past| current.is_known(past.offer.from));
+    state.progress.lock().retain(|device, _| current.is_known(*device));
     if forgotten {
         notify(engine, false);
     }
     Ok(())
 }
 
-/// Takes in what a device says. Returns whether it offers something new.
-fn apply(engine: &Inner, device: DeviceId, social: Social) -> Result<bool> {
+/// Takes in what a device says. Returns whether there is an offer it has not
+/// been answered yet.
+pub(super) fn apply(engine: &Inner, device: DeviceId, social: Social) -> Result<bool> {
     let state = &engine.sharing.social;
     if state.old.lock().remove(&device).is_some() {
         notify(engine, false);
@@ -465,29 +520,33 @@ fn apply(engine: &Inner, device: DeviceId, social: Social) -> Result<bool> {
         for offer in wanted.iter().rev() {
             // What is remembered belongs to the version: offering it once more
             // is no news.
-            let same = |seen: &Received| (seen.collection, seen.build) == (offer.collection, offer.build);
-            let text = wire::clean_text(&offer.text);
-            mine.push(match kept.iter().position(same) {
-                Some(at) => Received { theirs: offer.id, text, gone: offer.gone, ..kept.swap_remove(at) },
-                None => {
-                    new = true;
-                    Received {
-                        id: OfferId::new(),
-                        theirs: offer.id,
-                        from: device,
-                        collection: offer.collection,
-                        build: offer.build,
-                        text,
-                        received: now,
-                        gone: offer.gone,
-                        had: false,
-                        fetched: false,
-                        not_now: false,
-                        announced: false,
-                    }
-                }
+            let same =
+                |seen: &Received| (seen.from, seen.collection, seen.build) == (device, offer.collection, offer.build);
+            let known = match kept.iter().position(same) {
+                Some(at) => Some(kept.swap_remove(at)),
+                None => state.is_back(same),
+            };
+            new |= known.as_ref().is_none_or(|known| known.theirs != offer.id);
+            let known = known.unwrap_or_else(|| Received {
+                id: OfferId::new(),
+                theirs: offer.id,
+                from: device,
+                collection: offer.collection,
+                build: offer.build,
+                text: String::new(),
+                received: now,
+                gone: false,
+                had: false,
+                fetched: false,
+                not_now: false,
+                announced: false,
             });
+            mine.push(Received { theirs: offer.id, text: wire::clean_text(&offer.text), gone: offer.gone, ..known });
         }
+        // Another version in its place is a new word about the item. Without
+        // one it may be back in a moment.
+        kept.retain(|seen| wanted.iter().all(|offer| offer.collection != seen.collection));
+        state.miss(kept);
         mine.sort_by_key(|offer| offer.received);
         let mut different = mine != before;
         ledger.received = others;
@@ -581,7 +640,8 @@ pub(super) fn send(engine: &Inner, running: &Running, device: DeviceId) -> Resul
     let failed = match answered {
         Ok(Some(Reply::Social(theirs))) => {
             if apply(engine, device, theirs)? {
-                // They do not know yet that it arrived.
+                // They do not know yet that it arrived, or what was said to it
+                // when it was offered before.
                 engine.sharing.queue.push(Task::Social(device));
             }
             return Ok(());
