@@ -369,14 +369,22 @@ fn offered(room: &Room, cx: &App) -> Vec<AnyElement> {
         .filter(|offer| store.item(offer.collection).is_none())
         .map(|offer| {
             let id = offer.collection;
+            // Its page says where it would go; nothing is linked or fetched here.
+            let get = move |window: &mut Window, cx: &mut App| nav::open_folder(id, window, cx);
+            let row =
+                Way::new(SharedString::from(format!("add-offer-{id}")), IconName::Users, format!("{}…", offer.name));
+            // The version that somebody offered is the one on its row on Home and on
+            // its page.
+            if let Some(offered) = people.incoming.iter().find(|offered| offered.item == id) {
+                let line = format!("{}, {} offers it", offered.version.title(), offered.from.name);
+                return row.disc(Disc::of(&offered.from, &people)).line(line).row(room, get, cx);
+            }
             let from = crate::flows::people::words::audience_names(&offer.via);
             // With several, none of them is known to be the one that counts.
             let line = match offer.versions.as_slice() {
                 [one] => format!("{}, {from} offers it", one.label().title()),
                 _ => format!("{from} offers it"),
             };
-            // Its page says where it would go; nothing is linked or fetched here.
-            let get = move |window: &mut Window, cx: &mut App| nav::open_folder(id, window, cx);
             // One friend by their letter, everybody else as people.
             let who = match offer.via.as_slice() {
                 [Audience::Friend { id, .. }] => people.friends.iter().find(|friend| friend.id == *id),
@@ -389,10 +397,7 @@ fn offered(room: &Room, cx: &App) -> Vec<AnyElement> {
                 }
                 None => Disc::group(),
             };
-            Way::new(SharedString::from(format!("add-offer-{id}")), IconName::Users, format!("{}…", offer.name))
-                .disc(disc)
-                .line(line)
-                .row(room, get, cx)
+            row.disc(disc).line(line).row(room, get, cx)
         })
         .collect()
 }

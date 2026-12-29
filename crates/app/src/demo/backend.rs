@@ -198,19 +198,15 @@ impl Backend for DemoBackend {
     }
 
     fn discover_games(&self) -> Result<Vec<DiscoveredGame>> {
-        self.read(|_| {
-            let game = |name: &str, launcher: &str, already_added| DiscoveredGame {
+        self.read(|s| {
+            let game = |name: &str| DiscoveredGame {
                 name: name.into(),
                 path: PathBuf::from(format!("C:\\Program Files (x86)\\Steam\\steamapps\\common\\{name}")),
-                launcher: launcher.into(),
+                launcher: "Steam".into(),
                 launcher_version: Some("Build 2231".into()),
-                already_added,
+                already_added: s.items.iter().any(|item| item.info.name == name),
             };
-            Ok(vec![
-                game("Hollow Reach", "Steam", true),
-                game("Tidewater", "Steam", false),
-                game("Ember Trail", "Steam", false),
-            ])
+            Ok(["Hollow Reach", "Tidewater", "Ember Trail"].map(game).to_vec())
         })
     }
 
