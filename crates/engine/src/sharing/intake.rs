@@ -12,12 +12,13 @@ use udm_network::CollectionOffer;
 use udm_sharing::{MetadataBundle, verify_release};
 use udm_storage::{Collection, VersionEvent};
 
+use super::awaited::{self, Arrival};
 use super::book::Terms;
 use super::offered::{self, Offers};
 use super::releases::{self, within_limits};
 use super::wire::{self, Card};
 use super::{book, facts, friends};
-use crate::{Inner, items, now_unix, update};
+use crate::{Inner, items, now_unix};
 
 const MAX_BUILDS: usize = 256;
 const PAGE: u32 = 1000;
@@ -35,9 +36,9 @@ pub(super) struct Intake {
     /// something is said differently.
     content: BTreeSet<CollectionId>,
     described: BTreeSet<CollectionId>,
-    /// New releases as `(item, version, publisher)`, and the items whose
-    /// versions have to be looked at again because of them.
-    arrived: Vec<(CollectionId, BuildId, DeviceId)>,
+    /// New releases, and the items whose versions have to be looked at again
+    /// because of them.
+    arrived: Vec<Arrival>,
     unsettled: BTreeSet<CollectionId>,
     /// For the sharing records, which are written once.
     terms: BTreeMap<CollectionId, Terms>,
@@ -177,7 +178,7 @@ impl Intake {
         friends::remember_device(engine, record.publisher, None, false)?;
         if releases::store(engine, &release)? {
             self.unsettled.insert(id);
-            self.arrived.push((id, record.build, record.publisher));
+            self.arrived.push(Arrival { collection: id, build: record.build, publisher: record.publisher });
         }
         Ok(())
     }
@@ -336,11 +337,9 @@ impl Intake {
         if !described.is_empty() {
             engine.emit(Event::SharingChanged);
         }
-        for (id, build, publisher) in self.arrived {
-            if facts(engine)?.may_publish(publisher, id) {
-                update::release_arrived(engine, id, build, publisher)?;
-            }
+        for arrival in self.arrived {
+            awaited::arrived(engine, arrival)?;
         }
-        Ok(())
+        awaited::look_again(engine)
     }
 }

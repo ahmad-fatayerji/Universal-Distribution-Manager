@@ -246,3 +246,28 @@ fn add_ons_that_are_on_can_still_be_switched_off() {
     switch(&t, id, None);
     assert_folder(&t.path("App"), &game(0).file("saves/slot1", "played"));
 }
+
+/// What add-ons made of the earlier version is not kept over a restart.
+#[test]
+fn with_add_ons_on_it_can_be_taken_back_after_a_restart() {
+    let mut t = TestEngine::new();
+    let id = item(&t, &game(0));
+    let files = Tree::new().file("app.exe", "patched").file("saves/slot9", "from the add-on");
+    let package = import(&t, id, "Extra", PackageSource::Folder(t.folder("extra", &files)));
+    let with = t.engine.create_profile(id, "With", &[package]).unwrap();
+    switch(&t, id, Some(with));
+    play(&t, id);
+    let played = Tree::read_from(&t.path("App"));
+    let before = now(&t, id).build;
+    leave_out(&t, id, &[SAVES]);
+    t.reopen();
+
+    leave_out(&t, id, &[]);
+    assert!(t.engine.file_scope(id).unwrap().patterns.is_empty());
+    assert_eq!(builds(&t, id), [before]);
+    assert_folder(&t.path("App"), &played);
+    switch(&t, id, None);
+    assert_folder(&t.path("App"), &game(0).file("saves/slot1", "played"));
+    switch(&t, id, Some(with));
+    assert_folder(&t.path("App"), &played);
+}

@@ -13,6 +13,7 @@ use udm_core::{
 };
 use udm_patch::PatchFile;
 
+use crate::differences::{Differences, widest};
 use crate::items::ItemRecord;
 use crate::jobs::JobContext;
 use crate::patches::{Statements, statements};
@@ -64,52 +65,56 @@ impl Target {
     /// what was installed, or removed them: that is none of the add-ons' business,
     /// and what was there before may be nowhere any more.
     pub(crate) fn only_switch(&mut self, managed: &Manifest) -> Result<()> {
-        let Some(gave) = self.installed.clone() else { return Ok(()) };
-        let recorded = self.recorded.clone().unwrap_or_else(|| gave.clone());
-        let applied = switched(&gave, &self.composed, &recorded)?;
-        if applied.build_id() != self.composed.build_id() {
-            self.applied = Arc::new(applied);
+        let Some(gave) = &self.installed else { return Ok(()) };
+        if let Some(recorded) = &self.recorded {
+            self.applied = Arc::new(switched(gave, &self.composed, recorded)?);
         }
-        let files = switched(&gave, &self.composed, managed)?;
-        self.files = if files.build_id() == self.applied.build_id() { self.applied.clone() } else { Arc::new(files) };
+        let recorded = self.recorded.as_ref().unwrap_or(gave);
+        self.files = if managed.build_id() == recorded.build_id() {
+            self.applied.clone()
+        } else {
+            Arc::new(switched(gave, &self.composed, managed)?)
+        };
         Ok(())
     }
 
-    /// Leaves as the folder has them the files that need one of the blocks in
+    /// Leaves as the folder has them the originals that need one of the blocks in
     /// `missing`, which are nowhere to be had, so that all other files can still
-    /// be switched. Returns them with the size they would have had.
+    /// be switched. Returns them with the size they would have had. A file of an
+    /// add-on is no original: without it there is nothing to switch to.
     pub(crate) fn leave_as_found(&mut self, managed: &Manifest, missing: &[BlobRef]) -> Result<Vec<(RelPath, u64)>> {
         let missing: HashSet<ContentHash> = missing.iter().map(|blob| blob.hash).collect();
+        // A program may have written its file under a name in other case. That
+        // one has to stay then, not go with the name that is expected.
+        let managed_files: HashMap<String, &FileEntry> =
+            managed.files.iter().map(|file| (file.path.collision_key(), file)).collect();
         let mut left = Vec::new();
         let mut files = Vec::with_capacity(self.files.files.len());
         for file in &self.files.files {
-            let found = managed.file(&file.path);
+            if !file.chunks.iter().any(|chunk| missing.contains(&chunk.hash)) {
+                files.push(file.clone());
+                continue;
+            }
+            let found = managed_files.get(&file.path.collision_key()).copied();
             let changes = found.is_none_or(|found| found.hash != file.hash);
-            if changes && file.chunks.iter().any(|chunk| missing.contains(&chunk.hash)) {
+            let is_original = self.base.file(&file.path).is_some_and(|original| original.hash == file.hash);
+            if changes && is_original {
                 left.push((file.path.clone(), file.size));
                 files.extend(found.cloned());
             } else {
                 files.push(file.clone());
             }
         }
-        self.files = Arc::new(Manifest::new(self.files.chunking, files, self.files.empty_dirs.clone())?);
+        self.files = Arc::new(Manifest::new(widest(&[&self.files, managed]), files, self.files.empty_dirs.clone())?);
         Ok(left)
     }
 }
 
 /// `after` where it differs from `before`, and `found` everywhere else.
 fn switched(before: &Manifest, after: &Manifest, found: &Manifest) -> Result<Manifest> {
-    let by_path = |list: &Manifest| -> HashMap<String, ContentHash> {
-        list.files.iter().map(|file| (file.path.collision_key(), file.hash)).collect()
-    };
-    let (old, new) = (by_path(before), by_path(after));
-    let stays = |path: &RelPath| {
-        let key = path.collision_key();
-        old.get(&key) == new.get(&key)
-    };
-    let kept = found.files.iter().filter(|file| stays(&file.path));
-    let mut files: Vec<FileEntry> = kept.chain(after.files.iter().filter(|file| !stays(&file.path))).cloned().collect();
-    files.sort_unstable_by(|a, b| a.path.cmp(&b.path));
+    let different = Differences::between(before, after);
+    let kept = found.files.iter().filter(|file| !different.contains(&file.path));
+    let files: Vec<FileEntry> = kept.chain(different.sides().filter_map(|(_, after)| after)).cloned().collect();
 
     let dirs = |list: &Manifest| -> HashSet<String> { list.empty_dirs.iter().map(RelPath::collision_key).collect() };
     let (old, new) = (dirs(before), dirs(after));
@@ -117,17 +122,15 @@ fn switched(before: &Manifest, after: &Manifest, found: &Manifest) -> Result<Man
         let key = dir.collision_key();
         old.contains(&key) == new.contains(&key)
     };
-    // A folder is only listed while it is empty.
-    let occupied: HashSet<String> =
-        files.iter().flat_map(|file| file.path.ancestors()).map(|dir| dir.collision_key()).collect();
     let kept = found.empty_dirs.iter().filter(|dir| stays(dir));
-    let mut empty_dirs: Vec<RelPath> = kept
-        .chain(after.empty_dirs.iter().filter(|dir| !stays(dir)))
-        .filter(|dir| !occupied.contains(&dir.collision_key()))
-        .cloned()
-        .collect();
-    empty_dirs.sort_unstable();
-    Manifest::new(found.chunking, files, empty_dirs)
+    let mut empty_dirs: Vec<RelPath> = kept.chain(after.empty_dirs.iter().filter(|dir| !stays(dir))).cloned().collect();
+    if !empty_dirs.is_empty() {
+        // A folder is only listed while it is empty.
+        let occupied: HashSet<String> =
+            files.iter().flat_map(|file| file.path.ancestors()).map(|dir| dir.collision_key()).collect();
+        empty_dirs.retain(|dir| !occupied.contains(&dir.collision_key()));
+    }
+    Manifest::new(widest(&[found, after]), files, empty_dirs)
 }
 
 pub(crate) fn resolve(engine: &Inner, source: &UpdateSource, job: &JobContext) -> Result<Target> {
@@ -164,7 +167,8 @@ fn for_item(
 ) -> Result<Target> {
     let composed = packages::compose(engine, &item, &base, profile, &job.ctx)?;
     let installed = items::given(engine, &item)?;
-    let recorded = items::applied(engine, &item)?;
+    let differs = item.installation.given_build.is_some();
+    let recorded = if differs { items::applied(engine, &item)? } else { None };
     Ok(Target {
         item_name: item.collection.name.clone(),
         root: item.root().to_owned(),
@@ -297,4 +301,25 @@ fn patch(engine: &Inner, file: &std::path::Path, folder: &std::path::Path, job: 
     target.patch = Some(patch);
     target.said = Some(said);
     Ok(target)
+}
+
+#[cfg(test)]
+mod tests {
+    use udm_core::testkit::{TEST_CHUNKING, Tree, random_bytes};
+
+    use super::*;
+
+    /// A version from somebody who cuts files into larger blocks than this item.
+    #[test]
+    fn a_switch_takes_files_that_are_cut_into_larger_blocks() {
+        let large = ChunkingParams::with_average(64 * 1024);
+        let folder = Tree::new().file("app.exe", random_bytes(1, 200_000)).file("save.dat", "level 7");
+        let after = Tree::new().file("app.exe", random_bytes(2, 300_000)).manifest(large);
+        let before = folder.clone().without("save.dat").manifest(TEST_CHUNKING);
+        assert!(after.files[0].chunks.iter().any(|chunk| chunk.len > TEST_CHUNKING.max));
+
+        let result = switched(&before, &after, &folder.manifest(TEST_CHUNKING)).unwrap();
+        let expected = folder.file("app.exe", random_bytes(2, 300_000)).manifest(large);
+        assert_eq!(result.build_id(), expected.build_id());
+    }
 }

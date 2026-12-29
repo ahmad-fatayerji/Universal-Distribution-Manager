@@ -15,8 +15,9 @@ use udm_core::version::{BuildRelation, describe};
 use udm_core::{BuildId, CollectionId, Error, ErrorKind, Manifest, Result, VersionClaim};
 use udm_storage::VersionEvent;
 
-use super::record::{Cause, NewState, record_state};
+use super::record::{Cause, NewState, record_state, with_files};
 use super::{ItemRecord, applied, base, find, given, notes, observe, scan};
+use crate::differences::Differences;
 use crate::jobs::{self, JobContext, JobSpec, Step};
 use crate::{Inner, keeping, sharing, update};
 
@@ -61,41 +62,31 @@ fn run(engine: &Inner, item: &ItemRecord, scope: TrackedScope, job: &JobContext)
     let undo = notes::left_out(engine, installation.id).filter(|undo| {
         undo.exclude == scope.exclude && Some(undo.after.0) == before_base && Some(undo.after.1) == before_applied
     });
-    if undo.is_none() && scope == installation.scope {
-        // Asked for twice. Nothing changes, and it can still be taken back.
-        return Ok(());
-    }
     let old_base = base(engine, item)?.ok_or_else(missing)?;
     let old_applied = applied(engine, item)?.ok_or_else(missing)?;
     let own = notes::own_files(engine, installation.id, old_applied.build_id());
     let gave = given(engine, item)?.ok_or_else(missing)?;
-    let gave_build = super::given_build(engine, item, old_applied.build_id());
+    let undo = match undo {
+        Some(undo) => earlier_state(engine, item, &undo, [&old_base, &old_applied, &gave])?.map(|state| (undo, state)),
+        None => None,
+    };
+    if undo.is_none() && scope == installation.scope {
+        // Asked for twice. Nothing changes, and it can still be taken back.
+        return Ok(());
+    }
 
     let mut ruled = item.clone();
     ruled.installation.scope = scope.clone();
     let rules = ruled.rules()?;
-    let (change, gave) = match &undo {
-        Some(undo) => {
-            let stored = |build| {
-                super::manifest(engine, item, build)?
-                    .ok_or_else(|| Error::new(ErrorKind::Database, "the earlier file list is no longer here"))
-            };
-            let state = NewState {
-                base: stored(undo.before.0)?,
-                profile: installation.active_profile,
-                applied: stored(undo.before.1)?,
-            };
-            let gave = stored(undo.gave)?;
-            (Change { state, claims: Vec::new(), relations: Vec::new(), scope }, gave)
-        }
+    let (undo, change) = match undo {
+        Some((undo, state)) => (Some(undo), Change { state, claims: Vec::new(), relations: Vec::new(), scope }),
         None => {
             // What an add-on brought or replaced stays, so that it can be
             // switched off.
-            let keeps = |path: &udm_core::RelPath| {
-                gave.file(path).map(|file| file.hash) != old_base.file(path).map(|file| file.hash)
-            };
+            let theirs = Differences::between(&old_base, &gave);
             let without = |list: &Manifest, rules: &ScopeMatcher| {
-                let files = list.files.iter().filter(|file| rules.is_tracked(&file.path) || keeps(&file.path));
+                let files =
+                    list.files.iter().filter(|file| rules.is_tracked(&file.path) || theirs.contains(&file.path));
                 Manifest::new(list.chunking, files.cloned().collect(), list.empty_dirs.clone()).map(Arc::new)
             };
             let new_base = without(&old_base, &rules)?;
@@ -104,13 +95,13 @@ fn run(engine: &Inner, item: &ItemRecord, scope: TrackedScope, job: &JobContext)
             let claims = if named { Vec::new() } else { engine.db.claims(id, old_base.build_id())? };
             let claims = claims.into_iter().map(|claim| VersionClaim { build: new_base.build_id(), ..claim }).collect();
             let relations = carried(engine, id, old_base.build_id(), new_base.build_id())?;
-            let new_gave = without(&gave, &rules)?;
             let state = NewState {
                 applied: without(&old_applied, &rules)?,
+                given: without(&gave, &rules)?,
                 base: new_base,
                 profile: installation.active_profile,
             };
-            (Change { state, claims, relations, scope }, new_gave)
+            (None, Change { state, claims, relations, scope })
         }
     };
     let Change { state, claims, relations, scope } = change;
@@ -143,13 +134,12 @@ fn run(engine: &Inner, item: &ItemRecord, scope: TrackedScope, job: &JobContext)
         None => Some(notes::LeftOut {
             exclude: earlier.exclude,
             before: (old, old_applied.build_id()),
-            gave: gave_build,
+            gave: gave.build_id(),
             after,
             beside: was_version,
             pinned,
         }),
     };
-    super::remember_given(engine, item, &state.applied, &gave)?;
     // Right on either side of a crash: both speak about builds.
     notes::set_left_out(engine, installation.id, remembered)?;
     // The version that has been one of its own keeps the pin it had then.
@@ -183,6 +173,30 @@ fn run(engine: &Inner, item: &ItemRecord, scope: TrackedScope, job: &JobContext)
     notes::expect(engine, installation.id, Some(after.1), after.1, own.into_iter().collect())?;
     // What still differs.
     scan::note_found(engine, &find(engine, id)?, &found)
+}
+
+/// What was recorded before something was left out. Only the list of the version
+/// itself is kept. What its add-ons made of it follows from `now`, the lists of
+/// the same three things as they are recorded: what an add-on touches was not
+/// left out. `None` if that does not lead to exactly what was there. Then the
+/// files are included again like any others.
+fn earlier_state(
+    engine: &Inner,
+    item: &ItemRecord,
+    undo: &notes::LeftOut,
+    [now_base, now_applied, now_given]: [&Manifest; 3],
+) -> Result<Option<NewState>> {
+    let Some(base) = super::manifest(engine, item, undo.before.0)? else { return Ok(None) };
+    let left_out: Vec<_> = base.files.iter().filter(|file| now_base.file(&file.path).is_none()).cloned().collect();
+    let with = |list: &Manifest, wanted: BuildId| {
+        let files = list.files.iter().chain(&left_out).cloned().collect();
+        let whole = with_files(list, list.chunking, files).ok();
+        whole.filter(|whole| whole.build_id() == wanted).map(Arc::new)
+    };
+    let (Some(applied), Some(given)) = (with(now_applied, undo.before.1), with(now_given, undo.gave)) else {
+        return Ok(None);
+    };
+    Ok(Some(NewState { base, profile: item.installation.active_profile, applied, given }))
 }
 
 /// `new` has been here since `old` was.

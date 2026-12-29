@@ -228,6 +228,8 @@ fn begin(engine: &Inner, prepared: &Prepared, keep_previous: bool, downloads: bo
         has_downloads: downloads,
         profile: target.profile,
         applied: target.applied.build_id(),
+        given: target.composed.build_id(),
+        witnesses: intent::witnesses(&prepared.managed, &target.files),
         previous: prepared.previous,
         keep_previous,
         patch,
@@ -258,12 +260,10 @@ fn begin(engine: &Inner, prepared: &Prepared, keep_previous: bool, downloads: bo
     // Also when nothing is missing any more: that is because it was downloaded.
     intent.has_downloads |= resumed.as_ref().is_some_and(|old| old.intent.has_downloads);
     let transaction = resumed.map_or_else(TransactionId::new, |old| old.transaction);
-    if let Some(item) = &target.item {
-        items::remember_given(engine, item, &target.applied, &target.composed)?;
-    }
     engine.db.batch(|| {
         engine.db.put_manifest(&target.base)?;
         engine.db.put_manifest(&target.applied)?;
+        engine.db.put_manifest(&target.composed)?;
         intent::save(engine, id, transaction, base, &intent)
     })?;
     Ok((transaction, intent))
@@ -341,16 +341,17 @@ pub(super) fn run(
             let done = Done {
                 base: target.base.clone(),
                 applied: target.applied.clone(),
+                given: target.composed.clone(),
                 beside: applied.beside,
                 serving: applied.serving,
             };
             // The files are in place. What goes wrong from here on is tried
             // again before anything else is done with the folder.
             write_down(engine, id, &intent, done, job).inspect_err(|_| recovery::settle_later(engine, item))?;
-            if let Some(now) = &applied.now {
+            if let Some(now) = applied.now {
                 items::observe::still_changed(engine, id, now)?;
             }
-            let kept = settle(engine, id, transaction, &intent).unwrap_or_else(|error| {
+            let kept = settle(engine, id, transaction, &intent, &target.files).unwrap_or_else(|error| {
                 tracing::error!(%error, "the kept versions could not be updated");
                 recovery::settle_later(engine, item);
                 false
@@ -521,6 +522,7 @@ fn after(folder: &Folder, written: &Manifest) -> Result<Manifest> {
 pub(super) struct Done {
     pub base: Arc<Manifest>,
     pub applied: Arc<Manifest>,
+    pub given: Arc<Manifest>,
     /// The user's own files in the folder.
     pub beside: Vec<RelPath>,
     /// Others get nothing from the folder until it is known what it holds.
@@ -529,7 +531,7 @@ pub(super) struct Done {
 
 /// Records the new state. Repeating it is harmless.
 fn write_down(engine: &Arc<Inner>, id: CollectionId, intent: &Intent, done: Done, job: &JobContext) -> Result<()> {
-    let Done { base, applied, beside, serving } = done;
+    let Done { base, applied, given, beside, serving } = done;
     let cut_as = base.chunking;
     // One that was deleted all the same cannot be named, and then the files are
     // at least known to be this version with something laid over it.
@@ -537,7 +539,7 @@ fn write_down(engine: &Arc<Inner>, id: CollectionId, intent: &Intent, done: Done
         Some(profile) => engine.db.profile(profile)?.map(|profile| profile.id),
         None => None,
     };
-    let state = NewState { base, profile, applied };
+    let state = NewState { base, profile, applied, given };
     record_state(engine, id, &state, Cause::Installed { beside }, || {
         for claim in &intent.claims {
             // They came with a file. That it says too much must not keep the
@@ -572,11 +574,17 @@ fn write_down(engine: &Arc<Inner>, id: CollectionId, intent: &Intent, done: Done
     Ok(())
 }
 
-/// Settles the stored blocks and only then removes the intent. Returns whether
-/// the replaced version can be restored.
-fn settle(engine: &Inner, id: CollectionId, transaction: TransactionId, intent: &Intent) -> Result<bool> {
+/// Settles the stored blocks and only then removes the intent. `folder` is what
+/// the files are now. Returns whether the replaced version can be restored.
+fn settle(
+    engine: &Inner,
+    id: CollectionId,
+    transaction: TransactionId,
+    intent: &Intent,
+    folder: &Manifest,
+) -> Result<bool> {
     let previous: Option<BuildId> = intent.previous;
-    let kept = keeping::settle(engine, id, transaction, previous, intent.keep_previous)?;
+    let kept = keeping::settle(engine, id, transaction, previous, intent.keep_previous, folder)?;
     intent::remove(engine, transaction)?;
     engine.jobs.background.submit(Task::FreeSpace);
     Ok(kept)
@@ -589,8 +597,9 @@ pub(super) fn record(
     transaction: TransactionId,
     intent: &Intent,
     done: Done,
+    folder: &Manifest,
     job: &JobContext,
 ) -> Result<bool> {
     write_down(engine, id, intent, done, job)?;
-    settle(engine, id, transaction, intent)
+    settle(engine, id, transaction, intent, folder)
 }

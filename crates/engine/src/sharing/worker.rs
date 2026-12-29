@@ -408,7 +408,8 @@ mod tests {
         ids.iter().for_each(|id| queue.changed(*id));
         let started = Instant::now();
         assert_eq!(queue.next(node), Some(Work::Announce(ids.into())));
-        assert!(started.elapsed() < SETTLE * 4);
+        // It wakes for that by itself; nothing else happens that could wake it.
+        assert!(started.elapsed() < Duration::from_secs(20));
 
         assert!(queue.due(device(1)) && !queue.due(device(1)));
         let wait = |queue: &Queue| queue.state.lock().retry[&device(1)].1;

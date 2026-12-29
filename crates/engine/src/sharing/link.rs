@@ -279,6 +279,9 @@ fn relink(
     if let Err(error) = book(engine).change(|records| records.forget_collection(old)) {
         tracing::warn!(%error, "what was remembered under the former id of an item could not be cleared");
     }
+    if let Err(error) = refresh(engine) {
+        tracing::warn!(%error, "others may still be told of an item under its former id");
+    }
     if let Err(error) = items::scan::adopt_rules(engine, shared, scope, Some(chunking)) {
         tracing::warn!(%error, "an item will take over the rules of the shared one later");
     }

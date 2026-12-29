@@ -26,6 +26,7 @@ impl Fixture {
             base_build: Some(installed),
             active_profile: None,
             applied_build: Some(installed),
+            given_build: None,
             last_scan: None,
             last_check: None,
         };
@@ -46,7 +47,7 @@ impl Fixture {
     pub fn copied_item(&self) -> CollectionId {
         let (collection, installation) = self.item(build(1));
         for n in 1..=2 {
-            self.db.set_installed_state(installation, Some(build(n)), None, Some(build(n))).unwrap();
+            self.db.set_installed_state(installation, Some(build(n)), None, Some(build(n)), None).unwrap();
             self.gather(collection, build(n), &[]);
             assert!(self.db.finish_safety_copy(collection, build(n)).unwrap());
         }
@@ -125,7 +126,7 @@ fn a_finished_copy_is_a_kept_version_from_one_moment_to_the_next() {
 
     // The next version replaces it as the copy, and it is remembered as the one
     // before. The same one once more changes neither.
-    db.set_installed_state(installation, Some(build(2)), None, Some(build(2))).unwrap();
+    db.set_installed_state(installation, Some(build(2)), None, Some(build(2)), None).unwrap();
     let two = put(&**store, b"of version 2");
     for _ in 0..2 {
         fixture.gather(collection, build(2), &[one, two]);
@@ -195,7 +196,7 @@ fn a_copy_that_is_off_can_be_given_up_whole_or_halfway() {
     db.forget_safety_copy(collection, false).unwrap();
     let copy = SafetyCopy { copied: Some(build(1)), ..SafetyCopy::default() };
     assert_eq!((db.safety_copy(collection).unwrap(), store.transactions().unwrap()), (copy, vec![]));
-    db.set_installed_state(installation, Some(build(2)), None, Some(build(2))).unwrap();
+    db.set_installed_state(installation, Some(build(2)), None, Some(build(2)), None).unwrap();
     db.set_keep_copy(collection, false).unwrap();
     db.forget_safety_copy(collection, true).unwrap();
     assert_eq!((fixture.kept(collection).len(), fixture.collect().removed_chunks), (1, 0));

@@ -124,7 +124,7 @@ fn the_dialog_knows_what_came_before_and_only_guesses_the_date() {
 
 #[test]
 fn a_download_uses_whoever_is_there_and_ends_when_the_publisher_returns() {
-    let (mut alex, sam, eve) = (person("Alex"), person("Sam"), person("Eve"));
+    let (mut alex, sam, mut eve) = (person("Alex"), person("Sam"), person("Eve"));
     let first = game(330);
     let folder = alex.folder("Game", &first);
     let item = alex.add(&folder);
@@ -148,12 +148,24 @@ fn a_download_uses_whoever_is_there_and_ends_when_the_publisher_returns() {
     alex.engine.close();
     let made = preview(&eve, item, wanted);
     assert_eq!(made.download_bytes, 220_000);
-    let request = InstallRequest { preview: made.id, keep_previous: false, conflicts: ConflictChoice::Stop };
-    let JobState::Failed(failure) = eve.finish(eve.engine.install(request).unwrap()) else { panic!("from nowhere") };
+    let request = |preview| InstallRequest { preview, keep_previous: false, conflicts: ConflictChoice::Stop };
+    let job = eve.engine.install(request(made.id)).unwrap();
+    wait_for("all that Sam has", || {
+        let job = eve.engine.jobs().unwrap().into_iter().find(|found| found.id == job)?;
+        assert!(job.state.is_active(), "{job:?}");
+        let JobState::Running(live) = job.state else { return None };
+        (live.progress.done_bytes == 160_000).then_some(())
+    });
+    reopen_impatient(&mut eve);
+    let made = preview(&eve, item, wanted);
+    let JobState::Failed(failure) = eve.finish(eve.engine.install(request(made.id)).unwrap()) else {
+        panic!("from nowhere")
+    };
     assert_eq!(failure.kind, ErrorKind::MissingData);
     assert!(!target.join("game.exe").exists(), "nothing is installed by halves");
 
     alex.reopen();
+    reopen_patient(&mut eve);
     wait_for("the publisher", || {
         let made = preview(&eve, item, wanted);
         made.sources.iter().any(|p| p.name == "Alex" && p.presence == udm_api::Presence::Direct).then_some(())

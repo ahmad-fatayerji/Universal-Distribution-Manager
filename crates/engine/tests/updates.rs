@@ -127,8 +127,7 @@ fn a_file_of_the_users_own_does_not_make_a_version_available() {
     install_with(&t, &shown, false, ConflictChoice::Stop);
     let availability = || {
         preview(&t, UpdateSource::Restore { item: id });
-        let versions = t.engine.versions(id).unwrap();
-        versions.into_iter().find(|version| version.build == build(&one)).unwrap().availability
+        t.compared(id).into_iter().find(|version| version.build == build(&one)).unwrap().availability
     };
     assert_eq!(availability(), Availability::Unavailable);
     for (path, bytes) in &one.0 {

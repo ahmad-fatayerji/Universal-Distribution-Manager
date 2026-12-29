@@ -47,6 +47,11 @@ impl ItemRecord {
         self.collection.id
     }
 
+    /// The build of [`given`].
+    pub(crate) fn given_build(&self) -> Option<BuildId> {
+        self.installation.given_build.or(self.installation.applied_build)
+    }
+
     /// The folder that is scanned and updated. For a single file, its parent.
     pub(crate) fn root(&self) -> &Path {
         &self.installation.root
@@ -195,24 +200,7 @@ pub(crate) fn applied(engine: &Inner, item: &ItemRecord) -> Result<Option<Arc<Ma
 /// What the add-ons gave: [`applied`], except where their program had changed a
 /// file of theirs when the folder was last recorded.
 pub(crate) fn given(engine: &Inner, item: &ItemRecord) -> Result<Option<Arc<Manifest>>> {
-    let Some(applied) = item.installation.applied_build else { return Ok(None) };
-    match manifest(engine, item, given_build(engine, item, applied))? {
-        Some(gave) => Ok(Some(gave)),
-        None => stored(engine, item, Some(applied)),
-    }
-}
-
-/// The build of [`given`] for what is recorded as `applied`.
-pub(crate) fn given_build(engine: &Inner, item: &ItemRecord, applied: BuildId) -> BuildId {
-    notes::gave(engine, item.installation.id, applied).unwrap_or(applied)
-}
-
-/// Keeps what the add-ons `gave` for what is about to be recorded as `applied`.
-pub(crate) fn remember_given(engine: &Inner, item: &ItemRecord, applied: &Manifest, gave: &Manifest) -> Result<()> {
-    if gave.build_id() != applied.build_id() {
-        engine.db.put_manifest(gave)?;
-    }
-    notes::set_gave(engine, item.installation.id, applied.build_id(), gave.build_id())
+    stored(engine, item, item.given_build())
 }
 
 /// The installed version without add-ons.

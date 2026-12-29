@@ -174,8 +174,7 @@ fn record_within(
     drop(disk);
     job.ctx.check()?;
     let changed = installation.base_build != Some(build);
-    super::remember_given(engine, item, &found, &gave)?;
-    let state = NewState { base: base_manifest, profile, applied: found };
+    let state = NewState { base: base_manifest, profile, applied: found, given: gave };
     record_state(engine, id, &state, Cause::Scanned { claims }, in_batch)?;
     Ok(Recorded { changed, build })
 }

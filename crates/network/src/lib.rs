@@ -29,6 +29,7 @@ mod receive;
 mod schedule;
 mod server;
 mod settings;
+mod stall;
 #[cfg(test)]
 mod tests;
 mod wire;

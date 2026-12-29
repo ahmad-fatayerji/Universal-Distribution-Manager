@@ -5,7 +5,7 @@
 //! While an offer is open it gives those it is for one version, see
 //! `Facts::by_offer`. Nothing else about sharing depends on it.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use parking_lot::Mutex;
@@ -16,7 +16,7 @@ use udm_api::{
 use udm_core::{BuildId, CollectionId, DeviceId, Error, ErrorKind, GroupId, OfferId, Result};
 use udm_storage::{SharedWith, VersionEvent};
 
-use super::facts::Facts;
+use super::facts::{Facts, Offered};
 use super::ledger::{Ledger, Sent, To};
 use super::social::Here;
 use super::wire::{self, WireAnswer};
@@ -44,6 +44,29 @@ fn refused(message: &str) -> Error {
 
 fn not_there() -> Error {
     Error::new(ErrorKind::NotFound, "this offer is not there any more")
+}
+
+/// The open offer of each item that counts for each device.
+type ByOffer = BTreeMap<(DeviceId, CollectionId), Offered>;
+
+/// Which offer of an item is open to whom, by who is who in `facts`. Of several
+/// for the same person the newest counts.
+pub(super) fn open(sent: &[Sent], facts: &Facts) -> ByOffer {
+    let mut by_offer = ByOffer::new();
+    for (place, sent) in sent.iter().enumerate().rev() {
+        let offered = Offered { id: sent.id, build: sent.build, text: sent.text.as_str().into(), place };
+        // An admin who takes the item out of a group ends it there.
+        let open = |to: &&To| !matches!(to, To::Group(id) if !is_listed(facts, *id, sent.collection));
+        for device in sent.audience.iter().filter(open).flat_map(|to| to.people(facts)) {
+            by_offer.entry((device, sent.collection)).or_insert_with(|| offered.clone());
+        }
+    }
+    by_offer
+}
+
+/// Whether an item is in the list of a group this device belongs to.
+pub(super) fn is_listed(facts: &Facts, group: GroupId, collection: CollectionId) -> bool {
+    facts.my_group(group).is_some_and(|group| group.shares(collection))
 }
 
 pub(super) fn offer(engine: &Arc<Inner>, request: OfferRequest) -> Result<OfferId> {
@@ -110,7 +133,7 @@ pub(super) fn offer(engine: &Arc<Inner>, request: OfferRequest) -> Result<OfferI
     refresh(engine)?;
     items::content_changed(engine, collection);
     node::start(engine)?;
-    reach(engine, &people_of(&*facts(engine)?, id));
+    reach(engine, &people_of(&facts(engine)?.by_offer, id));
     for group in groups {
         friends::tell_members(engine, group)?;
     }
@@ -133,8 +156,8 @@ fn make_room(engine: &Inner, collection: CollectionId, audience: &BTreeSet<To>) 
 }
 
 /// Everyone for whom this offer is the one that counts.
-fn people_of(current: &Facts, id: OfferId) -> BTreeSet<DeviceId> {
-    let offers = current.by_offer.iter().filter(|(_, offered)| offered.id == id);
+fn people_of(by_offer: &ByOffer, id: OfferId) -> BTreeSet<DeviceId> {
+    let offers = by_offer.iter().filter(|(_, offered)| offered.id == id);
     offers.map(|((device, _), _)| *device).collect()
 }
 
@@ -170,7 +193,7 @@ pub(super) fn retain(engine: &Inner, keep: impl Fn(CollectionId, To) -> bool) ->
 }
 
 pub(super) fn withdraw(engine: &Inner, id: OfferId) -> Result<()> {
-    let people = people_of(&*facts(engine)?, id);
+    let people = people_of(&facts(engine)?.by_offer, id);
     // First of all nobody gets it any more. The rest is telling them.
     let gone = ledger(engine).change_if_different(|ledger| {
         let at = ledger.sent.iter().position(|sent| sent.id == id);
@@ -212,8 +235,9 @@ pub(super) fn sweep(engine: &Inner) -> Result<()> {
     let now = now_unix();
     let ended = ledger(engine).change_if_different(|ledger| {
         let before = ledger.sent.len();
+        let by_offer = open(&ledger.sent, &current);
         ledger.sent.retain_mut(|sent| {
-            let people = people_of(&current, sent.id);
+            let people = people_of(&by_offer, sent.id);
             let answered = |device: &DeviceId| {
                 matches!(sent.answers.get(device), Some((WireAnswer::HasIt | WireAnswer::NotNow, _)))
             };
@@ -247,15 +271,18 @@ fn audience_of(engine: &Inner, current: &Facts, to: To) -> Result<Option<Audienc
 pub(super) fn offers(engine: &Arc<Inner>) -> Result<Vec<Offer>> {
     issued::sweep(engine)?;
     sweep(engine)?;
-    let current = facts(engine)?;
-    let state = &engine.sharing.social;
+    // The facts may be from before the last offer, so it is worked out here for
+    // whom each of them is.
     let sent = ledger(engine).read(|ledger| ledger.sent.clone())?;
+    let current = facts(engine)?;
+    let by_offer = open(&sent, &current);
+    let state = &engine.sharing.social;
     let mut cache = HashMap::new();
     let mut found = Vec::new();
     for offer in sent.into_iter().rev() {
         let Some(collection) = engine.db.collection(offer.collection)? else { continue };
         let mut people = Vec::new();
-        for device in people_of(&current, offer.id) {
+        for device in people_of(&by_offer, offer.id) {
             let said = offer.answers.get(&device);
             let answer = match said.map(|(answer, _)| *answer) {
                 Some(WireAnswer::Received) => OfferState::Offered,

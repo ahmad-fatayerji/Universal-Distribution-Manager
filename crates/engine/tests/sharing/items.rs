@@ -1,10 +1,10 @@
 use udm_api::{
     Availability, Backend, Channel, ConflictChoice, ConnectionState, Event, FollowMode, Following, ImportPackage,
-    InstallRequest, ItemStatus, JobKind, JobOutcome, JobState, LinkTarget, PackageSource, Presence, ShareRequest,
-    UpdateSource, VersionEdit,
+    InstallRequest, ItemStatus, JobKind, JobOutcome, JobState, LinkTarget, PackageSource, Presence, RetentionPolicy,
+    ShareRequest, UpdateSource, VersionEdit,
 };
 use udm_core::testkit::{Tree, random_bytes};
-use udm_core::{ErrorKind, Relationship};
+use udm_core::{BuildId, ErrorKind, Relationship};
 use udm_engine::testing::{assert_folder, wait_for};
 
 use super::support::*;
@@ -344,6 +344,64 @@ fn an_add_on_stays_with_whoever_added_it() {
     share(&alex, item, vec![friend(&sam)], "1", &[]);
     let target = sam.path("Game");
     receive(&sam, "Game", &target);
+    assert_folder(&target, &content);
+}
+
+/// What is offered is what can be sent: not a version of which the game has
+/// written over a file, and not a file of an add-on, however often add-ons are
+/// switched meanwhile.
+#[test]
+fn a_folder_that_was_played_in_is_offered_again_only_when_it_is_whole() {
+    let (alex, sam) = (person("Alex"), person("Sam"));
+    // A version without saves is kept beside the one with them.
+    let before = game(140);
+    let content = before.clone().file("users/save.dat", "level 1");
+    let folder = alex.folder("Game", &before);
+    let item = alex.add(&folder);
+    alex.engine.set_retention(item, RetentionPolicy::KeepAll).unwrap();
+    let kept = current(&alex, item).build;
+    content.write_to(&folder);
+    alex.done(alex.engine.scan(item).unwrap());
+    let whole = current(&alex, item).build;
+    install(&alex, item, kept);
+    install(&alex, item, whole);
+    let overlay = Tree::new().file("game.exe", random_bytes(145, 30_000)).file("mods/extra.dat", "extra");
+    let request = ImportPackage {
+        item,
+        name: "Extra".into(),
+        from: PackageSource::Folder(alex.folder("overlay", &overlay)),
+        leave_out: Vec::new(),
+    };
+    let JobOutcome::PackageImported(package) = alex.done(alex.engine.import_package(request).unwrap()) else {
+        panic!("no add-on")
+    };
+    let profile = alex.engine.create_profile(item, "Modded", &[package]).unwrap();
+    switch(&alex, UpdateSource::Profile { item, profile: Some(profile) });
+    befriend(&alex, &sam);
+    share(&alex, item, vec![friend(&sam)], "1", &[]);
+    let offers = |wanted: &[BuildId]| {
+        wait_for("the right offers", || {
+            let items = sam.engine.shared_items().unwrap();
+            let versions = items.iter().flat_map(|item| &item.versions).filter(|version| !version.peers.is_empty());
+            let builds: Vec<BuildId> = versions.map(|version| version.build).collect();
+            (builds.len() == wanted.len() && wanted.iter().all(|build| builds.contains(build))).then_some(())
+        });
+    };
+    offers(&[kept, whole]);
+
+    // Its save is not kept anywhere.
+    std::fs::write(folder.join("users/save.dat"), "level 7").unwrap();
+    for profile in [None, Some(profile), None, Some(profile)] {
+        switch(&alex, UpdateSource::Profile { item, profile });
+        offers(&[kept]);
+    }
+    // As it was. The original of the program is stored.
+    std::fs::write(folder.join("users/save.dat"), "level 1").unwrap();
+    alex.done(alex.engine.check_files(item).unwrap());
+    offers(&[kept, whole]);
+    let target = sam.path("Game");
+    sam.engine.link_shared_item(item, LinkTarget::NewFolder(target.clone())).unwrap();
+    install(&sam, item, whole);
     assert_folder(&target, &content);
 }
 

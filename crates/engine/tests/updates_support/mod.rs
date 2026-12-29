@@ -144,3 +144,24 @@ pub fn timed(t: &TestEngine, what: &str, job: JobId) -> JobOutcome {
     println!("{what:<44} {:>6} ms   {}", started.elapsed().as_millis(), phases.join(", "));
     outcome
 }
+
+/// Overwrites all stored blocks with nothing.
+pub fn damage(t: &TestEngine) {
+    fn packs(folder: &Path, found: &mut Vec<PathBuf>) {
+        for entry in std::fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                packs(&path, found);
+            } else if path.extension().is_some_and(|ending| ending == "udmpack") {
+                found.push(path);
+            }
+        }
+    }
+    let mut files = Vec::new();
+    packs(t.temp.path(), &mut files);
+    assert!(!files.is_empty());
+    for file in files {
+        let length = std::fs::metadata(&file).unwrap().len();
+        std::fs::write(&file, vec![0; usize::try_from(length).unwrap()]).unwrap();
+    }
+}

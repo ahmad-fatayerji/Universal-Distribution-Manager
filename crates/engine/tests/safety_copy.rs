@@ -42,7 +42,8 @@ fn info(t: &TestEngine, id: CollectionId, tree: &Tree) -> Option<VersionInfo> {
 
 #[track_caller]
 fn is_offline(t: &TestEngine, id: CollectionId, tree: &Tree) -> bool {
-    info(t, id, tree).is_some_and(|version| version.availability == Availability::Offline)
+    let versions = t.compared(id);
+    versions.iter().any(|version| version.build == build(tree) && version.availability == Availability::Offline)
 }
 
 /// What a launcher or an installer does: the folder holds `new` afterwards.
@@ -562,21 +563,39 @@ fn a_copy_is_given_up_safely_while_the_folder_is_changed() {
     go_back(&t, kept_version(id, &version(0)), &folder, &version(0));
 }
 
+/// As when a launcher repairs a game: for a moment files are missing, and then
+/// all is as it was. No scan ever sees a difference.
+#[test]
+fn a_copy_that_stopped_goes_on_once_the_files_are_found_as_they_were() {
+    let t = TestEngine::new();
+    let id = item(&t, &version(0));
+    let file = t.path("App").join("app.exe");
+    let content = fs::read(&file).unwrap();
+    fs::remove_file(&file).unwrap();
+    t.engine.set_keep_copy(id, true).unwrap();
+    wait_behind(&t, id, |why| *why == CopyBehind::FolderChanged);
+    fs::write(&file, content).unwrap();
+    record(&t, id);
+    wait_complete(&t, id, &version(0));
+}
+
 #[test]
 fn half_a_copy_saves_what_older_versions_relied_on() {
     let t = TestEngine::new();
     let id = item(&t, &version(0));
     let folder = t.path("App");
     install(&t, &preview(&t, from_patch(&t, "p", &version(0), &version(1))));
-    // What version 0 needs of this file is stored since the update.
-    let game = locked(&folder, "app.exe");
+    // What version 0 needs of this file is stored since the update. It can be
+    // deleted, but not read before it is gone, however soon that is tried again.
+    let share_delete = 4;
+    let game = fs::OpenOptions::new().read(true).share_mode(share_delete).open(folder.join("app.exe")).unwrap();
     t.engine.set_keep_copy(id, true).unwrap();
     wait_behind(&t, id, |why| *why == CopyBehind::FileInUse);
-    drop(game);
     let other = Tree::new().file("app.exe", random_bytes(5, 9_000));
     replace(&folder, &other);
     record(&t, id);
     wait_complete(&t, id, &other);
+    drop(game);
     assert!(!is_offline(&t, id, &version(1)), "it was never copied in full");
     go_back(&t, kept_version(id, &version(0)), &folder, &version(0));
 }
@@ -728,7 +747,7 @@ fn walk(seed: u64) {
         history.push((what, next, dice[2] % 4));
         let here = format!("seed {seed}, step {step}: {history:?}");
         let offline = |t: &TestEngine| {
-            let versions = t.engine.versions(id).unwrap();
+            let versions = t.compared(id);
             let there = versions.iter().filter(|version| version.availability == Availability::Offline);
             there.map(|there| (0..VERSIONS).find(|n| build(&version(*n)) == there.build).unwrap()).collect::<Vec<_>>()
         };

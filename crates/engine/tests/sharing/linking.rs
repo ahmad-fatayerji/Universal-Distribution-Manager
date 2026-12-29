@@ -5,7 +5,7 @@ use udm_api::{
     UpdateSource,
 };
 use udm_core::testkit::{Tree, random_bytes};
-use udm_engine::testing::{assert_folder, wait_for};
+use udm_engine::testing::{TestEngine, assert_folder, wait_for};
 
 use super::support::*;
 
@@ -33,7 +33,7 @@ fn a_folder_much_like_the_shared_one_is_suggested_and_updated() {
 
 #[test]
 fn everything_an_item_has_here_goes_on_when_it_is_linked() {
-    let (alex, eve, sam) = (person("Alex"), person("Eve"), person("Sam"));
+    let (alex, eve, mut sam) = (person("Alex"), person("Eve"), person("Sam"));
     let first = game(510);
     let second = patched(&first, 964);
     let source = alex.folder("Game", &first);
@@ -47,11 +47,11 @@ fn everything_an_item_has_here_goes_on_when_it_is_linked() {
     second.write_to(&source);
     share(&alex, theirs, vec![friend(&sam)], "2", &[version_1]);
     install(&sam, theirs, version(&sam, theirs, "2").build);
-    let kept = |item| {
+    let kept = |sam: &TestEngine, item| {
         let versions = sam.engine.item(item).unwrap().versions;
         versions.into_iter().find(|version| version.build == version_1).unwrap()
     };
-    assert_eq!(kept(theirs).availability, Availability::Offline, "the previous version is kept");
+    assert_eq!(kept(&sam, theirs).availability, Availability::Offline, "the previous version is kept");
 
     let overlay =
         Tree::new().file("mods/extra.dat", random_bytes(512, 20_000)).file("game.exe", random_bytes(513, 9_000));
@@ -83,7 +83,8 @@ fn everything_an_item_has_here_goes_on_when_it_is_linked() {
     // With everybody gone, all of it still works from what is here.
     alex.engine.close();
     eve.engine.close();
-    assert_eq!(kept(shared).availability, Availability::Offline);
+    reopen_impatient(&mut sam);
+    assert_eq!(kept(&sam, shared).availability, Availability::Offline);
     let detail = sam.engine.item(shared).unwrap();
     assert_eq!(detail.versions.iter().filter(|version| version.dates.installed.is_some()).count(), 2);
     let profiles = sam.engine.profiles(shared).unwrap();
