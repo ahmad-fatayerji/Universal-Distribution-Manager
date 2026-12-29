@@ -17,14 +17,12 @@ use crate::ui::menu::{MenuItem, MenuRow, menu};
 use crate::ui::{ConfirmSpec, confirm};
 
 /// Whose menu it is.
-#[allow(dead_code)] // For the offer page and the settings, which are built next.
 #[derive(Clone)]
 pub enum Whom {
     Friend(Friend),
     Group(GroupInfo),
 }
 
-#[allow(dead_code)] // For the offer page and the settings, which are built next.
 impl Whom {
     fn name(&self) -> &str {
         match self {
@@ -43,7 +41,6 @@ impl Whom {
 
 /// The quiet "…" of a friend or a group. `folder` is the one that the page is about,
 /// if it is shared with them, and `first` are the entries only that page has.
-#[allow(dead_code)] // For the offer page and the settings, which are built next.
 pub fn person_menu(
     id: impl Into<SharedString>,
     whom: Whom,

@@ -95,7 +95,10 @@ with `cx.stop_propagation()` on the root of such a page if that is not wanted.
 | `pages/new_patch/`, `pages/apply_patch/`, `pages/sides.rs` | The two patch pages: two sides on one page, work and result in place |
 | `flows/change/` | What a version, add-on, restore or patch change would do, then doing it. A dialog (`Dialog::Preview`) and the *Apply a patch* page show the same `Change` |
 | `pages/item/` | A folder's page: header with its menu (`keep.rs`: *Keep previous versions*), one notice, Versions, Add-ons and Files. *Add-ons* (`profiles/`) and *Files* (`files.rs`) give the page a `Part` through `part(window, cx)`: what stands in the folder, and its foot |
-| `panels/people/`, `panels/activity/` | The Friends and Activity pages |
+| `panels/people/`, `panels/activity/` | The former Friends page, and the Activity page: the rows of one folder |
+| `flows/add_folder.rs` | Every way to add a folder, also offered folders and *Paste invitation* |
+| `dialogs/accept_invitation.rs`, `dialogs/invite.rs`, `dialogs/group.rs` | Invitations, which are pasted and copied and never shown, and groups |
+| `dialogs/profile.rs` | The name of a new, renamed or copied profile |
 | `dialogs/settings/` | The settings, a popup over any page, one module per section (*Friends* only while sharing is on; `kept.rs` are rows of General); `rows.rs` has its layout |
 | `dialogs/`, `flows/` | One module per dialog |
 | `pages/actions.rs` | Keeping changed files as a version, and finding a moved folder |
