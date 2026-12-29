@@ -1,4 +1,4 @@
-//! A folder's tab: its header, at most one notice, and *Versions*, *Add-ons* or
+//! A folder's page: its header, at most one notice, and *Versions*, *Add-ons* or
 //! *Files*, each in its own module.
 
 mod files;
@@ -28,7 +28,9 @@ use self::versions::VersionsTab;
 use crate::nav::{self, ItemTab, Place};
 use crate::store::{Loadable, Loaded, StoreEvent};
 use crate::theme::{CONTENT_WIDTH, dp, page_padding, tokens, window_size};
-use crate::ui::{EmptyState, ErrorNotice, Segmented, SkeletonRows, assume_heights, long_page, page_body};
+use crate::ui::{
+    ButtonExt as _, EmptyState, ErrorNotice, Segmented, SkeletonRows, assume_heights, long_page, page_body,
+};
 
 /// The item with its versions, profiles and sharing. Loaded once for the page
 /// and shared by its tabs; it reloads by itself when any of it changes. Behind an
@@ -37,6 +39,14 @@ type Detail = Entity<Loaded<Arc<ItemDetail>>>;
 
 /// The stored add-ons, shared by the tabs in the same way.
 type Packages = Entity<Loaded<Arc<Vec<PackageInfo>>>>;
+
+/// What *Add-ons* and *Files* hand to the folder page, which puts the tab, the
+/// choice of parts and the folder's frame around it.
+#[allow(dead_code)] // For the parts once they are rebuilt.
+pub(crate) struct Part {
+    pub body: AnyElement,
+    pub foot: Option<crate::ui::page::Foot>,
+}
 
 /// What a tab shows instead of its content while its data is not there.
 fn waiting<T: Send + 'static>(id: &'static str, data: &Entity<Loaded<T>>, cx: &App) -> Option<AnyElement> {
@@ -99,7 +109,7 @@ pub struct ItemPage {
     rename: Option<(Entity<InputState>, Subscription)>,
     /// An open file or folder picker.
     picking: Option<Task<()>>,
-    /// Of the page, which the side panel makes narrower. Known once it is drawn.
+    /// Of the page. Known once it is drawn.
     width: Option<Pixels>,
     _subscriptions: [Subscription; 3],
 }
@@ -311,9 +321,7 @@ impl Render for ItemPage {
                     "This folder is no longer in your library",
                     "It was removed from the library. Its files were not touched.",
                 )
-                .action(
-                    Button::new("close-folder").label("Close tab").on_click(|_, window, cx| nav::close_tab(window, cx)),
-                )
+                .action(Button::new("leave-folder").caption("Back").on_click(|_, window, cx| nav::back(window, cx)))
                 .into_any_element(),
             ),
         };

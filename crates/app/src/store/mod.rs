@@ -143,6 +143,7 @@ pub struct AppStore {
     saving_settings: bool,
     /// Folders that were opened, the latest first. Home lists them in this order.
     recent: Vec<CollectionId>,
+    friends_news: bool,
     /// Changed again while the previous change was being saved.
     unsaved_settings: bool,
     /// Jobs whose result an open dialog shows itself; see [`JobWatch`].
@@ -182,6 +183,7 @@ impl AppStore {
             settings: settings.map_or(Loadable::Loading, Loadable::Ready),
             saving_settings: false,
             recent: Vec::new(),
+            friends_news: false,
             unsaved_settings: false,
             watched: Rc::default(),
             pace: Default::default(),
@@ -202,6 +204,18 @@ impl AppStore {
         cx.emit(StoreEvent::Jobs);
         for part in [Part::Library, Part::Shared, Part::Interrupted, Part::Jobs, Part::Settings] {
             self.refresh(part, cx);
+        }
+    }
+
+    /// Something arrived that the Friends page shows.
+    pub fn friends_news(&self) -> bool {
+        self.friends_news
+    }
+
+    /// The Friends page is in view.
+    pub fn friends_seen(&mut self, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.friends_news) {
+            cx.emit(StoreEvent::Sharing);
         }
     }
 
@@ -396,6 +410,7 @@ impl AppStore {
             }
             Event::OffersChanged | Event::OfferReceived { .. } => cx.emit(StoreEvent::Sharing),
             Event::VersionOffered { collection, name, version, from } => {
+                self.friends_news = true;
                 cx.emit(StoreEvent::VersionOffered { collection, name, version, from })
             }
             Event::StorageChanged => cx.emit(StoreEvent::Storage),

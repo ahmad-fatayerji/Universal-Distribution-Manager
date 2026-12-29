@@ -80,6 +80,7 @@ impl State {
             settings: Settings { sharing_enabled: !empty, ..Settings::default() },
             app_update: AppUpdateStatus {
                 current: env!("CARGO_PKG_VERSION").into(),
+                early: false,
                 last_checked: Some(NOW - 3 * DAY),
                 state: AppUpdateState::UpToDate,
             },
@@ -95,11 +96,24 @@ impl State {
             state.seed_invitations();
         }
         match mode {
+            DemoState::Private => state.settings.sharing_enabled = false,
+            DemoState::Alone => {
+                state.friends.clear();
+                state.groups.clear();
+                state.shared.clear();
+                state.items.iter_mut().for_each(|item| {
+                    item.audiences.clear();
+                    item.info.shared_with = 0;
+                });
+            }
+            _ => {}
+        }
+        match mode {
             DemoState::Empty => {}
             DemoState::Calm => state.seed_finished(),
             _ => {
                 state.seed_activity();
-                state.offer_in = Some(40.0);
+                state.offer_in = (!matches!(mode, DemoState::Private | DemoState::Alone)).then_some(40.0);
             }
         }
         state

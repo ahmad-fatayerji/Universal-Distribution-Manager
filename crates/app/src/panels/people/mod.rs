@@ -121,11 +121,12 @@ impl PeoplePanel {
             .gap(dp(8.0))
             .child(
                 Button::new("share-about")
-                    .label("Share")
+                    .caption("Share")
                     .accessibility_label(format!("Share my version: {}", folder.name))
-                    .sized()
                     .off(empty, &t)
-                    .on_click(move |_, window, cx| nav::open_dialog(Dialog::Share { item: id }, window, cx)),
+                    .on_click(move |_, window, cx| {
+                        nav::open_dialog(Dialog::Share { item: id, with: Vec::new() }, window, cx)
+                    }),
             )
             .children((!folder.publishers.is_empty()).then(|| menus::follow_button(folder)));
         let head = div()
@@ -227,11 +228,9 @@ impl PeoplePanel {
         let t = tokens(cx);
         let body = div().flex().flex_col().gap(dp(20.0));
         if sharing_is_off(cx) {
-            let turn_on =
-                Button::new("turn-on-sharing").primary().label("Turn on sharing").sized().on_click(|_, _, cx| {
-                    crate::app::store(cx)
-                        .update(cx, |store, cx| store.change_settings(|s| s.sharing_enabled = true, cx));
-                });
+            let turn_on = Button::new("turn-on-sharing").primary().caption("Turn on sharing").on_click(|_, _, cx| {
+                crate::app::store(cx).update(cx, |store, cx| store.change_settings(|s| s.sharing_enabled = true, cx));
+            });
             return body
                 .items_start()
                 .child(
@@ -255,14 +254,12 @@ impl PeoplePanel {
         let offers = crate::app::store(cx).read(cx).shared_items();
         let nobody = people.friends.is_empty() && people.groups.is_empty();
         let invite = Button::new("invite")
-            .label("Invite")
+            .caption("Invite")
             .accessibility_label("Invite a friend")
-            .sized()
             .when(nobody, |button| button.primary())
             .on_click(|_, window, cx| nav::open_dialog(Dialog::Invite { group: None }, window, cx));
         let enter = Button::new("accept")
-            .label("Enter invitation…")
-            .sized()
+            .caption("Enter invitation…")
             .on_click(|_, window, cx| nav::open_dialog(Dialog::AcceptInvitation { text: None }, window, cx));
         let actions = div()
             .flex()

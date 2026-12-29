@@ -1,5 +1,6 @@
-//! Settings, as Veil's dialog: sections at the left, rows at the right. Every
-//! change is saved as it is made; one that fails is taken back and said so.
+//! Settings, over the page one was on: sections at the left, rows at the right.
+//! Every change is saved as it is made; one that fails is taken back and said so.
+//! What stands in a field is taken when the field is left, also by closing.
 
 mod about;
 mod advanced;
@@ -15,25 +16,31 @@ mod tests;
 
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::assets::IconName;
+use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use udm_api::Settings;
 
-use crate::dialogs::DialogView;
+use super::{DialogView, close_cross};
 use crate::motion;
-use crate::nav::SettingsSection;
+use crate::nav::{OpenSettings, SettingsSection};
 use crate::theme::{TextRole as _, dp, tokens, window_size};
 use crate::ui::icon;
+use crate::ui::room::Room;
 
-const HEIGHT: f32 = 600.0;
-/// The title row above the sections, and the least room around the dialog.
-const TITLE: f32 = 66.0;
-const AROUND: f32 = 64.0;
+const WIDTH: f32 = 760.0;
+const HEIGHT: f32 = 560.0;
+/// To the edges of a small window.
+const MARGIN: f32 = 24.0;
 /// The list of the sections, and an entry of it with the gap to the next.
-const SECTIONS: f32 = 204.0;
-const ENTRY: f32 = 36.0;
+const SECTIONS: f32 = 212.0;
+const ENTRY: f32 = 40.0;
 const GAP: f32 = 2.0;
+/// The line of the title and of the X.
+const HEAD: f32 = 36.0;
+/// The accent bar, from the top and bottom of an entry.
+const BAR_INSET: f32 = 11.0;
 /// Narrower than this the sections lie above the rows.
 const NARROW: f32 = 700.0;
 
@@ -61,13 +68,18 @@ pub struct SettingsDialog {
     section: SettingsSection,
     /// Made when first shown, then kept.
     views: [Option<AnyView>; SettingsSection::ALL.len()],
-    /// The entry of the open section, which has the focus when the dialog opens.
-    chosen: FocusHandle,
+    /// The whole view: a click on its ground leaves the focus in it, so that it
+    /// goes on hearing its shortcut.
+    ground: FocusHandle,
+    /// The entries of the sections. That of the open one has the focus when the
+    /// dialog opens.
+    entries: [FocusHandle; SettingsSection::ALL.len()],
 }
 
 impl SettingsDialog {
     pub fn new(section: SettingsSection, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let mut dialog = Self { section, views: Default::default(), chosen: cx.focus_handle() };
+        let entries = std::array::from_fn(|_| cx.focus_handle());
+        let mut dialog = Self { section, views: Default::default(), ground: cx.focus_handle(), entries };
         dialog.show(section, window, cx);
         dialog
     }
@@ -84,6 +96,23 @@ impl SettingsDialog {
         cx.notify();
     }
 
+    /// The arrow keys go from section to section, as in every list of tabs.
+    fn step(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let (at, last) = (self.section as usize, SettingsSection::ALL.len() - 1);
+        let next = match key {
+            "up" | "left" => at.checked_sub(1),
+            "down" | "right" => Some(at + 1).filter(|next| *next <= last),
+            "home" => Some(0),
+            "end" => Some(last),
+            _ => return false,
+        };
+        if let Some(next) = next {
+            self.show(SettingsSection::ALL[next], window, cx);
+            self.entries[next].focus(window, cx);
+        }
+        true
+    }
+
     fn sections(&self, narrow: bool, window: &mut Window, cx: &mut Context<Self>) -> Stateful<Div> {
         let t = tokens(cx);
         let entries = SettingsSection::ALL.map(|section| {
@@ -94,15 +123,14 @@ impl SettingsDialog {
                 .role(Role::Tab)
                 .aria_label(section.label())
                 .aria_selected(on)
-                .focusable()
-                .tab_stop(true)
-                .when(on, |entry| entry.track_focus(&self.chosen))
+                .test_support()
+                .track_focus(&self.entries[section as usize].clone().tab_stop(on))
                 .flex()
                 .items_center()
                 .gap(dp(12.0))
                 .h(dp(ENTRY))
-                .px(dp(12.0))
-                .rounded(px(6.0))
+                .px(dp(14.0))
+                .rounded(px(10.0))
                 .text_body()
                 .cursor_pointer()
                 .hover(move |s| s.bg(fill).text_color(t.fg))
@@ -113,9 +141,8 @@ impl SettingsDialog {
                     false => entry.text_color(t.fg_muted),
                 })
                 // Above the content the names alone fit in one line.
-                .children((!narrow).then(|| icon(glyph(section), 16.0, if on { t.accent } else { t.fg_muted })))
+                .children((!narrow).then(|| icon(glyph(section), 18.0, if on { t.fg } else { t.fg_muted })))
                 .child(section.label())
-                .test_support()
         });
         let bar = (!narrow).then(|| self.bar(window, cx));
         div()
@@ -126,16 +153,17 @@ impl SettingsDialog {
             .flex_none()
             .flex()
             .gap(dp(GAP))
-            .border_color(t.border)
-            .map(|list| match narrow {
-                true => list.flex_wrap().px(dp(12.0)).py(dp(6.0)).border_b_1(),
-                false => list.flex_col().w(dp(SECTIONS)).p(dp(12.0)).border_r_1(),
-            })
+            .map(|list| if narrow { list.flex_wrap() } else { list.flex_col() })
+            .on_key_down(cx.listener(|dialog, event: &KeyDownEvent, window, cx| {
+                if !event.keystroke.modifiers.modified() && dialog.step(&event.keystroke.key, window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
             .children(entries)
             .children(bar)
     }
 
-    /// Veil's bar beside the open section, which stretches to its next place: the
+    /// The bar beside the open section, which stretches to its next place: the
     /// edge in front runs ahead and the other one catches up.
     fn bar(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let at = self.section as usize;
@@ -146,15 +174,15 @@ impl SettingsDialog {
             }
             *downward
         });
-        let top = 12.0 + at as f32 * (ENTRY + GAP) + 10.0;
-        let bottom = top + 16.0;
+        let top = at as f32 * (ENTRY + GAP) + BAR_INSET;
+        let bottom = top + ENTRY - 2.0 * BAR_INSET;
         let (first, second) = if downward { (motion::TRAIL, motion::LEAD) } else { (motion::LEAD, motion::TRAIL) };
         let accent = tokens(cx).accent;
         div().absolute().inset_0().with_spring(
             "settings-bar-top",
             SpringAnimation::new(first).to(top),
             move |area, top: f32| {
-                area.child(div().absolute().left(dp(12.0)).w(dp(3.0)).rounded_full().bg(accent).with_spring(
+                area.child(div().absolute().left_0().w(dp(3.0)).rounded_full().bg(accent).with_spring(
                     "settings-bar-bottom",
                     SpringAnimation::new(second).to(bottom),
                     move |bar, bottom: f32| bar.top(dp(top)).h(dp((bottom - top).max(3.0))),
@@ -162,23 +190,48 @@ impl SettingsDialog {
             },
         )
     }
+
+    /// The rows of the open section, which scroll on their own.
+    fn rows(&self, pad: f32) -> impl IntoElement + use<> {
+        let at = self.section as usize;
+        let content = div()
+            .id(("settings-content", at))
+            .size_full()
+            .overflow_y_scrollbar()
+            .child(div().px(dp(pad)).pb(dp(pad)).children(self.views[at].clone()));
+        let content =
+            motion::rise_in(("settings-section", at), div().size_full().child(content), 6.0, std::time::Duration::ZERO);
+        div().flex_1().min_h_0().w_full().child(content)
+    }
+}
+
+fn heading(id: &'static str, level: usize, text: &'static str) -> Stateful<Div> {
+    div()
+        .id(id)
+        .role(Role::Heading)
+        .aria_level(level)
+        .aria_label(text)
+        .flex()
+        .items_center()
+        .h(dp(HEAD))
+        .text_page_title()
+        .child(text)
 }
 
 impl DialogView for SettingsDialog {
-    fn title(&self, _cx: &App) -> SharedString {
-        "Settings".into()
-    }
-
-    /// Changes are saved as they are made: nothing to answer.
     const HAS_FOOTER: bool = false;
     const FILLS: bool = true;
 
-    fn initial_focus(&self, _cx: &App) -> Option<FocusHandle> {
-        Some(self.chosen.clone())
+    fn title(&self, _: &App) -> SharedString {
+        "Settings".into()
+    }
+
+    fn initial_focus(&self, _: &App) -> Option<FocusHandle> {
+        Some(self.entries[self.section as usize].clone())
     }
 
     fn width(&self) -> f32 {
-        760.0
+        WIDTH
     }
 }
 
@@ -186,39 +239,34 @@ impl Render for SettingsDialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (width, height) = window_size(window);
         let narrow = width < NARROW;
-        // The sections scroll, not the dialog, so the height is set here.
-        let height = (height - AROUND).min(HEIGHT) - TITLE;
-        let title = self.section.label();
-        // Right below the names of the sections it would only say the same again.
-        let heading = (!narrow).then(|| {
-            div().id("section").role(Role::Heading).aria_level(2).aria_label(title).text_page_title().child(title)
-        });
-        let content = self.views[self.section as usize].clone();
-        // Each section scrolls on its own.
-        let content = div().id(("settings-content", self.section as usize)).size_full().overflow_y_scrollbar().child(
-            div()
-                .flex()
+        let pad = Room::of(window).pad;
+        let line = tokens(cx).border;
+        let sections = self.sections(narrow, window, cx);
+        let title = heading("settings-title", 1, "Settings");
+        let rows = self.rows(pad);
+        let body = div()
+            .id("settings")
+            .role(Role::Group)
+            .aria_label("Settings")
+            .track_focus(&self.ground)
+            // The way in is also the way out.
+            .on_action(|_: &OpenSettings, window, cx| window.close_dialog(cx))
+            // The box around it has a line of its own.
+            .h(dp(HEIGHT.min(height - 2.0 * MARGIN) - 2.0))
+            .flex();
+        if narrow {
+            let head = div().flex().items_center().justify_between().child(title).child(close_cross());
+            let above = div().flex_none().flex().flex_col().gap(dp(12.0)).border_b_1().border_color(line);
+            return body
                 .flex_col()
-                .gap(dp(16.0))
-                .pt(dp(16.0))
-                .px(dp(24.0))
-                .pb(dp(24.0))
-                .children(heading)
-                .children(content),
-        );
-        let content = motion::rise_in(
-            ("settings-section", self.section as usize),
-            div().size_full().child(content),
-            6.0,
-            std::time::Duration::ZERO,
-        );
-        div()
-            .flex()
-            .when(narrow, |body| body.flex_col())
-            .h(dp(height.max(200.0)))
-            .border_t_1()
-            .border_color(tokens(cx).border)
-            .child(self.sections(narrow, window, cx))
-            .child(div().flex_1().min_w_0().min_h_0().child(content))
+                .child(above.pt(dp(16.0)).px(dp(pad)).pb(dp(12.0)).child(head).child(sections))
+                .child(rows);
+        }
+        let left = div().flex_none().w(dp(SECTIONS)).flex().flex_col().gap(dp(16.0)).p(dp(12.0)).pt(dp(20.0));
+        let right = div().flex_1().min_w_0().flex().flex_col().gap(dp(8.0)).pt(dp(20.0));
+        let head = div().flex_none().flex().items_center().justify_between().pl(dp(pad)).pr(dp(20.0));
+        body.child(left.border_r_1().border_color(line).child(title.px(dp(14.0))).child(sections)).child(
+            right.child(head.child(heading("section", 2, self.section.label())).child(close_cross())).child(rows),
+        )
     }
 }

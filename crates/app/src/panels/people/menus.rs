@@ -127,9 +127,8 @@ pub fn follow_button(folder: &SharedFolder) -> impl IntoElement + use<> {
     let spoken = format!("{label}: {item}");
     let publishers = folder.publishers.clone();
     Button::new(SharedString::from(format!("follow-{id}")))
-        .label(label)
+        .caption(label)
         .accessibility_label(spoken)
-        .sized()
         .dropdown_caret(true)
         .dropdown_menu(move |mut menu, _, _| {
             menu = menu.scrollable(publishers.len() > LONG_MENU / 2);

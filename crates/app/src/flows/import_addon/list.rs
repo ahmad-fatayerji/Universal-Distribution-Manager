@@ -282,7 +282,7 @@ impl Render for Files {
         let has_focus = self.focus.is_focused(window) && window.last_input_was_keyboard();
         // As high as it needs, and no lower while a search leaves less.
         let height = self.all_lines.min(if window_size(window).1 < 700.0 { 180.0 } else { 260.0 });
-        let search = (self.len() >= SEARCH_FROM).then(|| text_input(&self.search, "Search these files", cx));
+        let search = (self.len() >= SEARCH_FROM).then(|| text_input(&self.search, "Search these files"));
         let name = match self.choosable {
             true => "Files of the add-on. Arrows move, Space ticks.",
             false => "Files of the add-on",

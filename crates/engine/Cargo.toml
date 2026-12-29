@@ -4,6 +4,7 @@ description = "Use cases shared by the desktop app and the command line."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
 publish.workspace = true
 
 [features]

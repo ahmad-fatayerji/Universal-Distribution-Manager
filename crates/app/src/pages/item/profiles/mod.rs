@@ -150,8 +150,7 @@ impl ProfilesTab {
         let item = self.item;
         Button::new("add-addon")
             .icon(Icons::Plus)
-            .label("Add add-on…")
-            .sized()
+            .caption("Add add-on…")
             .on_click(move |_, window, cx| nav::open_dialog(Dialog::NewAddon { item, profile }, window, cx))
     }
 
@@ -180,7 +179,7 @@ impl ProfilesTab {
             .items_center()
             .gap(dp(12.0))
             .child(div().flex_1().min_w_0().truncate().text_support().text_color(t.fg_muted).child(text.clone()))
-            .child(Button::new("apply-changes").primary().label("Apply changes…").sized().off(!ready, &t).on_click(
+            .child(Button::new("apply-changes").primary().caption("Apply changes…").main_off(!ready, &t).on_click(
                 move |_, window, cx| {
                     nav::open_dialog(Dialog::Preview(UpdateSource::Profile { item, profile: id }), window, cx)
                 },
@@ -221,8 +220,7 @@ impl ProfilesTab {
 
     fn new_profile_button(&self, cx: &mut Context<Self>) -> Button {
         Button::new("new-profile")
-            .label("New profile…")
-            .sized()
+            .caption("New profile…")
             .track_focus(&self.new_profile)
             .on_click(cx.listener(|tab, _, window, cx| tab.open_form(FormKind::NewProfile, String::new(), window, cx)))
     }

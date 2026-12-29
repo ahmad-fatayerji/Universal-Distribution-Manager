@@ -67,6 +67,7 @@ async fn pausing_cancelling_and_opening_the_folder_work(cx: &mut TestAppContext)
     assert!(!app.shows(cx, "Pause: Orbital Sandbox"));
     app.click(cx, "Show in library: Orbital Sandbox");
     assert!(matches!(cx.read(|cx| app.shell.read(cx).place()), Place::Folder { .. }));
+    app.press(cx, "alt-left");
     app.click(cx, "Cancel: Orbital Sandbox");
     assert!(!app.shows(cx, "Cancel: Orbital Sandbox"));
 }

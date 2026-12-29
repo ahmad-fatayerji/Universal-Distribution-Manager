@@ -149,12 +149,11 @@ impl FilesTab {
                     div()
                         .flex()
                         .gap(dp(8.0))
-                        .child(div().flex_1().min_w_0().child(text_input(&self.input, "Pattern to leave out", cx)))
+                        .child(div().flex_1().min_w_0().child(text_input(&self.input, "Pattern to leave out")))
                         .child(
                             Button::new("add-pattern")
-                                .label("Add")
+                                .caption("Add")
                                 .accessibility_label("Add pattern")
-                                .sized()
                                 .on_click(cx.listener(|tab, _, window, cx| tab.add_typed(window, cx))),
                         ),
                 ),
@@ -164,9 +163,8 @@ impl FilesTab {
             div().flex().flex_wrap().items_center().gap(dp(8.0)).child(muted("Often left out here:".into())).children(
                 suggestions.into_iter().enumerate().map(|(at, pattern)| {
                     Button::new(("suggestion", at))
-                        .label(pattern.clone())
+                        .caption(pattern.clone())
                         .accessibility_label(format!("Leave out {pattern}"))
-                        .slim()
                         .on_click(cx.listener(move |tab, _, _, cx| {
                             tab.add(&pattern, cx);
                         }))
@@ -186,15 +184,14 @@ impl FilesTab {
                         .min_w(dp(240.0))
                         .child(muted("Saving reads the files again. None are deleted.".into())),
                 )
-                .child(Button::new("discard").label("Discard").sized().on_click(cx.listener(|tab, _, _, cx| {
+                .child(Button::new("discard").caption("Discard").on_click(cx.listener(|tab, _, _, cx| {
                     tab.draft = None;
                     tab.error = None;
                     cx.notify();
                 })))
                 .child(
                     Button::new("save-patterns")
-                        .label("Save and read again")
-                        .sized()
+                        .caption("Save and read again")
                         .off(!idle, &tokens(cx))
                         .on_click(cx.listener(|tab, _, window, cx| tab.save(window, cx))),
                 )

@@ -104,8 +104,8 @@ impl RenderOnce for SideCard {
             .items_center()
             .justify_center()
             .rounded(px(8.0))
-            .bg(t.accent_soft)
-            .child(icon(self.glyph, 20.0, t.accent));
+            .bg(t.tile)
+            .child(icon(self.glyph, 20.0, t.fg));
         div()
             .id(self.id)
             .role(Role::Group)
@@ -140,12 +140,13 @@ impl RenderOnce for SideCard {
                 )
             })
             .when_some(self.on_drop, |card, on_drop| {
-                card.drag_over::<ExternalPaths>(move |style, _, _, _| style.border_color(t.accent).bg(t.accent_soft))
-                    .on_drop(move |paths: &ExternalPaths, window, cx| {
+                card.drag_over::<ExternalPaths>(move |style, _, _, _| style.border_color(t.accent).bg(t.tile)).on_drop(
+                    move |paths: &ExternalPaths, window, cx| {
                         // Not also a drop on the page.
                         cx.stop_propagation();
                         on_drop(paths.paths().to_vec(), window, cx);
-                    })
+                    },
+                )
             })
             .test_support()
     }

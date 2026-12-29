@@ -1,16 +1,33 @@
-//! Where the app can go: tabs, the side panel and dialogs. Screens call these
-//! functions; the shell does the rest.
+//! Where the app can go: pages and dialogs. Screens call these functions; the
+//! shell does the rest.
 
 use std::path::PathBuf;
 
 use gpui_kit::{App, EntityId, Global, KeyBinding, SharedString, WeakEntity, Window, actions};
-use udm_api::{BuildId, CollectionId, GroupId, JobId, PatchBase, PatchTarget, ProfileId, TransactionId, UpdateSource};
+use udm_api::{
+    Audience, BuildId, CollectionId, GroupId, JobId, PatchBase, PatchTarget, ProfileId, TransactionId, UpdateSource,
+};
 
 use crate::shell::Shell;
 
-actions!(udm, [NewPatch, ApplyPatch, AddFolder, Search, CloseTab, NextTab, PreviousTab, OpenSettings, ShowShortcuts]);
+actions!(
+    udm,
+    [
+        NewPatch,
+        ApplyPatch,
+        AddFolder,
+        Search,
+        GoHome,
+        GoBack,
+        NextFolder,
+        PreviousFolder,
+        OpenSettings,
+        ShowActivity,
+        ShowShortcuts
+    ]
+);
 
-/// What a tab shows. Home is always the first tab.
+/// A page.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Place {
     Home,
@@ -20,10 +37,21 @@ pub enum Place {
     },
     /// "Which two versions?", possibly with sides already chosen.
     NewPatch(PatchSides),
+    /// Offering a folder to a device, or making a file for one.
+    #[allow(dead_code)] // Nothing leads here until the page is built.
+    Send {
+        item: CollectionId,
+        sides: PatchSides,
+    },
     /// A patch file, if one is known already.
     ApplyPatch {
         file: Option<PathBuf>,
     },
+    /// `item` is the folder the page was opened for, which it begins with.
+    Friends {
+        item: Option<CollectionId>,
+    },
+    Activity,
 }
 
 /// What a new patch starts with: what people have, and what they get.
@@ -33,23 +61,13 @@ pub struct PatchSides {
     pub to: Option<PatchTarget>,
 }
 
-/// The one side panel at the right.
+/// The two pages that were side panels, for those who still ask by that name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Panel {
     People,
     Activity,
 }
 
-impl Panel {
-    pub fn title(self) -> &'static str {
-        match self {
-            Self::People => "People",
-            Self::Activity => "Activity",
-        }
-    }
-}
-
-/// The parts of a folder's tab.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ItemTab {
     #[default]
@@ -110,7 +128,6 @@ impl SettingsSection {
 /// opening another replaces it.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Dialog {
-    Settings(SettingsSection),
     AddFolder {
         path: Option<PathBuf>,
     },
@@ -139,6 +156,8 @@ pub enum Dialog {
     },
     Share {
         item: CollectionId,
+        /// Friends and groups that are ticked already.
+        with: Vec<Audience>,
     },
     Invite {
         group: Option<GroupId>,
@@ -160,35 +179,13 @@ pub enum Dialog {
     },
     /// The keyboard shortcuts.
     Shortcuts,
+    Settings(SettingsSection),
 }
 
 impl Dialog {
     /// "Free up space" for one folder, or for all of them.
     pub fn cleanup(item: Option<CollectionId>) -> Self {
         Self::Cleanup { item, back_to: None }
-    }
-
-    /// Holds what somebody may have filled in, which would be lost if another
-    /// dialog took its place. In the others there is little or nothing.
-    pub fn is_form(&self) -> bool {
-        match self {
-            Self::NewAddon { .. }
-            | Self::VersionInfo { .. }
-            | Self::Relate { .. }
-            | Self::Share { .. }
-            | Self::Invite { .. }
-            | Self::AcceptInvitation { .. }
-            | Self::Group { .. }
-            | Self::LinkItem { .. } => true,
-            Self::Settings(_)
-            | Self::AddFolder { .. }
-            | Self::ImportAddon { .. }
-            | Self::Preview(_)
-            | Self::Progress(_)
-            | Self::Recovery(_)
-            | Self::Cleanup { .. }
-            | Self::Shortcuts => false,
-        }
     }
 }
 
@@ -201,7 +198,7 @@ pub enum Arrival {
 
 /// Files and folders that were dropped, opened or handed over. Two folders at
 /// once start a patch between them; otherwise the first path counts. `folder` is
-/// the folder whose tab is open, which an add-on is then for.
+/// the folder of the page shown, which an add-on is then for.
 pub fn arrival(paths: &[PathBuf], folder: Option<CollectionId>) -> Option<Arrival> {
     let kind = |path: &PathBuf| {
         let extension = path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
@@ -239,10 +236,12 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("ctrl-o", ApplyPatch, None),
         KeyBinding::new("ctrl-d", AddFolder, None),
         KeyBinding::new("ctrl-f", Search, None),
-        KeyBinding::new("ctrl-w", CloseTab, None),
-        KeyBinding::new("ctrl-tab", NextTab, None),
-        KeyBinding::new("ctrl-shift-tab", PreviousTab, None),
+        KeyBinding::new("ctrl-w", GoHome, None),
+        KeyBinding::new("alt-left", GoBack, None),
+        KeyBinding::new("ctrl-tab", NextFolder, None),
+        KeyBinding::new("ctrl-shift-tab", PreviousFolder, None),
         KeyBinding::new("ctrl-,", OpenSettings, None),
+        KeyBinding::new("ctrl-j", ShowActivity, None),
         KeyBinding::new("f1", ShowShortcuts, None),
     ]);
 }
@@ -266,12 +265,12 @@ fn with_shell(
     });
 }
 
-/// Opens a tab, or shows the one that is open already.
+/// Goes to a page, which is found as it was left.
 pub fn go(place: Place, window: &mut Window, cx: &mut App) {
     with_shell(window, cx, move |shell, window, cx| shell.go(place, window, cx));
 }
 
-/// Shows a folder's tab as it was left, or opens it. [`go`] is for one part of it.
+/// Goes to a folder's page as it was left. [`go`] is for one part of it.
 pub fn open_folder(id: CollectionId, window: &mut Window, cx: &mut App) {
     with_shell(window, cx, move |shell, window, cx| shell.open_folder(id, window, cx));
 }
@@ -284,21 +283,31 @@ pub fn apply_patch(file: Option<PathBuf>, window: &mut Window, cx: &mut App) {
     go(Place::ApplyPatch { file }, window, cx);
 }
 
-/// The page of a tab went on to something else, which its label and the next
-/// start should say.
-pub fn tab_shows(page: EntityId, place: Place, window: &mut Window, cx: &mut App) {
-    with_shell(window, cx, move |shell, _, cx| shell.tab_shows(page, place, cx));
+/// The page before this one, or Home.
+pub fn back(window: &mut Window, cx: &mut App) {
+    with_shell(window, cx, |shell, window, cx| shell.back(window, cx));
+}
+
+/// The same kind of page for another folder, without lengthening the way back.
+pub fn switch_folder(id: CollectionId, window: &mut Window, cx: &mut App) {
+    with_shell(window, cx, move |shell, window, cx| shell.switch_folder(id, window, cx));
+}
+
+/// A page went on to something else than it was opened for.
+pub fn page_shows(page: EntityId, place: Place, window: &mut Window, cx: &mut App) {
+    with_shell(window, cx, move |shell, _, cx| shell.page_shows(page, place, cx));
 }
 
 pub fn open_dialog(dialog: Dialog, window: &mut Window, cx: &mut App) {
     with_shell(window, cx, move |shell, window, cx| shell.open_dialog(dialog, window, cx));
 }
 
+/// The settings lie over the page; it stays as it is.
 pub fn open_settings(section: SettingsSection, window: &mut Window, cx: &mut App) {
     open_dialog(Dialog::Settings(section), window, cx);
 }
 
-/// Shows the panel, or hides it if it is the one that is shown.
+/// Goes to the page, or back from it if it is the one shown.
 pub fn toggle_panel(panel: Panel, window: &mut Window, cx: &mut App) {
     with_shell(window, cx, move |shell, window, cx| shell.toggle_panel(panel, window, cx));
 }
@@ -308,12 +317,7 @@ pub fn open_panel(panel: Panel, window: &mut Window, cx: &mut App) {
     with_shell(window, cx, move |shell, window, cx| shell.open_panel(panel, window, cx));
 }
 
-/// Closes the tab in front; Home stays.
-pub fn close_tab(window: &mut Window, cx: &mut App) {
-    with_shell(window, cx, |shell, window, cx| shell.close_current_tab(window, cx));
-}
-
-/// Says in the status bar that something worked. There are no toasts for that.
+/// A short confirmation at the lower edge.
 pub fn report(text: impl Into<SharedString>, window: &mut Window, cx: &mut App) {
     let text = text.into();
     with_shell(window, cx, move |shell, window, cx| shell.report(text, window, cx));

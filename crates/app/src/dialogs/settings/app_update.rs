@@ -165,13 +165,13 @@ impl AppUpdate {
         let install = matches!(status.state, AppUpdateState::Available { .. }).then(|| {
             Button::new("install-app")
                 .primary()
-                .label("Download and install")
-                .off(busy, &tokens(cx))
+                .caption("Download and install")
+                .main_off(busy, &tokens(cx))
                 .on_click(cx.listener(|update, _, window, cx| update.start(Work::Install, window, cx)))
         });
         let check = (!matches!(status.state, AppUpdateState::NotConfigured)).then(|| {
             Button::new("check-app")
-                .label("Check now")
+                .caption("Check now")
                 .disabled(busy)
                 .on_click(cx.listener(|update, _, window, cx| update.start(Work::Check, window, cx)))
         });
@@ -206,7 +206,7 @@ impl AppUpdate {
             .into_any_element()
     }
 
-    fn choices(settings: &Settings, cx: &App) -> [AnyElement; 2] {
+    fn choices(settings: &Settings, early: bool, cx: &App) -> [AnyElement; 2] {
         let policies = [
             (AppUpdatePolicy::Notify, "Tell me"),
             (AppUpdatePolicy::Download, "Download it"),
@@ -217,10 +217,11 @@ impl AppUpdate {
         });
         let help =
             (settings.app_updates == AppUpdatePolicy::Download).then(|| "Installed when you close the app.".into());
-        let channel = choices("Channel", &CHANNELS, settings.app_channel, |value, _, cx| {
-            change(cx, |settings| settings.app_channel = value)
+        let followed = settings.app_channel.unwrap_or(if early { Channel::Development } else { Channel::Stable });
+        let channel = choices("Channel", &CHANNELS, followed, |value, _, cx| {
+            change(cx, |settings| settings.app_channel = Some(value))
         });
-        let risk = (settings.app_channel != Channel::Stable).then(|| "Newer, and can be less reliable.".into());
+        let risk = (followed != Channel::Stable).then(|| "Newer, and can be less reliable.".into());
         [
             row("When there is an update", help, policy, cx).into_any_element(),
             row("Channel", risk, channel, cx).into_any_element(),
@@ -245,7 +246,7 @@ impl Render for AppUpdate {
         let mut content = vec![self.state_row(&status, cx)];
         // Without updates there is nothing to choose.
         if let Some(settings) = current(cx).filter(|_| status.state != AppUpdateState::NotConfigured) {
-            content.extend(Self::choices(&settings, cx));
+            content.extend(Self::choices(&settings, status.early, cx));
         }
         let failure = self.failure.clone().map(|(work, failure)| {
             let update = cx.entity().downgrade();

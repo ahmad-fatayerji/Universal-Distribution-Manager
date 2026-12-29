@@ -9,7 +9,7 @@ use crate::ui::icon;
 
 type Toggle = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 
-/// Veil's `<details>` summary: a chevron that turns as it opens, and the label.
+/// "Details" behind a chevron that turns as it opens, as a quiet button.
 /// The owner shows or hides what belongs to it.
 #[derive(IntoElement)]
 pub struct Disclosure {
@@ -57,12 +57,12 @@ impl RenderOnce for Disclosure {
             .self_start()
             .flex()
             .items_center()
-            .gap(dp(6.))
-            .h(dp(28.))
-            .px(dp(6.))
-            .mx(dp(-6.))
-            .rounded(px(4.))
-            .text_support()
+            .gap(dp(8.))
+            .h(dp(36.))
+            .px(dp(12.))
+            .mx(dp(-12.))
+            .rounded(px(10.))
+            .text_body()
             .font_weight(FontWeight::MEDIUM)
             .text_color(t.fg_muted)
             .hover(move |s| s.bg(fill).text_color(ink))

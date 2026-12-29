@@ -148,6 +148,15 @@ impl Change {
         self.installing || matches!(&self.stage, Stage::Running(..))
     }
 
+    /// A comparison is running, or something was decided about it.
+    pub fn holds_work(&self) -> bool {
+        match &self.stage {
+            Stage::Comparing(_) => true,
+            Stage::Ready(_) => self.keep_previous.is_some() || self.conflicts != ConflictChoice::Stop,
+            Stage::Failed(_) | Stage::Running(..) => false,
+        }
+    }
+
     /// The install was run and has ended.
     pub fn is_over(&self, cx: &App) -> bool {
         matches!(&self.stage, Stage::Running(_, run) if !run.read(cx).is_active())
@@ -388,11 +397,10 @@ impl Change {
                 let blocked = blocker(preview, self.choices(preview)).is_some();
                 let install = Button::new("preview-install")
                     .primary()
-                    .label(action_label(preview, self.switch.as_ref()))
-                    .sized()
+                    .caption(action_label(preview, self.switch.as_ref()))
                     .track_focus(&self.primary)
                     .loading(self.installing)
-                    .off(self.installing || blocked, &tokens(cx))
+                    .main_off(self.installing || blocked, &tokens(cx))
                     .on_click(cx.listener(|change, _, window, cx| change.install(window, cx)));
                 leave("Cancel").into_iter().chain([install]).collect()
             }
@@ -406,9 +414,8 @@ impl Change {
                 if in_dialog {
                     return leave(run.leave_label()).map(|close| close.primary()).into_iter().collect();
                 }
-                let button = |id: &'static str, label: &'static str| {
-                    Button::new(id).label(label).sized().track_focus(&self.primary)
-                };
+                let button =
+                    |id: &'static str, label: &'static str| Button::new(id).caption(label).track_focus(&self.primary);
                 match self.way_on(cx) {
                     Some(WayOn::Folder(id)) => vec![
                         button("open-folder", "Open folder")

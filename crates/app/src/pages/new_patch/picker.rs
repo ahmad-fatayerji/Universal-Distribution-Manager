@@ -197,9 +197,9 @@ impl NewPatchPage {
             Which::From => ("patch-versions-from", "Choose the old version"),
             Which::To => ("patch-versions-to", "Choose the new version"),
         };
-        let button = Button::new((id, 1usize)).sized();
+        let button = Button::new((id, 1usize));
         let button = match has_versions {
-            true => button.label("Choose version").dropdown_caret(true).accessibility_label(name),
+            true => button.caption("Choose version").dropdown_caret(true).accessibility_label(name),
             false => {
                 let name = "Use a version information file";
                 let glyph = icon(IconName::ChevronDown, 16.0, tokens(cx).fg);

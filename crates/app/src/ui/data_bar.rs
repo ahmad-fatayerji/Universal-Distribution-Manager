@@ -15,9 +15,9 @@ pub enum Segment {
     Free,
 }
 
-/// The signature element: how a version splits into what is already on this PC
-/// and what has to be downloaded, always with written amounts. Also used for
-/// disk space, with other captions.
+/// How a version splits into what is already on this PC and what has to be
+/// downloaded, always with written amounts. Also used for disk space, with other
+/// captions.
 #[derive(IntoElement)]
 pub struct DataBar {
     id: ElementId,
@@ -71,10 +71,11 @@ impl RenderOnce for DataBar {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = tokens(cx);
         let color = |segment| match segment {
-            Segment::Here => t.fg_muted.opacity(0.55),
             Segment::Download => t.accent,
+            Segment::Here => t.thread,
+            // Not the accent: nothing is fetched for it.
             Segment::Kept => t.fg,
-            Segment::Other => t.fg_muted.opacity(0.25),
+            Segment::Other => t.calm,
             Segment::Free => t.surface_sunken,
         };
         let total: u64 = self.parts.iter().map(|(_, _, bytes)| *bytes).fold(0, u64::saturating_add);
@@ -84,11 +85,11 @@ impl RenderOnce for DataBar {
         // Every piece rounds its own outer corners: a container does not clip
         // its children to a round shape.
         let round = |piece: Div, at: usize| {
-            piece.when(at == 0, |piece| piece.rounded_l_full()).when(at == last, |piece| piece.rounded_r_full())
+            piece.when(at == 0, |piece| piece.rounded_l(px(4.0))).when(at == last, |piece| piece.rounded_r(px(4.0)))
         };
-        let bar = div().flex().w_full().h(dp(10.0)).gap(px(2.0)).map(|bar| {
+        let bar = div().flex().w_full().h(dp(8.0)).gap(px(2.0)).map(|bar| {
             if total == 0 {
-                return bar.rounded_full().bg(t.surface_sunken);
+                return bar.rounded(px(4.0)).bg(t.surface_sunken);
             }
             bar.children(self.parts.iter().enumerate().map(|(at, (segment, _, bytes))| {
                 let share = (*bytes as f64 / total as f64) as f32;

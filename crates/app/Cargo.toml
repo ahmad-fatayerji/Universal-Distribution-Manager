@@ -3,6 +3,7 @@ name = "udm-app"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
 publish.workspace = true
 
 [[bin]]
@@ -12,7 +13,10 @@ path = "src/main.rs"
 [features]
 # Lets tools/screenshot.ps1 -Do click, type and take screenshots inside the running app,
 # without taking the pointer or the focus. Debug builds only; never shipped.
-driver = ["gpui-kit/driver"]
+driver = ["gpui-kit/driver", "test-places"]
+# The setup and uninstall work in a test folder named by UDM_SETUP_PLACES and
+# never on this computer. Never in a released program.
+test-places = ["udm-setup/test-places"]
 
 [dependencies]
 clap.workspace = true
@@ -23,6 +27,8 @@ udm-api.workspace = true
 udm-core.workspace = true
 udm-engine.workspace = true
 udm-platform.workspace = true
+udm-setup.workspace = true
+semver.workspace = true
 tracing.workspace = true
 
 [target.'cfg(windows)'.dependencies]
@@ -44,6 +50,7 @@ windows = { workspace = true, features = [
 tempfile.workspace = true
 udm-core = { workspace = true, features = ["testkit"] }
 udm-engine = { workspace = true, features = ["testing"] }
+udm-setup = { workspace = true, features = ["testing"] }
 gpui-kit = { workspace = true, features = ["test-support"] }
 
 [lints]

@@ -201,8 +201,7 @@ impl RenderOnce for ErrorNotice {
         let failure = self.failure;
         let retry = self.retry.filter(|_| failure.can_retry).map(|retry| {
             Button::new("retry")
-                .label("Try again")
-                .slim()
+                .caption("Try again")
                 .on_click(move |_, window, cx| retry(window, cx))
                 .into_any_element()
         });

@@ -9,23 +9,30 @@ use udm_core::{Error, ErrorKind, OpContext, Phase, Progress, Result};
 use ureq::Agent;
 use ureq::http::Uri;
 
-use crate::release::{Artifact, Digests};
+use crate::release::{Channel, Digests, ReleaseManifest};
 
-/// For the manifest and its signature, which are tiny.
+/// For the release description, which is tiny.
 const SMALL_FILE_TIMEOUT: Duration = Duration::from_secs(60);
-const DEFAULT_URL: &str = "https://github.com/ahmad-fatayerji/Universal-Distribution-Manager/releases/latest/download/";
+const RELEASES_URL: &str = "https://github.com/ahmad-fatayerji/Universal-Distribution-Manager/releases/";
 
-/// Where releases are published: a folder URL holding the manifest, its
-/// signature and the artifact, as GitHub Releases lays them out.
+/// Where releases are published: a folder URL laid out as GitHub lays out the
+/// releases of a project.
+///
+/// The signed description of the newest release lies at a fixed place. For
+/// finished versions that is the release GitHub calls the latest. It never calls
+/// a pre-release that, so the description of the newest early version lies in a
+/// release of its own, under the fixed tag `early`. The program itself always
+/// comes from the release of its version, whose files stay as they are while a
+/// newer version is published.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UpdateSource {
-    base: String,
+    releases: String,
 }
 
 impl Default for UpdateSource {
     /// The project's GitHub releases.
     fn default() -> Self {
-        Self { base: DEFAULT_URL.into() }
+        Self { releases: RELEASES_URL.into() }
     }
 }
 
@@ -45,13 +52,13 @@ impl UpdateSource {
         if !allowed || authority.contains('@') || uri.query().is_some() || url.contains('#') {
             return Err(refused());
         }
-        Ok(Self { base: format!("{}/", url.trim_end_matches('/')) })
+        Ok(Self { releases: format!("{}/", url.trim_end_matches('/')) })
     }
 
     fn agent(&self, limit: Option<Duration>) -> Agent {
         Agent::config_builder()
             .timeout_global(limit)
-            .https_only(self.base.starts_with("https:"))
+            .https_only(self.releases.starts_with("https:"))
             .max_redirects(5)
             .http_status_as_error(false)
             .timeout_connect(Some(Duration::from_secs(20)))
@@ -62,8 +69,9 @@ impl UpdateSource {
             .into()
     }
 
-    fn get(&self, name: &str, from: u64, limit: Option<Duration>) -> Result<ureq::http::Response<ureq::Body>> {
-        let url = format!("{}{name}", self.base);
+    /// Asks for `path` below the releases, from byte `from` on.
+    fn get(&self, path: &str, from: u64, limit: Option<Duration>) -> Result<ureq::http::Response<ureq::Body>> {
+        let url = format!("{}{path}", self.releases);
         // The bytes must arrive as published, so no transfer compression.
         let mut request = self.agent(limit).get(&url).header("Accept-Encoding", "identity");
         if from > 0 {
@@ -72,9 +80,14 @@ impl UpdateSource {
         request.call().map_err(|e| Error::new(ErrorKind::Network, format!("could not reach the update server: {e}")))
     }
 
-    /// A whole small file, refusing anything longer than `limit`.
-    pub(crate) fn small(&self, name: &str, limit: u64) -> Result<Vec<u8>> {
-        let response = self.get(name, 0, Some(SMALL_FILE_TIMEOUT))?;
+    /// The signed description of the newest release of `channel`, refusing
+    /// anything longer than `limit`.
+    pub(crate) fn description(&self, channel: Channel, limit: u64) -> Result<Vec<u8>> {
+        let release = match channel {
+            Channel::Stable => "latest/download",
+            Channel::Beta => "download/early",
+        };
+        let response = self.get(&format!("{release}/{}", channel.file_name()), 0, Some(SMALL_FILE_TIMEOUT))?;
         expect_success(response.status().as_u16(), "no published release was found")?;
         let mut out = Vec::new();
         response.into_body().into_reader().take(limit + 1).read_to_end(&mut out).map_err(interrupted)?;
@@ -84,10 +97,11 @@ impl UpdateSource {
         Ok(out)
     }
 
-    /// Downloads and verifies `artifact` into `folder`, continuing a partial
-    /// file from an earlier attempt. The returned file has the promised size
-    /// and both hashes.
-    pub(crate) fn artifact(&self, artifact: &Artifact, folder: &Path, ctx: &OpContext) -> Result<PathBuf> {
+    /// Downloads and verifies the file of `release` into `folder`, continuing a
+    /// partial one from an earlier attempt. The returned file has the promised
+    /// size and both hashes.
+    pub(crate) fn artifact(&self, release: &ReleaseManifest, folder: &Path, ctx: &OpContext) -> Result<PathBuf> {
+        let artifact = &release.artifact;
         fs::create_dir_all(folder).map_err(Error::io("could not create", folder))?;
         remove_others(folder, &artifact.name)?;
         let done = folder.join(&artifact.name);
@@ -100,7 +114,7 @@ impl UpdateSource {
         }
         let part = folder.join(format!("{}.part", artifact.name));
         loop {
-            let (digests, resumed) = self.continue_download(artifact, &part, ctx)?;
+            let (digests, resumed) = self.continue_download(release, &part, ctx)?;
             if digests.matches(artifact) {
                 udm_platform::replace_file(&part, &done)?;
                 return Ok(done);
@@ -116,7 +130,8 @@ impl UpdateSource {
 
     /// Completes the partial file. Returns the digests of all of it and whether
     /// any of it came from an earlier attempt.
-    fn continue_download(&self, artifact: &Artifact, part: &Path, ctx: &OpContext) -> Result<(Digests, bool)> {
+    fn continue_download(&self, release: &ReleaseManifest, part: &Path, ctx: &OpContext) -> Result<(Digests, bool)> {
+        let artifact = &release.artifact;
         let write = |e| Error::io("could not save", part)(e);
         let mut file =
             OpenOptions::new().read(true).write(true).create(true).truncate(false).open(part).map_err(write)?;
@@ -130,7 +145,8 @@ impl UpdateSource {
             return Ok((digests, resumed));
         }
 
-        let response = self.get(&artifact.name, digests.len, None)?;
+        let path = format!("download/v{}/{}", release.version, artifact.name);
+        let response = self.get(&path, digests.len, None)?;
         let status = response.status().as_u16();
         let range = response.headers().get("content-range").and_then(|v| v.to_str().ok());
         let continues = status == 206 && range.is_some_and(|r| r.starts_with(&format!("bytes {}-", digests.len)));
@@ -143,7 +159,7 @@ impl UpdateSource {
                 resumed = false;
                 if status != 200 {
                     drop(file);
-                    return self.continue_download(artifact, part, ctx);
+                    return self.continue_download(release, part, ctx);
                 }
             } else {
                 expect_success(status, "this update is no longer offered; please check for updates again")?;
@@ -224,6 +240,6 @@ mod tests {
         ] {
             assert!(UpdateSource::new(bad).is_err(), "{bad}");
         }
-        assert!(UpdateSource::new(DEFAULT_URL).is_ok());
+        assert_eq!(UpdateSource::new(RELEASES_URL).unwrap(), UpdateSource::default());
     }
 }

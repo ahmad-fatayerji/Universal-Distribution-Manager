@@ -28,9 +28,9 @@ pub struct Start {
     pub is_sample: bool,
     /// The real engine, which is closed before the window goes.
     pub lifecycle: Option<Arc<Lifecycle>>,
-    /// Where the tabs are kept, if they are.
+    /// Where the order of the folders is kept, if it is.
     pub session: Option<PathBuf>,
-    /// What was open the last time.
+    /// What was kept the last time.
     pub restored: Session,
 }
 
@@ -69,9 +69,7 @@ impl Start {
             }
             Some(PageArg::Settings) => {
                 let section = self.tab.as_deref().and_then(SettingsSection::parse).unwrap_or_default();
-                cx.defer_in(window, move |shell, window, cx| {
-                    shell.open_dialog(Dialog::Settings(section), window, cx);
-                });
+                cx.defer_in(window, move |shell, window, cx| shell.open_dialog(Dialog::Settings(section), window, cx));
             }
             Some(PageArg::ApplyPatch | PageArg::Folder) | None => {}
         }
@@ -114,7 +112,6 @@ pub const DIALOG_NAMES: &[&str] = &[
     "preview",
     "progress",
     "recovery",
-    "settings",
     "import-addon",
     "new-addon",
     "version-info",
@@ -151,7 +148,6 @@ fn resolve_dialog(
         }
         "progress" => Dialog::Progress(backend.jobs().ok()?.iter().find(|j| j.state.is_active())?.id),
         "recovery" => Dialog::Recovery(backend.interrupted_updates().ok()?.first()?.id),
-        "settings" => Dialog::Settings(wanted.and_then(SettingsSection::parse).unwrap_or_default()),
         "import-addon" => Dialog::ImportAddon { file: PathBuf::from("Better Lighting.udmaddon"), item: None },
         "new-addon" => Dialog::NewAddon { item: item?, profile: None },
         "version-info" => {
@@ -162,7 +158,7 @@ fn resolve_dialog(
             let (item, build) = version()?;
             Dialog::Relate { item, build }
         }
-        "share" => Dialog::Share { item: item? },
+        "share" => Dialog::Share { item: item?, with: Vec::new() },
         "invite" => Dialog::Invite { group: None },
         "accept-invitation" => Dialog::AcceptInvitation { text: None },
         "group" => Dialog::Group { id: backend.groups().ok()?.first().map(|g| g.id) },

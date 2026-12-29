@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::*;
-use udm_api::{CollectionId, Failure, JobState};
+use udm_api::{Audience, CollectionId, Failure, JobState};
 
 use super::{DialogView, close_button};
 use crate::flows::file_list::FileList;
@@ -42,6 +42,8 @@ enum Stage {
 
 pub struct ShareDialog {
     item: CollectionId,
+    /// Ticked from the start.
+    with: Vec<Audience>,
     stage: Stage,
     /// Kept while sharing, so that a failure can go back to it as it was.
     form: Option<Form>,
@@ -56,7 +58,7 @@ pub struct ShareDialog {
 }
 
 impl ShareDialog {
-    pub fn new(item: CollectionId, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(item: CollectionId, with: Vec<Audience>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let store = crate::app::store(cx);
         let _store = cx.subscribe(&store, |_, _, event: &StoreEvent, cx| {
             if matches!(event, StoreEvent::Settings) {
@@ -65,6 +67,7 @@ impl ShareDialog {
         });
         let mut dialog = Self {
             item,
+            with,
             stage: Stage::Loading,
             form: None,
             starting: false,
@@ -89,6 +92,7 @@ impl ShareDialog {
                     if let Some(draft) = cx.default_global::<Drafts>().0.remove(&item) {
                         form.restore(draft, window, cx);
                     }
+                    form.choose(&dialog.with);
                     // So that Enter does not share what nobody has looked at.
                     if !form.preview.sensitive.is_empty() && dialog.primary.is_focused(window) {
                         dialog.review.focus(window, cx);
@@ -189,9 +193,9 @@ impl DialogView for ShareDialog {
             Stage::Loading | Stage::Editing => {
                 let share = Button::new("share-version")
                     .primary()
-                    .label("Share version")
+                    .caption("Share version")
                     .loading(self.starting)
-                    .off(!self.ready(), &tokens(cx))
+                    .main_off(!self.ready(), &tokens(cx))
                     .track_focus(&self.primary)
                     .on_click(cx.listener(|dialog, _, window, cx| dialog.share(window, cx)));
                 let missing = self.form.as_ref().and_then(Form::missing);
@@ -205,11 +209,11 @@ impl DialogView for ShareDialog {
             Stage::Failed(_) => dialog_footer(None, [close_button("Close")]),
             Stage::Files(_) => {
                 let tab = Button::new("open-files")
-                    .label("Open the Files tab")
+                    .caption("Open the Files tab")
                     .on_click(cx.listener(|dialog, _, window, cx| dialog.open_files_tab(window, cx)));
                 let back = Button::new("back-to-form")
                     .primary()
-                    .label("Back to sharing")
+                    .caption("Back to sharing")
                     .track_focus(&self.primary)
                     .on_click(cx.listener(|dialog, _, _, cx| dialog.back_to_form(cx)));
                 dialog_footer(None, [tab, back])
@@ -222,7 +226,7 @@ impl DialogView for ShareDialog {
                 let mut buttons = run.controls();
                 buttons.push(close);
                 let back = failed.then(|| {
-                    Button::new("back").label("Back").on_click(cx.listener(|dialog, _, _, cx| {
+                    Button::new("back").caption("Back").on_click(cx.listener(|dialog, _, _, cx| {
                         dialog.stage = Stage::Editing;
                         cx.notify();
                     }))
@@ -245,7 +249,7 @@ impl DialogView for ShareDialog {
     }
 
     fn width(&self) -> f32 {
-        544.0
+        560.0
     }
 }
 

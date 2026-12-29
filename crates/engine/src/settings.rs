@@ -35,6 +35,9 @@ fn checked(mut settings: Settings) -> Result<Settings> {
     if limits.into_iter().flatten().any(|limit| limit < MIN_BYTES_PER_SECOND) {
         return Err(refuse("a speed limit must be at least 1 KB per second; leave it empty for no limit"));
     }
+    if settings.patch_folder.as_ref().is_some_and(|folder| !folder.is_absolute()) {
+        return Err(refuse("the folder for new patches must be a full path"));
+    }
     settings.custom_relay = settings.custom_relay.map(|relay| relay.trim().to_owned()).filter(|r| !r.is_empty());
     if let Some(relay) = &settings.custom_relay
         && (relay.len() > MAX_RELAY_CHARS || !udm_network::is_relay_address(relay))
@@ -81,6 +84,7 @@ mod tests {
             Settings { custom_relay: Some("not an address".into()), ..saved.clone() },
             Settings { custom_relay: Some("ftp://relay.example".into()), ..saved.clone() },
             Settings { history_folder: Some("relative".into()), ..saved.clone() },
+            Settings { patch_folder: Some("relative".into()), ..saved.clone() },
         ];
         let blocks = [0, 3, 100, 1 << 20, u32::MAX].map(|block_kib| Settings { block_kib, ..saved.clone() });
         for wrong in refused.into_iter().chain(blocks) {

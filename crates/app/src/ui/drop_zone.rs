@@ -56,18 +56,18 @@ impl RenderOnce for DropZone {
             .gap(dp(12.))
             .min_h(dp(self.height))
             .p(dp(16.))
-            .rounded(px(8.))
+            .rounded(px(14.))
             .border_1()
             .border_dashed()
             .border_color(t.border_strong)
-            .drag_over::<ExternalPaths>(move |style, _, _, _| style.border_color(t.accent).bg(t.accent_soft))
+            .drag_over::<ExternalPaths>(move |style, _, _, _| style.border_color(t.fg).bg(t.tile))
             .on_drop(move |paths: &ExternalPaths, window, cx| {
                 // Not also a drop on the window.
                 cx.stop_propagation();
                 on_drop(paths.paths().to_vec(), window, cx);
             })
-            .child(div().text_support().text_color(t.fg_muted).child(self.prompt))
-            .child(div().flex().flex_wrap().justify_center().gap(dp(8.)).children(self.actions))
+            .child(div().text_body().text_color(t.fg_muted).child(self.prompt))
+            .child(div().flex().flex_wrap().justify_center().gap(dp(12.)).children(self.actions))
             .test_support()
     }
 }

@@ -86,9 +86,10 @@ async fn the_panel_lists_people_and_offers_a_way_in_when_there_are_none(cx: &mut
 /// Every control of the panel, by Tab alone.
 #[gpui_kit::test]
 async fn the_keyboard_reaches_everything_in_the_panel(cx: &mut TestAppContext) {
-    let app = with_panel(cx).await;
+    let app = open(cx, DemoState::Full).await;
     let meridian = app.meridian();
     app.go(cx, Place::Folder { id: meridian, tab: ItemTab::Files });
+    app.panel(cx, Panel::People);
     for label in [
         "More actions: Project Meridian",
         "Following Robin: Project Meridian",
@@ -160,7 +161,7 @@ async fn removing_and_blocking_a_friend_ask_first(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 async fn the_open_folder_is_followed_and_sharing_ends_from_the_panel(cx: &mut TestAppContext) {
-    let app = with_panel(cx).await;
+    let app = open(cx, DemoState::Full).await;
     let nebula = app
         .backend
         .library()
@@ -170,6 +171,7 @@ async fn the_open_folder_is_followed_and_sharing_ends_from_the_panel(cx: &mut Te
         .expect("in the library")
         .id;
     app.go(cx, Place::Folder { id: nebula, tab: ItemTab::Versions });
+    app.panel(cx, Panel::People);
     // Shared with a group, in which only Robin may share new versions.
     app.click(cx, "Follow: Nebula Cinematic Asset Library");
     assert!(app.find(cx, "Tell me about Alex's versions").is_none());
@@ -376,7 +378,7 @@ async fn sharing_needs_people_and_consent(cx: &mut TestAppContext) {
     // Hollow Reach has not been shared before.
     let hollow = app.item_id(1);
     let toasts = app.toasts_from_before(cx);
-    app.dialog(cx, Dialog::Share { item: hollow });
+    app.dialog(cx, Dialog::Share { item: hollow, with: Vec::new() });
     assert!(app.is_disabled(cx, "Share version"), "nobody chosen");
     app.click(cx, "Friday Crew (group)");
     assert!(app.is_disabled(cx, "Share version"), "no consent yet");
@@ -397,11 +399,11 @@ async fn sharing_needs_people_and_consent(cx: &mut TestAppContext) {
     assert!(!app.has_dialog(cx), "Enter presses Done");
 
     // Everything is filled in the next time, except after sharing was turned off.
-    app.dialog(cx, Dialog::Share { item: hollow });
+    app.dialog(cx, Dialog::Share { item: hollow, with: Vec::new() });
     assert!(!app.is_disabled(cx, "Share version"));
     app.press(cx, "escape");
     app.sharing_off(cx);
-    app.dialog(cx, Dialog::Share { item: hollow });
+    app.dialog(cx, Dialog::Share { item: hollow, with: Vec::new() });
     assert!(!app.shows(cx, "Let them download from this PC"), "agreed to already; that it turns sharing on is said");
     app.click(cx, "Share version");
     assert!(app.backend.settings().expect("settings").sharing_enabled);
@@ -410,7 +412,7 @@ async fn sharing_needs_people_and_consent(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 async fn private_looking_files_are_seen_without_scrolling(cx: &mut TestAppContext) {
     let app = open_sized(cx, DemoState::Full, 860.0, 560.0).await;
-    app.dialog(cx, Dialog::Share { item: app.item_id(1) });
+    app.dialog(cx, Dialog::Share { item: app.item_id(1), with: Vec::new() });
     assert!(app.shows(cx, "Review files"));
     assert!(app.shows(cx, "Friday Crew (group)"));
 }
@@ -428,7 +430,7 @@ async fn a_guessed_release_date_is_shared_only_when_confirmed(cx: &mut TestAppCo
     let guess = app.backend.preview_share(archive).expect("preview").suggested_date.expect("a guess");
     assert_eq!((guess.confidence, known(&app)), (Confidence::Estimate, None));
     let share = |cx: &mut TestAppContext, confirm: bool| {
-        app.dialog(cx, Dialog::Share { item: archive });
+        app.dialog(cx, Dialog::Share { item: archive, with: Vec::new() });
         if !app.item(archive).shared_with.is_empty() {
             assert!(confirm);
         } else {
@@ -458,7 +460,7 @@ async fn a_guessed_release_date_is_shared_only_when_confirmed(cx: &mut TestAppCo
 async fn a_share_that_fails_keeps_the_form(cx: &mut TestAppContext) {
     let app = open(cx, DemoState::Full).await;
     let hollow = app.item_id(1);
-    app.dialog(cx, Dialog::Share { item: hollow });
+    app.dialog(cx, Dialog::Share { item: hollow, with: Vec::new() });
     app.click(cx, "Alex");
     app.click(cx, "Let them download from this PC");
     assert!(!app.tells_failure(cx));
@@ -482,7 +484,7 @@ async fn who_has_access_is_said_and_only_others_can_be_added(cx: &mut TestAppCon
     let app = open(cx, DemoState::Full).await;
     let meridian = app.meridian();
     let before = app.item(meridian).shared_with;
-    app.dialog(cx, Dialog::Share { item: meridian });
+    app.dialog(cx, Dialog::Share { item: meridian, with: Vec::new() });
     assert!(!app.shows(cx, "Friday Crew (group)"), "has access, so there is nothing to tick");
     assert!(app.shows(cx, "Already shared with Friday Crew and Robin"));
     assert!(!app.shows(cx, "Let them download from this PC"), "agreed to before");
@@ -497,7 +499,7 @@ async fn enter_alone_does_not_share_private_looking_files(cx: &mut TestAppContex
     let app = open(cx, DemoState::Full).await;
     let sharing = |app: &App| app.backend.jobs().expect("jobs").iter().any(|job| job.kind == JobKind::Share);
     // Shared before, so that nothing is missing and *Share version* can be pressed.
-    app.dialog(cx, Dialog::Share { item: app.meridian() });
+    app.dialog(cx, Dialog::Share { item: app.meridian(), with: Vec::new() });
     assert!(!app.is_disabled(cx, "Share version"));
     app.press(cx, "enter");
     assert!(app.shows(cx, "Files that look private") && !sharing(&app), "it leads to the files instead");
@@ -510,7 +512,7 @@ async fn enter_alone_does_not_share_private_looking_files(cx: &mut TestAppContex
 async fn looking_at_the_files_keeps_what_was_typed(cx: &mut TestAppContext) {
     let app = open(cx, DemoState::Full).await;
     let hollow = app.item_id(1);
-    app.dialog(cx, Dialog::Share { item: hollow });
+    app.dialog(cx, Dialog::Share { item: hollow, with: Vec::new() });
     app.click(cx, "Alex");
     app.click(cx, "Let them download from this PC");
     app.click(cx, "Review files");
@@ -520,7 +522,7 @@ async fn looking_at_the_files_keeps_what_was_typed(cx: &mut TestAppContext) {
     app.click(cx, "Review files");
     app.click(cx, "Open the Files tab");
     assert!(!app.has_dialog(cx));
-    app.dialog(cx, Dialog::Share { item: hollow });
+    app.dialog(cx, Dialog::Share { item: hollow, with: Vec::new() });
     assert!(!app.is_disabled(cx, "Share version"), "and again after the Files tab");
 }
 

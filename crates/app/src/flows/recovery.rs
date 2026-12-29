@@ -127,11 +127,6 @@ pub fn way_in(update: &InterruptedUpdate) -> &'static str {
     if can_be_decided(update) { "Resume or restore…" } else { "See details" }
 }
 
-/// The one to say where there is room for one: what can be decided goes first.
-pub fn first_to_mention(updates: &[InterruptedUpdate]) -> Option<&InterruptedUpdate> {
-    updates.iter().find(|update| can_be_decided(update)).or(updates.first())
-}
-
 /// The headline once it has worked.
 fn done_title(update: &InterruptedUpdate, action: RecoveryAction) -> String {
     match action {
@@ -141,6 +136,9 @@ fn done_title(update: &InterruptedUpdate, action: RecoveryAction) -> String {
 }
 
 impl DialogView for RecoveryDialog {
+    /// Its buttons only decide; the X leaves it for later.
+    const HAS_CLOSE: bool = true;
+
     fn title(&self, cx: &App) -> SharedString {
         match &self.stage {
             Stage::Deciding => "Update interrupted".into(),
@@ -156,7 +154,7 @@ impl DialogView for RecoveryDialog {
                 if let Some(update) = self.undecided() {
                     let button = |id: &'static str, label: &'static str, action| {
                         Button::new(id)
-                            .label(label)
+                            .caption(label)
                             .off(self.request.is_some(), &t)
                             .on_click(cx.listener(move |dialog, _, window, cx| dialog.resolve(action, window, cx)))
                     };
@@ -179,7 +177,7 @@ impl DialogView for RecoveryDialog {
                 if run.has_succeeded() {
                     buttons.extend(run.job().and_then(|job| job.collection).map(|id| {
                         Button::new("open-folder")
-                            .label("Open folder")
+                            .caption("Open folder")
                             .on_click(move |_, window, cx| show_folder(id, window, cx))
                     }));
                 }

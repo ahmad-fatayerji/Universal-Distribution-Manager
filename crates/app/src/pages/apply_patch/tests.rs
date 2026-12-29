@@ -99,9 +99,9 @@ async fn a_cancelled_change_can_be_looked_at_and_applied_again(cx: &mut TestAppC
     let app = open(cx, "D:/in/update.udmpatch").await;
     app.press(cx, "enter");
     // The button that had the focus is gone; the shortcuts still work.
-    app.press(cx, "ctrl-tab");
+    app.press(cx, "ctrl-w");
     assert_eq!(app.place(cx), Place::Home);
-    app.press(cx, "ctrl-tab");
+    app.press(cx, "ctrl-o");
     app.click(cx, "Cancel this task");
     assert!(app.shows(cx, "Back"));
     app.click(cx, "Back");
@@ -111,16 +111,14 @@ async fn a_cancelled_change_can_be_looked_at_and_applied_again(cx: &mut TestAppC
 }
 
 #[gpui_kit::test]
-async fn the_tab_is_called_what_it_shows(cx: &mut TestAppContext) {
+async fn the_page_says_what_it_shows(cx: &mut TestAppContext) {
     let app = App::open(cx, 900.0).await;
     app.go(cx, Place::ApplyPatch { file: None });
     app.drop_on(cx, "Drop a patch here", &["D:/in/update.udmpatch"]);
     assert_eq!(app.place(cx), Place::ApplyPatch { file: Some("D:/in/update.udmpatch".into()) });
-    assert!(app.shows(cx, "Close update.udmpatch"));
-    // So another one does not end up in its place.
+    // Asking for the page again keeps what is on it.
     app.press(cx, "ctrl-o");
-    assert_eq!(app.place(cx), Place::ApplyPatch { file: None });
-    app.press(cx, "ctrl-shift-tab");
+    assert!(matches!(app.place(cx), Place::ApplyPatch { file: Some(_) }));
     app.advance(cx, 1.0);
     app.click(cx, "Remove V1.4.2");
     assert_eq!(app.place(cx), Place::ApplyPatch { file: None });

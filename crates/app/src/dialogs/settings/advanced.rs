@@ -15,7 +15,7 @@ use super::{change, current};
 use crate::pages::new_patch::PRESETS;
 use crate::store::{Loaded, StoreEvent, perform};
 use crate::theme::dp;
-use crate::ui::{SkeletonRows, menu_item, text_input};
+use crate::ui::{ButtonExt as _, SkeletonRows, menu_item, text_input};
 
 /// In KiB.
 const DEFAULT_BLOCK: u32 = 64;
@@ -103,7 +103,7 @@ impl AdvancedSettings {
             row("Connect through a server when needed", Some(help.into()), relays, cx).into_any_element(),
         ];
         if settings.use_relays {
-            let field = div().w(dp(240.0)).child(text_input(&self.relay.input, "A server of your own", cx));
+            let field = div().w(dp(240.0)).child(text_input(&self.relay.input, "A server of your own"));
             let row = row("A server of your own", None, field, cx);
             rows.push(checked(row, self.relay.problem, cx));
         }
@@ -137,7 +137,7 @@ impl AdvancedSettings {
         });
         let current = settings.block_kib;
         let choose = Button::new("block-size")
-            .label(block_words(current))
+            .caption(block_words(current))
             .accessibility_label(format!("Block size: {}", block_words(current)))
             .dropdown_caret(true)
             .dropdown_menu(move |mut menu, _, _| {
@@ -163,7 +163,7 @@ impl AdvancedSettings {
 
     fn diagnostics(&self, cx: &mut Context<Self>) -> Div {
         let button = Button::new("export-diagnostics")
-            .label("Export diagnostics…")
+            .caption("Export diagnostics…")
             .on_click(cx.listener(|page, _, window, cx| page.export(window, cx)));
         let help = "Folder places, names and keys are left out.";
         let export = row("File for somebody who helps you", Some(help.into()), button, cx).into_any_element();

@@ -93,7 +93,7 @@ impl JobRun {
     fn pause_button(&self) -> Option<Button> {
         let job = self.job.as_ref().filter(|job| job.state.is_active() && job.can_pause)?;
         let (id, paused) = (job.id, matches!(job.state, JobState::Paused(_)));
-        Some(Button::new("run-pause").label(if paused { "Resume" } else { "Pause" }).sized().on_click(
+        Some(Button::new("run-pause").caption(if paused { "Resume" } else { "Pause" }).on_click(
             move |_, window, cx| {
                 perform(window, cx, None, move |b| if paused { b.resume_job(id) } else { b.pause_job(id) });
             },
@@ -106,9 +106,8 @@ impl JobRun {
         let id = job.id;
         Some(
             Button::new("run-cancel")
-                .label("Cancel")
+                .caption("Cancel")
                 .accessibility_label("Cancel this task")
-                .sized()
                 .disabled(!job.can_cancel)
                 .on_click(move |_, window, cx| perform(window, cx, None, move |b| b.cancel_job(id))),
         )

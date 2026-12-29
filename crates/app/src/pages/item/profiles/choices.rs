@@ -29,10 +29,9 @@ impl ProfilesTab {
         let tab = cx.weak_entity();
         let shown = labels[at].clone();
         let pick = Button::new("profile-pick")
-            .label(shown.clone())
+            .caption(shown.clone())
             .accessibility_label(format!("Profile: {shown}"))
             .dropdown_caret(true)
-            .sized()
             .dropdown_menu(move |mut menu, _, _| {
                 for (index, (label, target)) in labels.iter().zip(&targets).enumerate() {
                     let (tab, target) = (tab.clone(), *target);
@@ -49,9 +48,8 @@ impl ProfilesTab {
             let profile = chosen.map(|profile| profile.id);
             let name = chosen.map_or_else(|| "Original files".to_string(), |profile| profile.name.clone());
             Button::new("switch-profile")
-                .label("Use this…")
+                .caption("Use this…")
                 .accessibility_label(format!("Use {name}"))
-                .sized()
                 .disabled(!words::is_idle(&data.item.status))
                 .on_click(move |_, window, cx| {
                     nav::open_dialog(Dialog::Preview(UpdateSource::Profile { item: id, profile }), window, cx)

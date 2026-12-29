@@ -92,12 +92,12 @@ async fn an_offered_version_is_announced_with_a_way_to_it(cx: &mut TestAppContex
     // Before anything else is announced, which would lie on top of it.
     let announced = (0..60).any(|_| {
         app.advance(cx, 1.0);
-        app.shows(cx, "View")
+        app.shows(cx, "Open")
     });
     assert!(announced);
     // It slides in.
     cx.executor().advance_clock(std::time::Duration::from_millis(500));
-    app.click(cx, "View");
+    app.click(cx, "Open");
     assert!(matches!(app.place(cx), Place::Folder { tab: ItemTab::Versions, .. }));
 }
 

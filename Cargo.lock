@@ -9273,12 +9273,14 @@ dependencies = [
  "gpui-kit",
  "raw-window-handle",
  "rfd",
+ "semver",
  "tempfile",
  "tracing",
  "udm-api",
  "udm-core",
  "udm-engine",
  "udm-platform",
+ "udm-setup",
  "windows 0.101.0",
 ]
 
@@ -9446,6 +9448,22 @@ dependencies = [
  "tempfile",
  "udm-core",
  "windows 0.101.0",
+]
+
+[[package]]
+name = "udm-setup"
+version = "0.1.0"
+dependencies = [
+ "blake3",
+ "directories",
+ "semver",
+ "tempfile",
+ "tracing",
+ "udm-core",
+ "udm-platform",
+ "windows 0.101.0",
+ "windows-registry 0.101.0",
+ "zstd",
 ]
 
 [[package]]

@@ -94,9 +94,8 @@ impl VersionsTab {
                 .child(div().text_body().child(format!("People disagree about the {}.", field_words(conflict.field))))
                 .child(
                     Button::new("settle")
-                        .label("Choose which is right…")
+                        .caption("Choose which is right…")
                         .accessibility_label(format!("Choose which is right: {title}"))
-                        .slim()
                         .on_click(move |_, window, cx| {
                             nav::open_dialog(Dialog::VersionInfo { item: id, build }, window, cx)
                         }),
@@ -111,9 +110,8 @@ impl VersionsTab {
             .into();
             let message: SharedString = removal_words(version).into();
             Button::new("remove-kept")
-                .label("Remove from this PC…")
+                .caption("Remove from this PC…")
                 .accessibility_label(format!("Remove from this PC: {title}"))
-                .slim()
                 .on_click(move |_, window, cx| {
                     let spec = ConfirmSpec {
                         title: question.clone(),
@@ -133,18 +131,16 @@ impl VersionsTab {
             .gap(dp(8.0))
             .child(
                 Button::new("edit-information")
-                    .label("Edit…")
+                    .caption("Edit…")
                     .accessibility_label(format!("Edit version information: {title}"))
-                    .slim()
                     .on_click(move |_, window, cx| {
                         nav::open_dialog(Dialog::VersionInfo { item: id, build }, window, cx)
                     }),
             )
             .child(
                 Button::new("relate")
-                    .label("Newer or older…")
+                    .caption("Newer or older…")
                     .accessibility_label(format!("Newer or older than another version: {title}"))
-                    .slim()
                     .on_click(move |_, window, cx| nav::open_dialog(Dialog::Relate { item: id, build }, window, cx)),
             )
             .children(remove);

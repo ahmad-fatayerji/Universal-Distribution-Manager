@@ -97,7 +97,7 @@ impl<B: udm_api::Backend> App<B> {
         self.act(cx, |window, _| window.find_all_by_label(label).pop())
     }
 
-    /// Like [`Self::find`], but goes through a long list in the side panel, which
+    /// Like [`Self::find`], but goes through a long list of Friends or Activity, which
     /// only draws what is near, from its top.
     pub fn seek(&self, cx: &mut TestAppContext, label: &str) -> Option<ElementSnapshot> {
         let found = self.find(cx, label);
@@ -179,7 +179,7 @@ impl<B: udm_api::Backend> App<B> {
 
     fn wheel_panel(&self, cx: &mut TestAppContext, distance: f32) {
         let event = ScrollEvent {
-            position: point(px(970.0), px(400.0)),
+            position: point(px(560.0), px(400.0)),
             delta: ScrollDelta::Pixels(point(px(0.0), px(-distance))),
             ..ScrollEvent::default()
         };
@@ -200,7 +200,7 @@ impl<B: udm_api::Backend> App<B> {
         self.act(cx, |window, cx| crate::nav::go(place, window, cx));
     }
 
-    /// What the tab in front shows.
+    /// What the page shown is.
     pub fn place(&self, cx: &mut TestAppContext) -> Place {
         cx.read(|cx| self.shell.read(cx).place())
     }
@@ -213,13 +213,33 @@ impl<B: udm_api::Backend> App<B> {
         self.act(cx, |window, cx| crate::nav::open_dialog(dialog, window, cx));
     }
 
+    /// What is open now, if anything is.
+    pub fn open_dialog(&self, cx: &mut TestAppContext) -> Option<Dialog> {
+        self.has_dialog(cx).then(|| cx.read(|cx| self.shell.read(cx).dialog().cloned())).flatten()
+    }
+
+    /// Clicks on the window beside whatever is open.
+    pub fn click_beside(&self, cx: &mut TestAppContext) {
+        self.act(cx, |window, cx| {
+            let place = point(px(12.0), window.viewport_size().height - px(12.0));
+            window.pointer_down(place, MouseButton::Left, cx);
+            window.pointer_up(place, MouseButton::Left, cx);
+        });
+    }
+
     pub fn has_dialog(&self, cx: &mut TestAppContext) -> bool {
         cx.update_window(self.window, |_, window, cx| window.has_active_dialog(cx)).expect("the window is open")
     }
 
     /// Whether a failure is told where it happened, not only in a toast.
     pub fn tells_failure(&self, cx: &mut TestAppContext) -> bool {
-        self.act(cx, |window, _| !window.find_all_by_role(Role::Alert).is_empty())
+        // Toasts are alerts as well, whatever they say.
+        self.act(cx, |window, _| {
+            window
+                .find_all_by_role(Role::Alert)
+                .iter()
+                .any(|alert| !format!("{:?}", alert.path()).contains("ToastStack"))
+        })
     }
 
     pub fn toasts(&self, cx: &mut TestAppContext) -> usize {

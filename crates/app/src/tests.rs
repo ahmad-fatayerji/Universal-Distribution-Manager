@@ -1,4 +1,4 @@
-//! The window, its tabs and Home, and what is common to all pages and dialogs.
+//! The window and Home, and what is common to all pages and dialogs.
 
 use std::cell::Cell;
 use std::path::PathBuf;
@@ -11,7 +11,7 @@ use udm_api::{AddFolder, Backend, JobKind, JobState, ThemeChoice};
 
 use crate::cli::{DemoState, PageArg};
 use crate::instance::Request;
-use crate::nav::{Dialog, ItemTab, Panel, PatchSides, Place, SettingsSection};
+use crate::nav::{Dialog, ItemTab, Panel, Place, SettingsSection};
 use crate::pages::home::HomePage;
 use crate::shell::session::Session;
 use crate::shell::{Start, View};
@@ -63,44 +63,6 @@ fn drop_files(app: &App, cx: &mut TestAppContext, paths: &[&str]) {
 }
 
 #[gpui_kit::test]
-async fn a_folder_has_one_tab_and_every_new_patch_its_own(cx: &mut TestAppContext) {
-    let app = open(cx, DemoState::Full).await;
-    let (meridian, design) = (app.meridian(), id_of(&app, "Brand Design Kit"));
-    app.go(cx, folder(meridian));
-    app.go(cx, folder(design));
-    app.go(cx, folder(meridian));
-    assert_eq!(places(&app, cx), [Place::Home, folder(meridian), folder(design)]);
-    assert_eq!(app.place(cx), folder(meridian));
-    app.press(cx, "ctrl-n");
-    app.press(cx, "ctrl-n");
-    app.press(cx, "ctrl-o");
-    app.press(cx, "ctrl-o");
-    assert_eq!(places(&app, cx).len(), 6, "two new patches, one tab to apply one");
-
-    app.press(cx, "ctrl-tab");
-    assert_eq!(app.place(cx), Place::Home, "round the end");
-    app.press(cx, "ctrl-shift-tab");
-    assert_eq!(app.place(cx), Place::ApplyPatch { file: None });
-    app.press(cx, "ctrl-w");
-    assert_eq!(app.place(cx), Place::NewPatch(PatchSides::default()), "its neighbour");
-    app.click(cx, "Home");
-    app.press(cx, "ctrl-w");
-    assert_eq!(places(&app, cx).len(), 5, "Home stays");
-    app.click(cx, "Close Brand Design Kit");
-    assert!(!places(&app, cx).contains(&folder(design)));
-}
-
-#[gpui_kit::test]
-async fn the_tab_of_a_folder_that_is_removed_closes(cx: &mut TestAppContext) {
-    let app = open(cx, DemoState::Full).await;
-    let meridian = app.meridian();
-    app.go(cx, folder(meridian));
-    app.backend.remove_item(meridian).expect("removed");
-    cx.run_until_parked();
-    assert_eq!(places(&app, cx), [Place::Home]);
-}
-
-#[gpui_kit::test]
 async fn folders_are_searched_from_the_keyboard(cx: &mut TestAppContext) {
     let app = open(cx, DemoState::Full).await;
     assert!(listed(&app, cx).len() >= 10);
@@ -123,7 +85,7 @@ async fn arrows_choose_a_folder_and_enter_opens_it(cx: &mut TestAppContext) {
     app.press(cx, "down");
     app.press(cx, "enter");
     assert_eq!(app.place(cx), folder(id_of(&app, &names[1])));
-    app.press(cx, "ctrl-shift-tab");
+    app.press(cx, "ctrl-w");
     // What was opened last is listed first.
     assert_eq!(listed(&app, cx)[0], names[1]);
 }
@@ -147,21 +109,9 @@ async fn the_selection_stays_on_its_folder_when_the_list_changes(cx: &mut TestAp
 }
 
 #[gpui_kit::test]
-async fn one_panel_is_shown_at_a_time(cx: &mut TestAppContext) {
-    let app = open(cx, DemoState::Full).await;
-    let panel = |cx: &mut TestAppContext| cx.read(|cx| app.shell.read(cx).panel());
-    app.click(cx, "People");
-    assert_eq!(panel(cx), Some(Panel::People));
-    app.panel(cx, Panel::Activity);
-    assert_eq!(panel(cx), Some(Panel::Activity));
-    app.click(cx, "Close Activity");
-    assert_eq!(panel(cx), None);
-}
-
-#[gpui_kit::test]
 async fn only_one_dialog_is_open_and_escape_closes_it(cx: &mut TestAppContext) {
     let app = open(cx, DemoState::Full).await;
-    app.press(cx, "ctrl-,");
+    app.press(cx, "f1");
     assert!(app.has_dialog(cx));
     app.act(cx, |window, cx| crate::nav::open_dialog(Dialog::Invite { group: None }, window, cx));
     app.press(cx, "escape");
@@ -172,35 +122,36 @@ async fn only_one_dialog_is_open_and_escape_closes_it(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-async fn the_tabs_of_the_last_time_come_back(cx: &mut TestAppContext) {
+async fn a_click_beside_a_dialog_closes_it_unless_something_typed_would_be_lost(cx: &mut TestAppContext) {
+    let app = open(cx, DemoState::Full).await;
+    app.dialog(cx, Dialog::Group { id: None });
+    app.click_beside(cx);
+    assert!(!app.has_dialog(cx), "nothing was typed");
+    app.dialog(cx, Dialog::Group { id: None });
+    app.input(cx, "Weekend");
+    app.click_beside(cx);
+    assert!(app.has_dialog(cx));
+}
+
+#[gpui_kit::test]
+async fn the_order_of_the_folders_comes_back_and_the_app_starts_at_home(cx: &mut TestAppContext) {
     let folder_at = tempfile::tempdir().expect("a folder");
     let path = folder_at.path().join("window.txt");
     let kept = Start { session: Some(path.clone()), ..Start::default() };
     let app = started(cx, DemoState::Full, kept).await;
-    let meridian = app.meridian();
-    app.go(cx, folder(meridian));
-    app.press(cx, "ctrl-n");
-    app.press(cx, "ctrl-shift-tab");
+    let design = id_of(&app, "Brand Design Kit");
+    app.go(cx, folder(design));
     cx.run_until_parked();
 
     let restored = Session::load(&path);
-    assert_eq!(restored.recent, [meridian]);
+    assert_eq!(restored.recent, [design]);
     let next = Start { restored, ..Start::default() };
     let app = started(cx, DemoState::Full, next).await;
-    let meridian = app.meridian();
-    // The sample world is made anew, so its folders have the same ids.
-    assert_eq!(places(&app, cx), [Place::Home, folder(meridian), Place::NewPatch(PatchSides::default())]);
-    assert_eq!(app.place(cx), folder(meridian));
-}
-
-#[gpui_kit::test]
-async fn a_restored_tab_of_a_folder_that_is_gone_is_left_out(cx: &mut TestAppContext) {
-    let gone = "tab folder 00000000000000000000000000000001";
-    let restored = Session::parse(&format!("udm-window 1\n{gone}\ntab new-patch\nactive 2"));
-    assert_eq!(restored.tabs.len(), 2);
-    let app = started(cx, DemoState::Full, Start { restored, ..Start::default() }).await;
-    assert_eq!(places(&app, cx), [Place::Home, Place::NewPatch(PatchSides::default())]);
-    assert_eq!(app.place(cx), Place::NewPatch(PatchSides::default()));
+    assert_eq!(places(&app, cx), [Place::Home]);
+    // Only what waits for a decision stands above it.
+    let names = listed(&app, cx);
+    let place = |name: &str| names.iter().position(|listed| listed == name);
+    assert!(place("Brand Design Kit") < place("Project Meridian"), "{names:?}");
 }
 
 #[gpui_kit::test]
@@ -234,7 +185,7 @@ async fn an_empty_library_offers_the_first_step(cx: &mut TestAppContext) {
     let app = open(cx, DemoState::Empty).await;
     assert!(listed(&app, cx).is_empty());
     assert!(!app.shows(cx, "Search folders"));
-    app.click(cx, "Add a folder. Keep its versions and go back. Ctrl+D");
+    app.click(cx, "Add a folder, Keep its versions and go back to them");
     assert!(app.has_dialog(cx));
 }
 
@@ -265,7 +216,7 @@ async fn a_dropped_folder_opens_add_folder_and_two_make_a_patch(cx: &mut TestApp
 }
 
 #[gpui_kit::test]
-async fn finished_work_is_a_line_in_the_status_bar_not_a_toast(cx: &mut TestAppContext) {
+async fn work_that_ends_unseen_is_told_and_remembered_for_a_minute(cx: &mut TestAppContext) {
     let app = open(cx, DemoState::Full).await;
     let result = |cx: &mut TestAppContext| cx.read(|cx| app.shell.read(cx).last_result().map(str::to_string));
     let nebula = id_of(&app, "Nebula Cinematic Asset Library");
@@ -273,7 +224,7 @@ async fn finished_work_is_a_line_in_the_status_bar_not_a_toast(cx: &mut TestAppC
     app.backend.advance(6.0);
     cx.run_until_parked();
     let words = "All files of Nebula Cinematic Asset Library are as expected";
-    assert_eq!(app.toasts(cx), 0);
+    assert_eq!(app.toasts(cx), 1);
     assert_eq!(result(cx).as_deref(), Some(words));
     assert_eq!(cx.read(|cx| app.shell.read(cx).announcement().to_string()), words);
     cx.executor().advance_clock(Duration::from_secs(61));
@@ -333,9 +284,9 @@ async fn every_page_and_dialog_opens_from_the_command_line(cx: &mut TestAppConte
         let start = Start { page: Some(page), tab: tab.map(Into::into), ..Start::default() };
         let app = started(cx, DemoState::Full, start).await;
         let shown = app.place(cx);
-        let (panel, dialog) = cx.read(|cx| {
+        let panel = cx.read(|cx| {
             let shell = app.shell.read(cx);
-            (shell.panel(), shell.dialog().cloned())
+            shell.panel()
         });
         let right = match page {
             PageArg::Home => shown == Place::Home,
@@ -343,7 +294,9 @@ async fn every_page_and_dialog_opens_from_the_command_line(cx: &mut TestAppConte
             PageArg::ApplyPatch => matches!(shown, Place::ApplyPatch { file: None }),
             PageArg::People => panel == Some(Panel::People),
             PageArg::Activity => panel == Some(Panel::Activity),
-            PageArg::Settings => dialog == Some(Dialog::Settings(SettingsSection::Storage)),
+            PageArg::Settings => {
+                shown == Place::Home && app.open_dialog(cx) == Some(Dialog::Settings(SettingsSection::Storage))
+            }
             PageArg::Folder => matches!(shown, Place::Folder { tab: ItemTab::Versions, .. }),
         };
         assert!(right, "{page:?} opened {shown:?}");
@@ -469,11 +422,11 @@ async fn a_file_that_arrives_does_not_take_a_form_away(cx: &mut TestAppContext) 
     app.dialog(cx, Dialog::Group { id: None });
     app.input(cx, "Weekend");
     receive(&app, cx, Request::Open("D:/In/a.udmpatch".into()));
-    let is_form = |cx: &mut TestAppContext| cx.read(|cx| app.shell.read(cx).dialog().is_some_and(Dialog::is_form));
-    assert!(is_form(cx) && app.has_dialog(cx));
+    assert_eq!(app.open_dialog(cx), Some(Dialog::Group { id: None }));
+    assert!(app.shows(cx, "a.udmpatch is waiting."));
     // Opened when the user says so, once the message has slid in.
     cx.executor().advance_clock(Duration::from_millis(500));
-    app.click(cx, "Open");
+    app.click(cx, "Open it now");
     assert!(!app.has_dialog(cx) && matches!(app.place(cx), Place::ApplyPatch { file: Some(_) }));
     cx.executor().advance_clock(Duration::from_millis(500));
     app.act(cx, |_, _| ());

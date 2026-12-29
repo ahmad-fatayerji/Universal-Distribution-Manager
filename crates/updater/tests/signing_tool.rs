@@ -43,13 +43,34 @@ fn keys_bundles_and_signatures_fit_together() {
     let signed = run(&[&sign[..], &more[..]].concat());
     assert!(signed.status.success(), "{signed:?}");
 
-    let bytes = fs::read(folder.join("out/udm-beta.json")).unwrap();
-    let signature = fs::read(folder.join("out/udm-beta.json.sig")).unwrap();
-    let manifest = verify_manifest(&ReleaseKeys::parse(&public).unwrap(), &bytes, &signature).unwrap();
+    let bytes = fs::read(folder.join("out/udm-beta.release")).unwrap();
+    let manifest = open_release(&ReleaseKeys::parse(&public).unwrap(), &bytes).unwrap().manifest;
     assert_eq!((manifest.version.to_string().as_str(), manifest.channel), ("1.2.3", Channel::Beta));
     assert_eq!(manifest.notes, "Faster.\nSafer.");
     assert_eq!(manifest.minimum_version.unwrap().to_string(), "1.0.0");
     assert_eq!(manifest.artifact, digest_file(&folder.join("udm-1.2.3.udmapp")).unwrap());
+
+    let trusting = |keys: &str, arguments: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_udm-release-sign"))
+            .args(arguments)
+            .current_dir(folder)
+            .env_remove("UDM_RELEASE_PRIVATE_KEY")
+            .env("UDM_RELEASE_PRIVATE_KEY_FILE", &key)
+            .env("UDM_RELEASE_PUBLIC_KEY", keys)
+            .output()
+            .unwrap()
+    };
+    let verify = ["verify", "out/udm-beta.release"];
+    let other = udm_core::ContentHash(ed25519_dalek::SigningKey::from_bytes(&[3; 32]).verifying_key().to_bytes());
+    for keys in [public.clone(), format!("{other},{public}")] {
+        assert_eq!(text(&trusting(&keys, &verify)), "beta 1.2.3");
+        assert!(trusting(&keys, &["check"]).status.success(), "{keys}");
+    }
+    // A damaged key beside the right one leaves an installation without any.
+    for keys in [other.to_string(), String::new(), format!("{public},key")] {
+        assert!(!trusting(&keys, &verify).status.success(), "{keys}");
+        assert!(!trusting(&keys, &["check"]).status.success(), "{keys}");
+    }
 
     // The private key appears nowhere, not even when it is refused.
     fs::write(&key, format!("{private}ff")).unwrap();

@@ -6,7 +6,7 @@ use std::sync::Arc;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::calendar::Date;
 use gpui_kit::component::date_picker::{DatePicker, DatePickerEvent, DatePickerState};
-use gpui_kit::component::input::{InputEvent, InputState, Textarea, TextareaState};
+use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::component::radio::{Radio, RadioGroup};
 use gpui_kit::component::{ThemeStyled as _, WindowExt as _};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -22,7 +22,7 @@ use crate::flows::parts::muted;
 use crate::store;
 use crate::theme::{TextRole as _, dp, tokens};
 use crate::ui::{
-    ButtonExt as _, Disclosure, ErrorNotice, FormField, SkeletonRows, dialog_body, dialog_footer, text_input,
+    ButtonExt as _, Disclosure, ErrorNotice, FormField, SkeletonRows, dialog_body, dialog_footer, text_area, text_input,
 };
 
 pub struct VersionInfoDialog {
@@ -317,13 +317,17 @@ impl DialogView for VersionInfoDialog {
         "Edit version".into()
     }
 
+    fn holds_work(&self, cx: &App) -> bool {
+        self.saving.is_some() || self.edit(cx).is_some()
+    }
+
     fn footer(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let ready = self.edit(cx).is_some() && self.saving.is_none();
         let save = Button::new("save-information")
             .primary()
-            .label("Save")
+            .caption("Save")
             .loading(self.saving.is_some())
-            .off(!ready, &tokens(cx))
+            .main_off(!ready, &tokens(cx))
             .on_click(cx.listener(|dialog, _, window, cx| dialog.save(window, cx)));
         dialog_footer(None, [close_button("Cancel"), save])
     }
@@ -339,7 +343,6 @@ impl DialogView for VersionInfoDialog {
 
 impl Render for VersionInfoDialog {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = tokens(cx);
         let body = dialog_body().track_focus(&self.body);
         let Some(version) = self.version.clone() else {
             // An empty form would look as if nothing were known.
@@ -358,10 +361,10 @@ impl Render for VersionInfoDialog {
             };
         };
         body.children(self.conflicts(&version, cx))
-            .child(FormField::new("Name").child(text_input(&self.name, "Name", cx)))
-            .child(FormField::new("Version number").child(text_input(&self.number, "Version number", cx)))
+            .child(FormField::new("Name").child(text_input(&self.name, "Name")))
+            .child(FormField::new("Version number").child(text_input(&self.number, "Version number")))
             .child(FormField::new("Release date").child(self.date_field(window, cx)))
-            .child(FormField::new("Notes").child(Textarea::new(&self.notes).aria_label("Notes").bg(t.surface)))
+            .child(FormField::new("Notes").child(text_area(&self.notes, "Notes")))
             .children(self.details(&version, cx))
             .children(self.failure.clone().map(|failure| ErrorNotice::new("information-error", failure)))
     }

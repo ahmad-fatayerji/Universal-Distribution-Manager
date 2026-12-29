@@ -8,16 +8,18 @@ use std::sync::{Arc, Mutex};
 
 use ed25519_dalek::SigningKey;
 use semver::Version;
+use udm_api::Channel as Follow;
 use udm_api::{AppUpdatePolicy, AppUpdateState, Backend, ErrorKind, JobKind, JobState, Settings};
 use udm_core::testkit::{Tree, random_bytes};
 use udm_engine::testing::{TestEngine, wait_for};
 use udm_engine::{AppStart, EngineConfig};
-use udm_updater::{Channel, ReleaseManifest, UPDATER_EXE, digest_file, pack, sign_manifest};
+use udm_updater::{Channel, ReleaseManifest, UPDATER_EXE, digest_file, pack, seal_release};
 
 #[derive(Clone, Default)]
 struct Server {
     files: Arc<Mutex<HashMap<String, Vec<u8>>>>,
-    requests: Arc<Mutex<usize>>,
+    /// The names of the files that were asked for.
+    requests: Arc<Mutex<Vec<String>>>,
     url: String,
 }
 
@@ -34,7 +36,7 @@ impl Server {
                 let Some(Ok(request)) = lines.next() else { continue };
                 let _ = lines.map_while(Result::ok).take_while(|line| !line.is_empty()).count();
                 let name = request.split(' ').nth(1).unwrap().rsplit('/').next().unwrap().to_owned();
-                *shared.requests.lock().unwrap() += 1;
+                shared.requests.lock().unwrap().push(name.clone());
                 let response = match shared.files.lock().unwrap().get(&name) {
                     None => b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec(),
                     Some(body) => {
@@ -51,24 +53,27 @@ impl Server {
     }
 
     fn requests(&self) -> usize {
-        *self.requests.lock().unwrap()
+        self.requests.lock().unwrap().len()
     }
 
     /// Publishes version 2.0.0, signed with `key`.
     fn publish(&self, key: &SigningKey) {
+        self.publish_version(key, "2.0.0", Channel::Stable);
+    }
+
+    fn publish_version(&self, key: &SigningKey, version: &str, channel: Channel) {
         let temp = tempfile::tempdir().unwrap();
         let program = temp.path().join("program");
         fs::create_dir_all(&program).unwrap();
         Tree::new().file("udm.exe", random_bytes(1, 20_000)).write_to(&program);
-        let bundle = temp.path().join("udm-2.0.0.udmapp");
+        let name = format!("udm-{version}.udmapp");
+        let bundle = temp.path().join(&name);
         pack(&program, &bundle).unwrap();
         let artifact = digest_file(&bundle).unwrap();
-        let manifest = ReleaseManifest::new(Version::new(2, 0, 0), Channel::Stable, "Faster.".into(), artifact);
-        let (bytes, signature) = sign_manifest(&manifest, key).unwrap();
+        let manifest = ReleaseManifest::new(Version::parse(version).unwrap(), channel, "Faster.".into(), artifact);
         let mut files = self.files.lock().unwrap();
-        files.insert(Channel::Stable.manifest_name(), bytes);
-        files.insert(Channel::Stable.signature_name(), signature.into_bytes());
-        files.insert("udm-2.0.0.udmapp".into(), fs::read(bundle).unwrap());
+        files.insert(channel.file_name(), seal_release(&manifest, key).unwrap());
+        files.insert(name, fs::read(bundle).unwrap());
     }
 }
 
@@ -141,7 +146,8 @@ fn a_release_is_announced_downloaded_on_request_and_handed_over() {
     assert_eq!((version.as_str(), notes.as_str()), ("2.0.0", "Faster."));
     assert!(bytes > 0);
     assert!(t.engine.app_update().unwrap().last_checked.is_some());
-    assert_eq!(server.requests(), 2, "only the description was fetched");
+    let asked = server.requests.lock().unwrap().clone();
+    assert!(!asked.iter().any(|name| name.ends_with(".udmapp")), "only a description was fetched: {asked:?}");
     assert!(t.engine.app_handoff().is_none());
 
     t.done(t.engine.install_app_update().unwrap());
@@ -208,4 +214,41 @@ fn a_release_that_is_not_signed_by_us_is_refused() {
         panic!("it must fail");
     };
     assert_eq!(failure.kind, ErrorKind::Network);
+}
+
+/// Without a choice it depends on the version of this build, which is an early
+/// one from time to time.
+#[test]
+fn early_versions_are_offered_to_who_has_one_or_asks_for_them() {
+    let server = Server::start();
+    server.publish(&key());
+    server.publish_version(&key(), "2.1.0-beta.1", Channel::Beta);
+    let t = engine(&server);
+    let offered = |t: &TestEngine| {
+        t.done(t.engine.check_for_app_update().unwrap());
+        match state(t) {
+            AppUpdateState::Available { version, .. } => version,
+            other => panic!("{other:?}"),
+        }
+    };
+    let follow = |t: &TestEngine, choice| {
+        let settings = Settings { app_channel: choice, ..t.engine.settings().unwrap() };
+        t.engine.save_settings(settings).unwrap();
+    };
+    assert_eq!(t.engine.settings().unwrap().app_channel, None);
+    let early = !Version::parse(&t.engine.app_update().unwrap().current).unwrap().pre.is_empty();
+    assert_eq!(t.engine.app_update().unwrap().early, early);
+    assert_eq!(offered(&t), if early { "2.1.0-beta.1" } else { "2.0.0" });
+
+    follow(&t, Some(Follow::Development));
+    assert!(t.engine.app_update().unwrap().early);
+    assert_eq!(offered(&t), "2.1.0-beta.1");
+    // As stored by an earlier build.
+    follow(&t, Some(Follow::Nightly));
+    assert_eq!(offered(&t), "2.1.0-beta.1");
+
+    follow(&t, Some(Follow::Stable));
+    assert!(!t.engine.app_update().unwrap().early);
+    assert_eq!(state(&t), AppUpdateState::UpToDate, "what was found as early is not promised any more");
+    assert_eq!(offered(&t), "2.0.0");
 }

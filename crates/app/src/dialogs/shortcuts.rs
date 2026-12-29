@@ -8,14 +8,16 @@ use crate::dialogs::DialogView;
 use crate::theme::{TextRole as _, dp, tokens};
 use crate::ui::key_hint;
 
-const SHORTCUTS: [(&str, &str); 9] = [
-    ("New patch", "Ctrl+N"),
+const SHORTCUTS: [(&str, &str); 11] = [
+    ("Create a patch", "Ctrl+N"),
     ("Apply a patch", "Ctrl+O"),
     ("Add a folder", "Ctrl+D"),
     ("Search folders", "Ctrl+F"),
-    ("Close the tab", "Ctrl+W"),
-    ("Next tab", "Ctrl+Tab"),
-    ("Previous tab", "Ctrl+Shift+Tab"),
+    ("Next folder", "Ctrl+Tab"),
+    ("Previous folder", "Ctrl+Shift+Tab"),
+    ("Home", "Ctrl+W"),
+    ("Back", "Esc"),
+    ("Activity", "Ctrl+J"),
     ("Settings", "Ctrl+,"),
     ("These shortcuts", "F1"),
 ];

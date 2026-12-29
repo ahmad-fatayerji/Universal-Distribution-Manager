@@ -340,6 +340,11 @@ impl DialogView for LinkItemDialog {
         }
     }
 
+    fn holds_work(&self, cx: &App) -> bool {
+        self.linking.is_some()
+            || [&self.existing, &self.new_folder].iter().any(|field| field.read(cx).path(cx).is_some())
+    }
+
     fn footer(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         if self.offer.is_none() {
             return dialog_footer(None, [close_button("Close").track_focus(&self.primary)]);
@@ -347,9 +352,9 @@ impl DialogView for LinkItemDialog {
         let missing = self.missing(cx);
         let go = Button::new("continue")
             .primary()
-            .label("Compare and continue")
+            .caption("Compare and continue")
             .loading(self.linking.is_some())
-            .off(missing.is_some(), &tokens(cx))
+            .main_off(missing.is_some(), &tokens(cx))
             .track_focus(&self.primary)
             .on_click(cx.listener(|dialog, _, window, cx| dialog.go_on(window, cx)));
         answer_footer(

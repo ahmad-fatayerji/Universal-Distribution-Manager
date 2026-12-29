@@ -170,7 +170,7 @@ impl CleanupDialog {
     fn leave_button(&self, label: &'static str, cx: &mut Context<Self>) -> Button {
         let button = if self.back_to.is_some() {
             Button::new("back-to-update")
-                .label("Back to the update")
+                .caption("Back to the update")
                 .on_click(cx.listener(|dialog, _, window, cx| dialog.go_back(window, cx)))
         } else {
             close_button(label)
@@ -259,7 +259,7 @@ impl DialogView for CleanupDialog {
         let busy = self.starting.is_some() || self.freeing.is_some();
         let go = Button::new("clean-up")
             .danger()
-            .label(format!("Free up {}", format::bytes(freed)))
+            .caption(format!("Free up {}", format::bytes(freed)))
             .loading(busy)
             .off(busy, &tokens(cx))
             .on_click(cx.listener(|dialog, _, window, cx| dialog.run(window, cx)));

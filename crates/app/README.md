@@ -23,15 +23,17 @@ uses the in-memory one in `src/demo/`, touches nothing, and the title bar says
   folder or one of our files; anything else is answered with what the app can open.
 - Files and folders from the command line, a drop or another start all go
   through `Shell::open_paths` and `nav::arrival`, which only ever show them: a
-  patch opens an *Apply a patch* tab, an add-on or folder its dialog, a file list
-  a *New patch* tab, two folders at once a patch between them. While a dialog with
-  something to fill in is open (`Dialog::is_form`), it asks first.
-- The open tabs and the order of Home are kept in `window.txt` in the data
-  folder (`shell/session.rs`), read as untrusted input. `--demo` and tests keep
-  nothing.
-- `system.rs` reads the Windows accent colour and animation setting. Changes are
+  patch opens *Apply a patch*, an add-on or folder its dialog, a version file
+  *Create a patch*, two folders at once a patch between them. While a dialog is open
+  that would lose something (`DialogView::holds_work`), a toast asks first.
+- The order of the folders is kept in `window.txt` in the data folder
+  (`shell/session.rs`), read as untrusted input. The app starts at Home. `--demo`
+  and tests keep nothing. Where patches are saved is `Settings::patch_folder`.
+- `system.rs` reads the Windows accent colour (used only if *Windows colour* is
+  the chosen accent) and animation setting. Changes are
   taken over when Windows tells of a new accent and whenever the window becomes the
-  active one. `build.rs` draws the brand mark of `ui/brand.rs` into the icon.
+  active one. `build.rs` puts `assets/udm.ico` into the program;
+  `assets/logo.svg` is the drawing behind it.
 
 ## Start and end
 
@@ -48,33 +50,48 @@ uses the in-memory one in `src/demo/`, touches nothing, and the title bar says
 
 ## The window
 
-Title bar with tabs (`shell/tab_bar.rs`, `tabs.rs`), the tab's content, at most
-one side panel (`shell/panel.rs`), the status bar (`status_bar.rs`), and one
-dialog over a scrim. There is no sidebar, no page header with breadcrumbs and no
-*Back*. Home is the first tab and always there. A folder has one tab; every new
-patch gets its own. A view is made when its tab is first shown and kept until it
-is closed.
+A title bar without tabs (`shell/title_bar.rs`), one page at a time, one dialog
+over a scrim, toasts at the lower edge. There is no sidebar, no side panel and no
+status bar.
+
+`shell/pages.rs` keeps the page shown, the way back (32 places) and the views (16
+at most), so that a page is found as it was left and its work goes on unseen.
+There is one view per folder, one create page per folder and one for folders
+outside UDM, and one each of apply, friends and activity. Going Home
+forgets the way. `Alt+Left`, the arrow, the fourth mouse button and `Escape` go
+back; `Escape` only if nothing nearer to the focus takes it, so listen for it
+with `on_key_down` and `stop_propagation`, never with a key binding.
+
+Home and the pieces of the folder (`ui/folder`, `ui/seam.rs`, `ui/page.rs`) are
+as `docs/design/MASTER.md` draws them. The folder, create, apply, friends and
+activity pages are still the former ones, standing under a bar with the arrow and
+their name (`shell/old_frame.rs`). Whoever rebuilds one takes it out of that frame
+and corrects what is said about it here.
 
 While files are dragged over the window it says that they can be dropped anywhere.
-Tabs that have places of their own to drop on (`View::takes_drops` in
-`shell/tabs.rs`: the two patch tabs) are not covered by that hint. What lands there
-beside a `DropZone` or `PathField` still reaches the window and may open another
-tab, so handle `on_drop` with `cx.stop_propagation()` on the root of such a page if
-that is not wanted.
+Pages that have places of their own to drop on (`View::takes_drops`: the two patch
+pages) are not covered by that hint. What lands there beside a `DropZone` or
+`PathField` still reaches the window and may lead elsewhere, so handle `on_drop`
+with `cx.stop_propagation()` on the root of such a page if that is not wanted.
 
 ## Where things are
 
 | Path | What |
 | --- | --- |
-| `pages/home/` | Home: cards, folder list, search (`model.rs` decides, `mod.rs` draws) |
-| `pages/new_patch/`, `pages/apply_patch/`, `pages/sides.rs` | The two patch tabs: two sides on one page, work and result in place |
+| `pages/home/` | Home: a row for each folder (`model.rs` decides, `rows.rs` and `mod.rs` draw) |
+| `pages/new_patch/`, `pages/apply_patch/`, `pages/sides.rs` | The two patch pages: two sides on one page, work and result in place |
 | `flows/change/` | What a version, add-on, restore or patch change would do, then doing it. A dialog (`Dialog::Preview`) and the *Apply a patch* page show the same `Change` |
-| `pages/item/` | A folder's tab: header with its menu (`keep.rs`: *Keep previous versions*), one notice, Versions, Add-ons and Files. What a part has ready to be done rises as `bottom_bar` |
-| `panels/people/`, `panels/activity/` | The two side panels |
-| `dialogs/settings/` | The Settings dialog, one module per section; `rows.rs` has its layout |
+| `pages/item/` | A folder's page: header with its menu (`keep.rs`: *Keep previous versions*), one notice, Versions, Add-ons and Files. What a part has ready to be done rises as `bottom_bar` |
+| `panels/people/`, `panels/activity/` | The Friends and Activity pages |
+| `dialogs/settings/` | The settings, a popup over any page, one module per section; `rows.rs` has its layout |
 | `dialogs/`, `flows/` | One module per dialog |
 | `pages/actions.rs` | Keeping changed files as a version, and finding a moved folder |
-| `ui/` | Shared pieces. Nothing is kept there that no screen uses |
+| `ui/room.rs` | The measures of every page, from the window: margins, text line, tiles, rows |
+| `ui/folder.rs`, `ui/folder/geometry.rs` | The folder: one drawn shape with its tab, whole or cut in two |
+| `ui/folder/travel.rs` | How it gets from one page to the next, and out of a row of Home and back |
+| `ui/seam.rs` | The seam of a cut folder and the small one in a row |
+| `ui/page.rs` | `PageFrame` (tab, folder, what is below) and `Foot` |
+| `ui/` | The other shared pieces. Nothing is kept there that no screen uses, apart from what the pages still to be rebuilt stand on |
 | `nav.rs`, `shell/`, `app.rs`, `instance.rs` | Routing, the window, starting |
 | `store/` | Library, shared items, interrupted updates, jobs, settings |
 | `theme.rs`, `motion.rs`, `system.rs` | Tokens (the only literal colours), motion, what Windows says |
@@ -86,7 +103,8 @@ which answers only when it is certain which version came before. The bar under t
 ticked versions gets its direction from `patch_order` in `pages/item/versions/model.rs`.
 
 **Sharing stays out of the way.** While it is off (`panels::people::sharing_is_on`),
-a folder's tab has no *Share* button, only an entry in its menu.
+Home has no *Friends* and a folder's page has no *Share* button, only an entry in
+its menu.
 
 ## Fill in a screen
 
@@ -95,36 +113,49 @@ a folder's tab has no *Share* button, only an entry in its menu.
 | New patch | `NewPatchPage::new(sides: PatchSides, window, cx)` |
 | Apply a patch | `ApplyPatchPage::new(file: Option<PathBuf>, window, cx)` |
 | A folder | `ItemPage::new(id, tab: ItemTab, window, cx)` and `show(tab, window, cx)` |
-| People, Activity | `PeoplePanel::new(window, cx)`, `ActivityPanel::new(window, cx)` |
-| Settings | `SettingsDialog::new(section, window, cx)` |
+| Friends, Activity | `PeoplePanel::new(window, cx)`, `ActivityPanel::new(window, cx)` |
 
-**A tab** fills the region it is given and scrolls itself:
+**A page on the folder** is an `ui::page::PageFrame`: it is given the title and a
+closure that fills the `FolderSurface` for a `Room`, and optionally a switcher,
+commands, a list below and a `Foot`.
+
+- `.making()` is for the create and send pages, `.tall()` for the apply page. The
+  `Room` that the closure gets has the measures of that kind; for what stands
+  below the folder ask `Room::of(window)`. Never use numbers of your own.
+- A `Piece` has its content, `.tile(glyph)` beside it, and `.button(name, act)` if
+  all of it is one. A control that lies on such a piece goes through
+  `ui::folder::own_click`.
+- The seam takes a `SeamState`; give it the job's progress and it moves smoothly by
+  itself, and costs nothing while nothing changes.
+- The folder glides from the page before by itself, and its content fades in. Name
+  what a page shows one after the other in it with `FolderSurface::part`, and that
+  fades in as well. Do not animate the opacity of a cached view: it is not redrawn.
+- `Foot::main(label, off, act, cx)` is the main button. Hand the page's own focus
+  handle to `PageFrame::focus`, focus it when the page opens, and `Enter` presses
+  that button. What `Enter` must not do because files could be lost is a
+  `Foot::button`.
+- Take the page out of `old_frame`: match its `View` in `Shell::render` as Home is.
+- If what a page shows can change, tell it with `nav::page_shows`: the key it is
+  kept under and the way back follow.
+
+**Another page** fills the region it is given and scrolls itself:
 `ui::page_body(id, &self.scroll, content)`. Keep the `ScrollHandle` in the view.
-A long list must be virtualised: `gpui_kit::list` as in `pages/home/`,
-`ui::long_page`, or `v_virtual_list` for rows of one height. Call
-`ui::assume_heights` after every change of its lines or width, or a fast scroll
-stops far from the end.
-
-**A panel** is 300 wide. The shell draws its title and close button; return the
-content only, without a heading and without cards around it, and scroll it yourself.
-The page beside it is narrower than the window then: a page that changes its layout
-must measure itself, as Home does, rather than ask `theme::window_size`.
+A long list must be virtualised: `uniform_list` as in `pages/home/`,
+`gpui_kit::list` with `ui::long_page`, or `v_virtual_list`. With `gpui_kit::list`
+call `ui::assume_heights` after every change of its lines or width, or a fast
+scroll stops far from the end.
 
 **A list** is one tab stop with a cursor of its own, moved with `SelectNext`,
-`SelectPrevious` and `OpenSelected` in the key context `List`. Home draws `ui::Row`s;
-a folder's versions, with an action and details in each row, have their own in
+`SelectPrevious` and `OpenSelected` in the key context `List`, as Home's rows
+and `ui::Row` do; a folder's versions, with an action and details in each row, have their own in
 `pages/item/versions/row.rs`. What shows only on hover must also show while the
 focus is on it, not only while it is on its row.
 
-**Add a page** (a new kind of tab): a variant of `nav::Place`, its `View` in
-`shell/tabs.rs`, its title in `Shell::label`, a line in `shell/session.rs` if it
-should come back, and a `--page` name in `cli.rs` and `shell/start.rs`.
+**Add a page:** a variant of `nav::Place`, its `Key` and `View` in
+`shell/pages.rs`, its title in `Shell::label`, and a `--page` name in `cli.rs` and
+`shell/start.rs`.
 
-**Add a panel:** a variant of `nav::Panel`, its view in `panels/`, an arm in
-`Shell::open_panel` and `side_panel`.
-
-**Add a dialog:** a variant of `nav::Dialog` (say in `is_form` whether closing it
-loses typing), an arm in `dialogs::open`, a name in `shell/start.rs`. The view
+**Add a dialog:** a variant of `nav::Dialog`, an arm in `dialogs::open`, a name in `shell/start.rs`. The view
 implements `dialogs::DialogView`:
 
 - `render` is the body, in a `ui::dialog_body`; titled parts are
@@ -132,14 +163,17 @@ implements `dialogs::DialogView`:
 - `footer` returns the button row, usually
   `ui::dialog_footer(back, [close_button("Cancel"), primary])`;
   `ui::answer_footer(failure, reason, buttons, cx)` also says why the main button
-  cannot be pressed yet. The title row has an X, so there is no other *Close*; a
-  dialog with nothing to answer sets `const HAS_FOOTER: bool = false`.
+  cannot be pressed yet. A dialog with nothing to answer sets
+  `const HAS_FOOTER: bool = false` and gets an X in its title row instead.
 - `initial_focus` names what has the focus at first: the first field, else the
   primary button, or Cancel if it destroys something.
 - `confirm` runs when Enter is pressed outside a button. It only does so in a
-  dialog, not in a tab.
-- `width` in design pixels, 480 by default. `const FILLS: bool = true` gives the
-  view the whole dialog up to its edges, as Settings needs it for its two columns.
+  dialog, not on a page.
+- `holds_work` says whether something typed or a running job would be lost with it.
+  Then a click beside it does not close it, and a file from outside asks first.
+- `width` in design pixels: 460 for questions, which is the default, 560 for forms
+  and lists. `const FILLS: bool = true` gives the view the whole dialog up to its
+  edges; it then draws its title and `close_cross()` itself.
 
 A dialog that shows a job until it ends holds a `flows::run::JobRun` and puts its
 `controls()` beside its own way out (`leave_label()`: *Hide*, *Done* or *Close*). On
@@ -159,20 +193,20 @@ works: both patch pages keep a `resting` handle for that.
 ```rust
 nav::new_patch(PatchSides { from, to }, window, cx);          // either side, or neither
 nav::apply_patch(Some(file), window, cx);
-nav::open_folder(id, window, cx);                             // its tab as it was left
+nav::open_folder(id, window, cx);                             // its page as it was left
+nav::switch_folder(id, window, cx);                           // the same page for another folder
 nav::go(Place::Folder { id, tab: ItemTab::Versions }, window, cx);
+nav::back(window, cx);
 nav::open_dialog(Dialog::Preview(source), window, cx);        // replaces any open dialog
 nav::toggle_panel(Panel::People, window, cx);
-nav::open_settings(SettingsSection::Storage, window, cx);
-nav::tab_shows(cx.entity_id(), Place::ApplyPatch { file }, window, cx); // your own tab, once it shows something else
-nav::close_tab(window, cx);
-nav::report("Renamed", window, cx);                           // the status bar; no toast
+nav::open_settings(SettingsSection::Storage, window, cx);     // over the page, which stays
+nav::page_shows(cx.entity_id(), Place::ApplyPatch { file }, window, cx); // your own page, once it shows something else
+nav::report("Renamed", window, cx);                           // a toast
 ui::confirm(ConfirmSpec { title, message, action, destructive }, window, cx, |window, cx| { .. });
 ```
 
-`ui::confirm` replaces the dialog it is called from, also Settings: inside a
-dialog, ask in a step of that dialog instead. *Free up space* and the shortcuts,
-when opened from Settings, lead back there (`Shell::settings_below`).
+`ui::confirm` replaces the dialog it is called from: inside a dialog, ask in a
+step of that dialog instead.
 
 ## Call the backend
 
@@ -183,7 +217,7 @@ Never on the UI thread. Pick by what you need:
 | Library, shared items, interrupted updates, jobs, settings | `app::store(cx).read(cx)`, and `cx.subscribe` to `StoreEvent` |
 | Other data that a page shows | `store::Loaded::new(cx, load, depends_on)`, then `cx.observe` it |
 | An answer for this view, e.g. checking a path while typing | `store::run` / `store::run_in`; keep the task in a field: a newer one replaces it and drops the late answer |
-| A button that does something | `store::perform(window, cx, Some("Renamed"), work)`, which says it in the status bar |
+| A button that does something | `store::perform(window, cx, Some("Renamed"), work)`, which says it in a toast |
 | A button that starts something and goes on with the result | `store::perform_then(window, cx, work, \|value, window, cx\| ..)` |
 | Settings | `store.update(cx, \|store, cx\| store.change_settings(\|s\| s.theme = .., cx))` |
 
@@ -193,15 +227,15 @@ let _observe = cx.observe(&friends, |_, _, cx| cx.notify());
 ```
 
 `perform` and `perform_then` show failures themselves. Work that the engine
-reports as a job needs no confirmation text: the status bar says when it has
-finished, and a toast only if it failed or finished badly where nobody was looking.
+reports as a job needs no confirmation text: a toast says how it ended if no page
+on screen shows it.
 
 **Jobs.** Calls that return a `JobId` go on in the background.
 
 - A flow that waits for the result keeps a `store::JobWatch`. It tells progress
   and new states, never the same state twice, and always the last one, also if
   the job was already over. While it lives, the shell shows no toast for that job,
-  unless it is on a tab that is not in front (`View::job` in `shell/tabs.rs`).
+  unless its page is not the one shown (`View::job` in `shell/pages.rs`).
 
   ```rust
   store::perform_then(window, cx, move |b| b.preview_update(source), move |job, window, cx| ..);
@@ -215,7 +249,7 @@ finished, and a toast only if it failed or finished badly where nobody was looki
 
 - What cancelling means differs: say it with `ui::cancelled_words`.
 - Show a job until it ends with `flows::run::JobRun`, an entity. Make it once and
-  keep it: it follows its job by itself. The *Activity* panel draws its own lines.
+  keep it: it follows its job by itself. The *Activity* page draws its own lines.
 - A bar shows `LiveProgress::overall`, which never goes back, and the phase in
   words. `Progress` itself is per phase: show its amounts only with
   `ui::phase_amounts`.
@@ -227,7 +261,7 @@ finished, and a toast only if it failed or finished badly where nobody was looki
 - Next to their cause, with a way on: `ui::ErrorNotice::new(id, failure).on_retry(..)`.
 - In a form: `ui::FormField::error(..)`.
 - After an action: `store::perform` does it; otherwise `ui::toast_failure`.
-- A job that failed is a line in the status bar as well, which leads to *Activity*.
+- A job that failed is a line at Home's lower edge, which leads to *Activity*.
   The technical text alone, folded away: `ui::FailureDetails`.
 
 A `Failure` comes in plain words from the helpers above (`udm_api::explain`). Do
@@ -239,27 +273,31 @@ a failure is a `ui::Notice`.
 ## Conventions
 
 - `docs/design/MASTER.md` is binding, above all "The rules against clutter".
+  `progress_line` (`ui/job.rs`) has its words for running work.
 - Moments are shown in local time: `ui::local_day`, `ui::day_label`,
   `ui::time_at(at, ui::local_offset_seconds)`. Calendar dates of versions are
   not shifted.
 - Lengths with `theme::dp(pixels)`, so that they follow the text size; radii with
   `px`; text with the `theme::TextRole` methods; colours from `theme::tokens(cx)`.
-  The room there is: `theme::window_size(window)`, in design pixels.
-- Buttons: `Button` with `.sized()` or `.slim()` (`ui::ButtonExt`), `.primary()`
-  for the one main action. A coloured button is switched off with
-  `.off(disabled, &tokens(cx))`, not `.disabled(..)`, which turns it muddy.
+  The room there is: `ui::room::Room::of(window)`, in design pixels.
+- Buttons: `ui::{neutral_button, main_button, quiet_button, dropdown}`, and `ui::big`
+  for the one of a page. Where a `Button` is made by hand its text is `.caption(..)`
+  (`ui::ButtonExt`), not `.label(..)`, which has another size. Off is
+  `.off(disabled, &tokens(cx))`, for the main button `.main_off(..)`, never
+  `.disabled(..)`, which turns it muddy.
   Icon-only: `ui::IconButton`, which needs a name. Where a label repeats in a
   list, add the subject to its name.
 - Also: `ui::link`, `Disclosure`, `Notice` (callout), `dot`, `key_hint`,
-  `section_label`, `ActionCard`, `surface`/`Row`, `DropZone`, `text_input`,
+  `section_label`, `Tile`, `surface`/`Row`, `ui::menu`, `neutral_button`,
+  `Toggle`, `DropZone`, `text_input`, `text_area`,
   `PathField`, `FormField`, `JobProgressBar`, `DataBar`.
+- `Home`, `End` and the `Page` keys in a list: `ui::far_step`.
 - `Segmented` is one tab stop, and the arrow keys choose. It takes `.name(..)`
   where several are on one page, and `.track_focus(..)` where a choice moves it to
   another place in the page.
 - A state is a word in muted text, with a dot only when it needs attention.
 - A control of your own needs a role, a name, `focus_visible` with
-  `tokens.focus_ring()`, and `.test_support()`. Without a fill of its own it takes
-  `focus_ring_inside()`: gpui fills the whole shape with the shadow of the other one.
+  `tokens.focus_ring_inside()`, and `.test_support()`.
 - A version's date is written with `ui::date_words` ("Released December 28, 2026"),
   never without its word. Channels are named by `ui::CHANNELS`. Never compare dates
   or sizes to call something newer: only `Relationship` says so.
@@ -291,12 +329,12 @@ library's colours instead of ours.
 
 | Flag | Values |
 | --- | --- |
-| `--page` | `home`, `folder`, `new-patch`, `apply-patch`, `people`, `activity`, `settings` |
+| `--page` | `home`, `folder`, `new-patch`, `apply-patch`, `people`, `activity`, `settings` (over Home) |
 | `--item` | 0 Project Meridian (versions, add-ons). With `--demo-state full` also 1 changed here, 2 very large, 3 single file, 4 long name, 5 missing, 6 interrupted, 7 preparing, 8 ready, 9 being updated |
 | `--tab` | `versions`, `add-ons`, `files`, or `general`, `storage`, `sharing`, `advanced`, `about`; with a folder dialog, part of a version's name |
 | `--dialog` | see `--help`; `progress` and `recovery` need `--demo-state full` |
 | `--theme`, `--text-scale`, `--size` | `light`/`dark`, `large`/`larger`, `760x560` |
-| `--demo-state` | `calm` (the default: a few folders on an ordinary day), `full` (a folder in every state, tasks of every kind), `empty`, `loading`, `error` (reading and every action fail), `unopened` (the data cannot be opened the first time) |
+| `--demo-state` | `private` (sharing off), `alone` (no friends or groups), `calm` (the default: a few folders on an ordinary day), `full` (a folder in every state, tasks of every kind), `empty`, `loading`, `error` (reading and every action fail), `unopened` (the data cannot be opened the first time) |
 
 What the sample world offers, unless said otherwise in every state with folders:
 
@@ -331,7 +369,7 @@ Tests drive the real shell over `DemoBackend::manual`, where time passes only th
 `advance(seconds)`, mostly with `DemoState::Full`; `edit_versions` gives a folder
 another history. `src/testing.rs` has the one `App` all of them use: `go`, `panel`,
 `dialog`, `place`, `press`, `input`, `click` by accessible name, `shows`, `seek`
-(scrolls a long panel), `is_disabled`, `tells_failure`. An element is found if it is a
+(scrolls a long list of Friends or Activity), `is_disabled`, `tells_failure`. An element is found if it is a
 component or calls `.test_support()`. Motion is reduced in tests, except for
 toasts: they slide in by the test's own clock, so advance that. `src/ui/tests.rs`
 tries the shared pieces in a window of their own, `src/shell/tests.rs` the window.

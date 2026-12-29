@@ -122,9 +122,8 @@ impl VersionsTab {
 
         let action = action_label(version).map(|label| {
             Button::new(("switch", key(build)))
-                .label(label)
+                .caption(label)
                 .accessibility_label(format!("{label}: {title}"))
-                .slim()
                 .tab_stop(cursor)
                 .on_click(move |_, window, cx| {
                     nav::open_dialog(Dialog::Preview(UpdateSource::Version { item, build }), window, cx)
