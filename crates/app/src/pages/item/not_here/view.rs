@@ -2,12 +2,11 @@
 //! offered version at the right, both as on the page of a folder that is here.
 
 use gpui_kit::assets::IconName;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::*;
 use udm_api::{BuildId, IncomingState, Presence, VersionInfo, format, peer_names};
 
 use super::NotHere;
-use super::model::{Found, Kind, short_path};
+use super::model::{Found, Kind};
 use crate::nav;
 use crate::pages::item::pieces::{beside_words, get_label, refuse_button, verbs};
 use crate::pages::item::versions::date_line;
@@ -19,12 +18,7 @@ use crate::ui::page::PageFrame;
 use crate::ui::person::{Disc, person_label};
 use crate::ui::room::{Room, Step};
 use crate::ui::seam::SeamState;
-use crate::ui::{ButtonExt as _, big, dot, main_button, neutral_button};
-
-/// Paths longer than this lose their middle, ...
-const LONG_PATH: usize = 30;
-/// ... and in a tight window those longer than this.
-const LONG_IN_TIGHT: usize = 20;
+use crate::ui::{ButtonExt as _, big, dot, main_button, neutral_button, path_line};
 
 impl NotHere {
     pub fn page(&self, room: &Room, window: &mut Window, cx: &mut Context<Self>) -> PageFrame {
@@ -36,7 +30,7 @@ impl NotHere {
             Some(Kind::LooksLike(_) | Kind::Existing) => (false, "Check where it goes"),
             _ => (true, "Not on this PC yet"),
         };
-        let left = Piece::lines(self.goes_to(room, window, cx)).hollow(hollow);
+        let left = Piece::lines(self.goes_to(window, cx)).hollow(hollow);
         let right = Piece::lines(self.offered(&found, room, window, cx));
         PageFrame::new("item", found.name.clone(), move |room| {
             FolderSurface::new("folder", room).pieces(left, right).seam(SeamState::Rest).apart(true)
@@ -45,7 +39,7 @@ impl NotHere {
         .tall()
     }
 
-    fn goes_to(&self, room: &Room, window: &mut Window, cx: &mut Context<Self>) -> Lines {
+    fn goes_to(&self, window: &mut Window, cx: &mut Context<Self>) -> Lines {
         let t = tokens(cx);
         let line = |words: SharedString| div().text_color(t.fg_muted).child(words);
         let Some(place) = self.place() else {
@@ -59,14 +53,7 @@ impl NotHere {
             return Lines::new("Goes to", name).date(line(words.into())).action(choose);
         };
         let whole = place.path.display().to_string();
-        let shown = short_path(&place.path, if room.tight() { LONG_IN_TIGHT } else { LONG_PATH });
-        let cut = shown != whole;
-        let tip = SharedString::from(whole.clone());
-        let name = div().id("place").min_w_0().truncate().text_page_title().child(shown);
-        let name = match cut {
-            true => name.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx)),
-            false => name,
-        };
+        let name = path_line("place", whole.clone()).text_page_title();
         let page = cx.entity();
         let (places, chosen) = (self.places.clone().unwrap_or_default(), place.path.clone());
         let entries = move |_: &mut App| {

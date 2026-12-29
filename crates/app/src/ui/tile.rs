@@ -38,18 +38,14 @@ impl Tile {
 impl RenderOnce for Tile {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = tokens(cx);
-        let (corner, glyph) = match self.size {
-            56.0 => (14.0, 24.0),
-            48.0 => (14.0, 20.0),
-            _ => (10.0, 18.0),
-        };
+        let glyph = if self.size > 44.0 { 20.0 } else { 18.0 };
         div()
             .flex_none()
             .size(dp(self.size))
             .flex()
             .items_center()
             .justify_center()
-            .rounded(px(corner))
+            .rounded(px(10.0))
             .map(|tile| match self.absent {
                 true => tile.border(px(1.5)).border_dashed().border_color(t.fg_faint),
                 false => tile.bg(t.tile).border_1().border_color(t.border),

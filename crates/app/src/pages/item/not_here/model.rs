@@ -160,13 +160,3 @@ pub fn picked(backend: &dyn Backend, folder: &Path, name: &str) -> udm_api::Resu
         None => vec![itself],
     })
 }
-
-/// A long path with its drive and its last name: `E:\…\Skyline Racers`.
-pub fn short_path(path: &Path, longest: usize) -> String {
-    let whole = path.display().to_string();
-    if whole.chars().count() <= longest {
-        return whole;
-    }
-    let (Some(root), Some(last)) = (path.ancestors().last(), path.file_name()) else { return whole };
-    format!("{}…{}{}", root.display(), std::path::MAIN_SEPARATOR, last.display())
-}

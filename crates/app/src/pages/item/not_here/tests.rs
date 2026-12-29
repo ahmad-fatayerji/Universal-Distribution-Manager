@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use gpui_kit::TestAppContext;
 use udm_api::{Backend as _, IncomingState, LinkTarget};
 
-use super::model::{Kind, Place, parents, picked, short_path};
+use super::model::{Kind, Place, parents, picked};
 use crate::cli::DemoState;
 use crate::demo::DemoBackend;
 use crate::nav::{self, ItemTab};
@@ -130,11 +130,4 @@ fn what_does_not_fit_says_how_much_is_missing() {
     assert_eq!(place.shortage(12 << 30), None);
     let there = Place { kind: Kind::Existing, ..place };
     assert_eq!(there.shortage(31 << 30), None, "what it lacks is not known yet");
-}
-
-#[test]
-fn a_long_path_keeps_its_drive_and_its_last_name() {
-    let path = Path::new("E:\\Games\\Racing\\Skyline Racers");
-    assert_eq!(short_path(path, 40), "E:\\Games\\Racing\\Skyline Racers");
-    assert_eq!(short_path(path, 20), "E:\\…\\Skyline Racers");
 }

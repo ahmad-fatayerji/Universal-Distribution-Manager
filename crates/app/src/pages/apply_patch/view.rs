@@ -17,7 +17,7 @@ use crate::ui::menu::{MenuItem, MenuRow, menu, menu_below};
 use crate::ui::page::{Foot, PageFrame};
 use crate::ui::room::{Room, Step};
 use crate::ui::seam::SeamState;
-use crate::ui::{dot, icon, line_button, neutral_button, quiet_button};
+use crate::ui::{dot, icon, line_button, neutral_button, path_line, quiet_button};
 
 /// Goes with every patch that nobody known has signed.
 const TRUST: &str = "Apply only patches you trust. Nothing in it is ever run.";
@@ -79,7 +79,7 @@ impl ApplyPatchPage {
         };
         let path = self.folder.as_ref().map(|path| path.display().to_string());
         let line = path.clone().unwrap_or_else(|| "or choose one".into());
-        let lines = Lines::new("Folder", title).date(div().truncate().child(line.clone()));
+        let lines = Lines::new("Folder", title).date(path_line("apply-place", line.clone()));
         let piece = Piece::lines(lines).hollow(self.folder.is_none());
         if !free {
             return piece;
@@ -189,7 +189,7 @@ impl ApplyPatchPage {
         let news = self.opened().and_then(|opened| news_line(&opened.info.notes));
         let said = news.iter().fold(said, |said, news| format!("{said}, {news}"));
         let news = news.map(|news| div().line_clamp(3).child(news));
-        let below = div().flex().flex_col().gap(dp(10.0)).child(div().truncate().child(place)).children(signed);
+        let below = div().flex().flex_col().gap(dp(10.0)).child(path_line("patch-place", place)).children(signed);
         let below = below.children(news);
         let piece = Piece::lines(Lines::new("Patch", shown).date(below)).hollow(name.is_none());
         if !free {

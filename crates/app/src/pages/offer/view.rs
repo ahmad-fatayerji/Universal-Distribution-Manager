@@ -301,7 +301,9 @@ impl OfferPage {
             },
             None if free && self.can_write(cx) => {
                 let words = [Some(self.line_field(cx)), self.newer_tick(build, cx)];
-                let words = div().flex().flex_col().items_start().gap(dp(6.0)).children(words.into_iter().flatten());
+                let words = words.into_iter().flatten();
+                // In a small window the piece is narrower than the field.
+                let words = div().flex().flex_col().items_start().w_full().min_w_0().gap(dp(6.0)).children(words);
                 Piece::lines(lines.action([words.into_any_element()]))
             }
             None => Piece::lines(lines),
@@ -320,7 +322,7 @@ impl OfferPage {
                 Some(OfferTo::Friend(_) | OfferTo::Group(_)) => format!("A line for {}", self.chosen_name(cx)),
                 _ => "A line for your friend".into(),
             };
-            return div().w(dp(FIELD)).child(text_input(&self.text, name)).into_any_element();
+            return div().w(dp(FIELD)).max_w_full().child(text_input(&self.text, name)).into_any_element();
         }
         let add = quiet_button("add-line", Some(IconName::Pencil), "Add a line…", cx);
         let add = add.on_click(cx.listener(|page, _, window, cx| {

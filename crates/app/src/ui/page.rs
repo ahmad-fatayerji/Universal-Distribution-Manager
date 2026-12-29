@@ -16,7 +16,9 @@ use crate::theme::{TITLE_BAR, TextRole as _, dp, tokens};
 use crate::ui::folder::{FolderSurface, travel};
 use crate::ui::menu::{MenuItem, MenuRow, menu};
 use crate::ui::room::{LIMIT, Room, Step};
-use crate::ui::{ButtonExt as _, IconButton, advice, big, dot, failure_dialog, icon, main_button, quiet_button};
+use crate::ui::{
+    ButtonExt as _, IconButton, advice, big, dot, failure_dialog, icon, main_button, path_line, quiet_button,
+};
 
 type Act = Rc<dyn Fn(&mut Window, &mut App)>;
 
@@ -262,7 +264,8 @@ pub fn tab_head(
         .child(title.clone())
         .test_support();
     let (heading, around) = travel::tab_name(heading, title.clone(), window, cx);
-    let second = second.map(|line| div().truncate().text_support().text_color(t.fg_muted).opacity(around).child(line));
+    let second = second
+        .map(|line| path_line("second-line", line).max_w_full().text_support().text_color(t.fg_muted).opacity(around));
     let name = match switcher {
         None => div().min_w_0().px(dp(10.0)).child(heading).children(second).into_any_element(),
         Some(Switcher { current }) => {
@@ -289,7 +292,7 @@ pub fn tab_head(
                             12.0,
                             t.fg_muted.opacity(around),
                         )))
-                        .children(second.map(|line| line.max_w_full())),
+                        .children(second),
                 );
             div()
                 .min_w_0()

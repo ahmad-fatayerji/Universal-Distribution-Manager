@@ -3,6 +3,7 @@
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::component::Disableable as _;
 use gpui_kit::component::button::Button;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -44,6 +45,20 @@ impl ButtonExt for Button {
         let (fill, ink) = (t.accent, t.on_accent);
         self.disabled(off).when(off, |button| button.bg(fill).border_color(fill).text_color(ink).opacity(OFF))
     }
+}
+
+/// A line that a path stands in, alone or behind other words. Where it does not
+/// fit it loses its middle, so that the drive and the folder itself stay in view.
+pub fn path_line(id: impl Into<ElementId>, line: impl Into<SharedString>) -> Stateful<Div> {
+    let line: SharedString = line.into();
+    let whole = line.contains(std::path::MAIN_SEPARATOR).then(|| line.clone());
+    div()
+        .id(id)
+        .min_w_0()
+        .truncate()
+        .text_ellipsis_middle()
+        .child(line)
+        .when_some(whole, |shown, whole| shown.tooltip(move |window, cx| Tooltip::new(whole.clone()).build(window, cx)))
 }
 
 /// A text link, underlined under the pointer. Inside a sentence it needs a line

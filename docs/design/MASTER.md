@@ -133,7 +133,6 @@ All measures are design pixels: window pixels divided by the text size factor. T
 | `row` | 68 | 60 |
 | Top of the tab, height of the tab row | 52, 68 | 48, 60 |
 | Text line, from the left of the surface | 92 (`pad` + 64) | 88 |
-| Text line on the create page | 108 | 88 |
 
 - **The text line.** On every page names, headings, rows and the foot begin on one vertical line. Tiles, the back arrow and marks stand to the left of it.
 - **Margins shrink first.** Then, below 900 wide, the text line moves to 76, tiles are 40, the parts of a folder become a menu (see [Folder page](#folder-page)), and what stands beside a button in a piece goes below it. Text wraps before anything is cut; only names and paths are shortened, in the middle, with the full text in a tooltip.
@@ -147,7 +146,7 @@ All measures are design pixels: window pixels divided by the text size factor. T
 
 ### Outline
 
-`L`, `R` are the left and right of the content column, `T` the top of the tab, `B` = `T` + tab row, `F` the lower edge. `W` is the width of the tab: its content, at least 270 (336 on the create page; 300 there when tight).
+`L`, `R` are the left and right of the content column, `T` the top of the tab, `B` = `T` + tab row, `F` the lower edge. `W` is the width of the tab: its content, at least 270.
 
 ```text
 (L,T)────────(L+W,T)
@@ -221,7 +220,7 @@ One of each in `ui/`. A screen does not draw its own.
 
 | Piece | Measures |
 | --- | --- |
-| **Tile** | 44 square, radius 10, `tile` with a 1 px `border`, glyph 18 in `fg`; muted in quiet rows. 56 with corners of 14 and a glyph of 24 on the create page (48 and 20 when tight). For a folder that is not here: no fill, a dashed outline of 1.5 in `fg_faint` and an arrow down in `fg_muted`. Glyphs come from the app's own icon set, never emoji |
+| **Tile** | 44 square, radius 10, `tile` with a 1 px `border`, glyph 18 in `fg`; muted in quiet rows. 48 with a glyph of 20 on the create page (40 below 900 wide). For a folder that is not here: no fill, a dashed outline of 1.5 in `fg_faint` and an arrow down in `fg_muted`. Glyphs come from the app's own icon set, never emoji |
 | **Neutral button** | 36 high, 18 at the sides, radius 10, `button`, outline `border` with `border_strong` below. `hover` lies over it |
 | **Get button** | the same in `tint` with an outline in `tint_border` and words in `on_tint`: gets a version from a row, where the main button would shout |
 | **Main button** | the same in `accent`, no outline. The one of a page or a piece is **big**: 44 high, 28 at the sides, in the foot at least 148 wide |
@@ -531,7 +530,7 @@ Where files differ from the installed version and no launcher updated the progra
 - **Switching changes nothing yet.** The foot rises: "Not applied yet" with "Better Lighting goes off." and the main button *Apply changes…*, beside it *Discard*. Applying goes through the same preview as any other change; its numbers are about the add-ons' own files. While it runs, the foot is "Changing the add-ons", the amount and *Cancel*.
 - **A file that was changed here** since (by the program, or by hand) is asked about: "1 file was changed here", "Keep a copy of shaders/lighting.ini as it is now?", *Keep a copy* or *Discard the changes*, neither chosen beforehand.
 - **What cannot be put back** (an original is nowhere to be had) is said in the preview, and after the change at the foot until *OK*: "2 files cannot be put back as they were", and "Let Steam check the game's files to get them back." or, without a launcher, "They stay as they are. To get them back, repair or reinstall the program."
-- **Profiles** only show once there is one: above the rows a dropdown with the profile's name, *Original files* among them, beside it "In use" or the button *Use this…*, and "…" with *New profile…*, *Rename…*, *Duplicate…*, *Delete profile…*. Without a profile, "…" of the first add-on leads there too, and adding an add-on offers to make one.
+- **Profiles** only show once there is one: above the rows a dropdown with the profile's name, *Original files* among them, beside it "In use" or the button *Use this…*, and "…" with *New profile…*, *Rename…*, *Duplicate…*, *Delete profile…*. Nobody has to know about them: without a profile the first add-on that is switched on makes one, *With add-ons*, and the preview opens. Adding an add-on offers to make one, and without a profile "…" of the first add-on leads there too.
 - **Order** matters where add-ons change the same files: a grip at the left of the row under the pointer, *Move up* and *Move down* in "…", `Alt+Up` and `Alt+Down`. The muted line says what loses: "14 files come from Better Lighting instead".
 - **One that does not fit** has its name in `fg_faint`, the toggle off and disabled, and the reason as its muted line with a dot. One that changes protected files can never be switched on; the tooltip names the files.
 - "…" of an add-on: *Move up*, *Move down*, *Export add-on…*, *Delete add-on…*; an add-on in use cannot be deleted, and the entry says so.
@@ -585,7 +584,7 @@ The drawing shows "Changes since V1.4.0" with a size for each file. The engine c
        Stays on this PC, in D:\Patches ⌄
 ```
 
-- **Each piece is one large button**, with the outline of the piece for the pointer and the focus. In it: tile, label, version (Old in `fg_muted`, New in `fg`) with a chevron, where it is, and its date or path in 13 muted. Old begins 32 from the left and 48 below the top of the body (tight 24 and 28); New is anchored at the lower right with the same distances, its text at least 366 wide from the edge of the window's column. A name is at most 56% of the width.
+- **Each piece is one large button**, with the outline of the piece for the pointer and the focus. In it: tile, label, version (Old in `fg_muted`, New in `fg`) with a chevron, where it is, and its date or path in 13 muted. Old begins at `pad` and 48 below the top of the body (tight 28); New is anchored at the lower right with the same distances, its text at least 366 wide from the edge of the window's column. A name is at most 56% of the width.
 - **Where it is:** "This PC", "Another folder on this PC", "From a version file", and "What is installed now" for a folder of the library that is taken as it is. An empty piece says "Choose" with "A version or a folder on this PC", for Old also "or a version file".
 - **The menus of the pieces:** the versions on this PC with their date, the installed one with the word "Installed"; *From another folder in UDM…*, a list with search; *Another folder on this PC…*; for Old also *A version file from somebody…*; *Swap old and new*, unless Old is a version file.
 - **Filled in when it opens.** From a folder: New is the installed version, Old the one before it; from a version's row that version and the installed one. Nothing is filled in if it is not certain which came before. Choosing one side fills the other only where the choice is as good as made. From Home it opens for the folder that was opened last if that has two versions here, otherwise empty.

@@ -1,6 +1,7 @@
 //! Small pieces that several flows draw the same way.
 
 use gpui_kit::*;
+use udm_api::format;
 
 use crate::nav::{self, ItemTab, Place};
 use crate::theme::{TextRole as _, tokens};
@@ -20,6 +21,17 @@ pub fn muted(text: impl Into<SharedString>, cx: &App) -> Div {
 pub fn show_folder(id: udm_api::CollectionId, window: &mut Window, cx: &mut App) {
     gpui_kit::component::WindowExt::close_dialog(window, cx);
     nav::go(Place::Folder { id, tab: ItemTab::default() }, window, cx);
+}
+
+/// "212 files replaced" and "70 added": the first number says of what, and what
+/// did not happen is left out.
+pub fn file_counts(counts: &[(u64, &str)]) -> Vec<String> {
+    let mut parts: Vec<String> = Vec::new();
+    for (count, what) in counts.iter().filter(|(count, _)| *count > 0) {
+        let count = if parts.is_empty() { format::plural(*count, "file", "files") } else { format::count(*count) };
+        parts.push(format!("{count} {what}"));
+    }
+    parts
 }
 
 /// "a.exe", "a.exe and b.exe", "a.exe, b.exe and c.exe"

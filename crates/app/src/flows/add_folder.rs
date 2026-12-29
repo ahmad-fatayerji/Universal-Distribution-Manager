@@ -28,7 +28,7 @@ use crate::ui::person::Disc;
 use crate::ui::room::Room;
 use crate::ui::{
     ButtonExt as _, ErrorNotice, FormField, IconButton, Tile, advice, answer_footer, dialog_body, dialog_footer,
-    text_input,
+    path_line, text_input,
 };
 
 pub struct AddFolderDialog {
@@ -201,17 +201,12 @@ impl AddFolderDialog {
             .items_center()
             .gap(dp(8.0))
             .child(
-                div()
-                    .id("add-path")
+                path_line("add-path", text.clone())
                     .role(Role::Label)
-                    .aria_label(text.clone())
+                    .aria_label(text)
                     .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_ellipsis_middle()
                     .text_support()
-                    .text_color(tokens(cx).fg_muted)
-                    .child(text),
+                    .text_color(tokens(cx).fg_muted),
             )
             .child(IconButton::new("add-unchoose", IconName::X, "Choose something else").small().on_click({
                 let dialog = cx.entity();

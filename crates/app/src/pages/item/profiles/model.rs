@@ -2,6 +2,8 @@
 
 use udm_api::{PackageFit, PackageId, PackageInfo, ProfileInfo, format};
 
+use crate::flows::parts::file_counts;
+
 /// The list as the backend takes it.
 pub type Entries = Vec<(PackageId, bool)>;
 
@@ -38,11 +40,7 @@ pub fn overlap_note(profile: &ProfileInfo, packages: &[PackageInfo], package: Pa
 /// "212 files replaced", "70 added" and "6.0 GB": the first number says of what.
 pub fn changes(package: &PackageInfo) -> Vec<String> {
     let counts = [(package.replaced, "replaced"), (package.added, "added"), (package.removed, "removed")];
-    let mut parts: Vec<String> = Vec::new();
-    for (count, what) in counts.into_iter().filter(|(count, _)| *count > 0) {
-        let count = if parts.is_empty() { format::plural(count, "file", "files") } else { format::count(count) };
-        parts.push(format!("{count} {what}"));
-    }
+    let mut parts = file_counts(&counts);
     parts.push(format::bytes(package.stored_bytes));
     parts
 }

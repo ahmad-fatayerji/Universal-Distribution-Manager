@@ -10,8 +10,9 @@ use udm_api::{PatchSummary, format};
 use super::picker::{Open, Step};
 use super::{NewPatchPage, Source, Stage, Which, options};
 use crate::flows::on_page;
+use crate::flows::parts::file_counts;
 use crate::nav::{self, Place};
-use crate::pages::item::date_line;
+use crate::pages::item::{date_line, files_here};
 use crate::theme::{TextRole as _, dp, tokens};
 use crate::ui::folder::lines::version_name;
 use crate::ui::folder::{FolderSurface, Piece, Pose};
@@ -19,7 +20,7 @@ use crate::ui::menu::{MenuItem, MenuRow, menu, menu_below};
 use crate::ui::page::{Foot, PageFrame};
 use crate::ui::room::Room;
 use crate::ui::seam::SeamState;
-use crate::ui::{ButtonExt as _, dot, icon, line_button, neutral_button, quiet_button};
+use crate::ui::{ButtonExt as _, dot, icon, line_button, neutral_button, path_line, quiet_button};
 
 /// What stands in a piece.
 struct Words {
@@ -89,7 +90,11 @@ impl NewPatchPage {
                 let version = self.version_of(which, cx);
                 let name = version.and_then(|(_, version)| version.title.clone()).map_or_else(unknown, Into::into);
                 let line = version.map(|(folder, version)| date_line(version, &folder.versions)).unwrap_or_default();
-                Words { glyph: IconName::Computer, name, place: "This PC".into(), line: line.into(), problem }
+                let place = match version.is_none_or(|(_, version)| files_here(version)) {
+                    true => "This PC",
+                    false => "Not on this PC, and not needed",
+                };
+                Words { glyph: IconName::Computer, name, place: place.into(), line: line.into(), problem }
             }
         };
         match self.typed_name(cx).filter(|_| which == Which::New) {
@@ -152,7 +157,7 @@ impl NewPatchPage {
                 .gap(dp(10.0))
                 .child(div().h(dp(18.0)).flex().flex_none().items_center().child(dot(t.warning)))
                 .child(div().min_w_0().child(problem)),
-            None => div().truncate().child(line),
+            None => div().child(path_line(("line", which as usize), line)),
         };
         let content = div()
             .min_w_0()
@@ -195,7 +200,7 @@ impl NewPatchPage {
                 .text_body()
                 .child(div().text_color(t.fg_muted).child(label))
                 .child(div().max_w_full().mt(dp(4.0)).child(version_name(name, room).truncate()))
-                .child(div().max_w_full().mt(dp(4.0)).truncate().child(line))
+                .child(path_line(label, line).max_w_full().mt(dp(4.0)))
                 .children(last.map(|last| {
                     let last = div().truncate().child(last);
                     div().max_w_full().mt(dp(2.0)).text_support().text_color(t.fg_muted).child(last)
@@ -332,12 +337,10 @@ impl NewPatchPage {
         let old = self.side(Which::Old).map(|side| &side.source);
         let line = match (old, self.estimate.as_ref().and_then(|estimate| estimate.found)) {
             (Some(Source::List(_)), _) => "Send it back. It opens in UDM.".to_string(),
-            (_, Some(found)) => format!(
-                "{} changed, {} added, {} removed",
-                format::plural(found.changed_files, "file", "files"),
-                format::count(found.added_files),
-                format::count(found.removed_files)
-            ),
+            (_, Some(found)) => {
+                let (changed, added, removed) = (found.changed_files, found.added_files, found.removed_files);
+                file_counts(&[(changed, "changed"), (added, "added"), (removed, "removed")]).join(", ")
+            }
             // Added, changed and removed ones together.
             (_, None) => format!("{} differ", format::plural(patch.changed_files, "file", "files")),
         };

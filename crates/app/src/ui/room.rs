@@ -87,16 +87,10 @@ impl Room {
         }
     }
 
-    /// The create page: larger tiles in the pieces, and the text line right of
-    /// them. The arrow stands in the middle above the tiles.
+    /// The create page: a higher folder, and larger tiles in its pieces. Names,
+    /// the arrow and the foot stay where they are on every page.
     pub fn for_making(self) -> Self {
-        let (text, tile, tile_left, tab) = match self.step {
-            Step::Roomy => (108.0, 56.0, 32.0, 336.0),
-            Step::Tight => (88.0, 48.0, 24.0, 300.0),
-            Step::Narrow | Step::Small => (76.0, 40.0, 24.0, 300.0),
-        };
-        let arrow = tile_left + (tile - 36.0) / 2.0;
-        Self { text, tile, tile_left, arrow, tab, limit: 640.0, ..self }
+        Self { tile: if self.narrow() { 40.0 } else { 48.0 }, limit: 640.0, ..self }
     }
 
     /// Between a tile and the text line.
@@ -140,8 +134,8 @@ mod tests {
         assert_eq!(steps.map(|room| room.tile_left), [28.0, 24.0, 24.0, 24.0]);
         assert_eq!(steps.map(|room| room.tile_gap()), [20.0, 20.0, 12.0, 12.0]);
         let making = steps.map(Room::for_making);
-        assert_eq!(making.map(|room| room.text), [108.0, 88.0, 76.0, 76.0]);
-        assert_eq!(making.map(|room| room.tile_gap()), [20.0, 16.0, 12.0, 12.0]);
+        assert_eq!(making.map(|room| (room.text, room.arrow)), steps.map(|room| (room.text, room.arrow)));
+        assert_eq!(making.map(|room| room.tile_gap()), [16.0, 16.0, 12.0, 12.0]);
         assert_eq!(Room::at(760.0, 560.0).row, 60.0);
     }
 }
