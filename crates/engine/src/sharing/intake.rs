@@ -17,7 +17,7 @@ use super::book::Terms;
 use super::offered::{self, Offers};
 use super::releases::{self, within_limits};
 use super::wire::{self, Card};
-use super::{book, facts, friends};
+use super::{book, facts, friends, social};
 use crate::{Inner, items, now_unix};
 
 const MAX_BUILDS: usize = 256;
@@ -259,6 +259,7 @@ impl Intake {
 
     /// The device refuses to talk to this one, so nothing of it can be had.
     pub(super) fn turned_away(&mut self, engine: &Inner) -> Result<()> {
+        social::turned_away(engine, self.device)?;
         self.content.extend(offered::replace(engine, self.device, &Offers::new())?.changed);
         Ok(())
     }

@@ -307,6 +307,22 @@ fn blocked_and_removed_friends_lose_the_offer() {
     assert!(alex.engine.offers().unwrap().is_empty(), "nobody is left");
 }
 
+/// Nobody tells a stranger that an offer has ended, and the item stays.
+#[test]
+fn an_offer_of_an_item_in_use_ends_with_the_friendship_or_a_block_too() {
+    let (alex, sam, item) = two(465);
+    offer(&alex, item, vec![friend(&sam)]);
+    let got = incoming(&sam);
+    link(&sam, &got, &sam.path("Game"));
+    sam.engine.answer_offer(got.id, OfferAnswer::NotNow).unwrap();
+    alex.engine.set_blocked(id_of(&sam), true).unwrap();
+    no_incoming(&sam);
+    alex.engine.set_blocked(id_of(&sam), false).unwrap();
+    assert_eq!((incoming(&sam).id, incoming(&sam).state), (got.id, IncomingState::NotNow));
+    alex.engine.remove_friend(id_of(&sam)).unwrap();
+    no_incoming(&sam);
+}
+
 #[test]
 fn a_group_hears_of_an_offer_also_later_and_nobody_sees_the_answers_of_others() {
     let (alex, sam, eve) = (person("Alex"), person("Sam"), person("Eve"));

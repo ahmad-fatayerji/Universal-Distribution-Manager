@@ -484,6 +484,19 @@ pub(super) fn forget_strangers(engine: &Inner) -> Result<()> {
     Ok(())
 }
 
+/// A device does not talk to this one any more, so that it cannot say that its
+/// offers have ended. What was said to them is kept in case it does again.
+pub(super) fn turned_away(engine: &Inner, device: DeviceId) -> Result<()> {
+    let ended = ledger(engine).change_if_different(|ledger| {
+        let open = ledger.received.iter_mut().filter(|offer| offer.from == device && !offer.gone);
+        open.map(|offer| offer.gone = true).count() > 0
+    })?;
+    if ended {
+        notify(engine, false);
+    }
+    Ok(())
+}
+
 /// Takes in what a device says. Returns whether there is an offer it has not
 /// been answered yet.
 pub(super) fn apply(engine: &Inner, device: DeviceId, social: Social) -> Result<bool> {
