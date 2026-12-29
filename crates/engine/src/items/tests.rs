@@ -454,6 +454,14 @@ fn whether_a_folder_had_changed_is_known_right_after_the_start() {
     t.done(t.engine.scan(id).unwrap());
     t.reopen();
     assert_eq!(t.item(id).status, ItemStatus::Ready);
+
+    // Leaving out files that the version does not have changes nothing about it.
+    fs::write(folder.join("game.log"), "started").unwrap();
+    t.done(t.engine.check_files(id).unwrap());
+    assert_eq!(t.item(id).status, ItemStatus::ChangedLocally);
+    t.done(t.engine.leave_out(id, vec!["game.log".into()]).unwrap());
+    t.reopen();
+    assert_eq!(t.item(id).status, ItemStatus::Ready);
 }
 
 #[test]

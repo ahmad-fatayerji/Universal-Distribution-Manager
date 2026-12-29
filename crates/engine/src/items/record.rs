@@ -85,6 +85,8 @@ pub(crate) fn record_state(
         manifests.put(base, item.installation.chunking, state.base.clone());
         manifests.put(applied, item.installation.chunking, state.applied.clone());
     }
+    // The same version may have been noted as changed until now.
+    notes::set_changed(engine, installation, applied, false);
     engine.items.with(id, |memory| {
         (memory.on_disk, memory.interrupted, memory.gone) = (Some(OnDisk::Installed), None, false);
     });
