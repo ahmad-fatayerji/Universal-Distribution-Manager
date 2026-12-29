@@ -51,11 +51,11 @@ pub use data_bar::{DataBar, Segment};
 pub use dialog::{answer_footer, dialog_body, dialog_frame, dialog_part, dialog_title, hint};
 pub use disclosure::Disclosure;
 pub use drop_zone::DropZone;
-pub use form::{FormField, PathChanged, PathField, text_area, text_input};
+pub use form::{FormField, PathChanged, PathField, answer_option, date_field, text_area, text_input};
 pub use icon::{IconButton, icon};
 pub use job::{
-    JobProgressBar, cancelled_words, finished_news, job_title, moves_kept_versions, percent, phase_amounts,
-    phase_label, step_label,
+    JobProgressBar, cancelled_words, done_line, finished_news, job_title, moves_kept_versions, percent, phase_amounts,
+    step_label, time_left, who_gets,
 };
 // For the folder, create, offer and apply pages, which are built on it next.
 #[allow(unused_imports)]
@@ -68,11 +68,13 @@ pub use list::Row;
 pub use long_page::{assume_heights, long_page, reveal_line};
 pub use reveal::{fade_when_more, reveal_by};
 pub use segmented::Segmented;
-pub use states::{EmptyState, ErrorNotice, FailureDetails, Notice, SkeletonRows, advice};
+pub use states::{EmptyState, ErrorNotice, FailureDetails, Notice, SkeletonRows, advice, sentence};
 pub use status::Tone;
 pub use tile::Tile;
 pub use time::{date_words, day_label, local_day, local_offset_seconds, time_at};
-pub use toast::{toast_done, toast_failed, toast_failure, toast_info, toast_news, toast_open, toast_warning};
+pub use toast::{
+    toast_done, toast_failed, toast_failure, toast_info, toast_news, toast_open, toast_told, toast_warning,
+};
 pub use toggle::Toggle;
 pub use version::{VersionTitle, channel_name};
 

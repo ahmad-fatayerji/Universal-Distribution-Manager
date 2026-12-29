@@ -2,18 +2,17 @@
 
 use udm_api::{JobInfo, JobKind, JobOutcome, JobState, LiveProgress, Phase, format};
 
-use crate::ui::{finished_news, job_title, moves_kept_versions, percent, phase_amounts, phase_label};
+use crate::ui::{done_line, finished_news, job_title, moves_kept_versions, percent, time_left, who_gets};
 
-/// What it does, did, or could not do: "Downloading Orbital Sandbox",
-/// "Downloaded Orbital Sandbox", "Could not download Orbital Sandbox".
+/// What it does, did, or could not do: "Getting Orbital Sandbox", "Got Orbital
+/// Sandbox", "Could not get Orbital Sandbox".
 pub fn title(job: &JobInfo) -> String {
     let what = &job.subject;
     let action = || match job.kind {
         JobKind::Scan => format!("read the files of {what}"),
         JobKind::Check => format!("check the files of {what}"),
         JobKind::Preview => format!("compare versions of {what}"),
-        JobKind::Download => format!("download {what}"),
-        JobKind::Upload => format!("send {what}"),
+        JobKind::Download | JobKind::Upload => format!("get {what}"),
         JobKind::InstallPatch => format!("install the patch for {what}"),
         JobKind::SwitchVersion => format!("change the version of {what}"),
         JobKind::SwitchProfile => format!("change the add-ons of {what}"),
@@ -27,56 +26,48 @@ pub fn title(job: &JobInfo) -> String {
         JobKind::Export => format!("save {what}"),
         JobKind::AppUpdate => "update this app".into(),
     };
+    // What somebody else gets is not what this PC did or did not do.
+    let failed = |could_not: &str| match job.kind {
+        JobKind::Upload => format!("{} {} {}", who_gets(job), could_not.to_lowercase(), action()),
+        _ => format!("{could_not} {}", action()),
+    };
     match &job.state {
-        JobState::Failed(_) => format!("Could not {}", action()),
-        JobState::Cancelled => format!("Did not {}", action()),
+        JobState::Failed(_) => failed("Could not"),
+        JobState::Cancelled => failed("Did not"),
+        // How big it is stands beside it.
+        JobState::Completed(JobOutcome::PatchCreated(_)) => format!("Patch created for {what}"),
         JobState::Completed(_) => finished_news(job).map_or_else(|| job_title(job), |(news, _)| news),
         _ => job_title(job),
     }
 }
 
-/// The step an active transfer is at, with how many others, and how much of that
-/// step is done: "Downloading from 2 devices, 2.1 GB of 6.0 GB". The amounts are
-/// of the step and not of the whole, so they stand here and not at the bar.
+/// The step an active job is at, and how much of that step is done: "2.6 of
+/// 6.0 GB, from 2 PCs". The amounts are of the step and not of the whole, so they
+/// stand here and not at the percentage.
 pub fn step(job: &JobInfo) -> String {
-    let (live, paused) = match &job.state {
-        JobState::Running(live) => (live, false),
-        JobState::Paused(live) => (live, true),
-        _ => return "Waiting to start".into(),
+    let from = match &job.state {
+        JobState::Running(live) if job.kind == JobKind::Download && live.progress.phase == Phase::Downloading => {
+            (live.peers > 1).then(|| format!("from {} PCs", live.peers))
+        }
+        _ => None,
     };
-    let sends = matches!(job.kind, JobKind::Upload | JobKind::Share);
-    let devices = (live.peers > 0).then(|| format::plural(live.peers.into(), "device", "devices"));
-    let step = match (live.progress.phase, sends, devices) {
-        _ if paused => "Paused".into(),
-        (Phase::Downloading, true, Some(devices)) => format!("Sending to {devices}"),
-        (Phase::Downloading, true, None) => "Sending".into(),
-        (Phase::Downloading, false, Some(devices)) => format!("Downloading from {devices}"),
-        (phase, ..) => phase_label(phase).into(),
-    };
-    [Some(step), phase_amounts(&live.progress)].into_iter().flatten().collect::<Vec<_>>().join(", ")
+    [Some(done_line(job)), from].into_iter().flatten().collect::<Vec<_>>().join(", ")
 }
 
-/// The one line below the bar: "35%, 68 MB/s, 4 min left", and where no speed is
-/// known what is being done: "4%, Reading files".
+/// How far it is: "35%, 68 MB/s, 4 minutes left".
 pub fn line(job: &JobInfo) -> String {
     let (live, paused) = match &job.state {
         JobState::Running(live) => (live, false),
         JobState::Paused(live) => (live, true),
-        _ => return step(job),
+        _ => return String::new(),
     };
-    let doing = match pace(live) {
-        _ if paused => "Paused".to_string(),
-        pace if pace.is_empty() => phase_label(live.progress.phase).to_string(),
-        pace => pace,
-    };
-    live.overall.map(percent).into_iter().chain([doing]).collect::<Vec<_>>().join(", ")
+    let pace = if paused { vec!["paused".to_string()] } else { pace(live) };
+    live.overall.map(percent).into_iter().chain(pace).collect::<Vec<_>>().join(", ")
 }
 
-/// "68 MB/s, 4 min left"
-fn pace(live: &LiveProgress) -> String {
-    let speed = live.bytes_per_second.map(format::speed);
-    let left = live.seconds_left.map(|seconds| format!("{} left", format::duration(seconds)));
-    speed.into_iter().chain(left).collect::<Vec<_>>().join(", ")
+/// "68 MB/s" and "4 minutes left"
+fn pace(live: &LiveProgress) -> Vec<String> {
+    live.bytes_per_second.map(format::speed).into_iter().chain(live.seconds_left.map(time_left)).collect()
 }
 
 /// How a transfer ended, in one line below its title.
@@ -107,13 +98,11 @@ pub fn ending(job: &JobInfo) -> String {
 #[cfg(test)]
 mod tests {
     use udm_api::{
-        ErrorKind, Failure, InstallSummary, JobId, JobInfo, JobKind, JobOutcome, JobState, LiveProgress, Phase,
-        Progress,
+        DeviceId, ErrorKind, Failure, InstallSummary, JobId, JobInfo, JobKind, JobOutcome, JobState, LiveProgress,
+        PeerRef, Phase, Presence, Progress,
     };
 
-    use crate::ui::phase_label;
-
-    use super::{ending, line, pace, step, title};
+    use super::{ending, line, step, title};
 
     fn job(kind: JobKind, state: JobState) -> JobInfo {
         JobInfo {
@@ -155,14 +144,25 @@ mod tests {
             JobState::Cancelled,
         ];
         assert_eq!(
-            states.map(|state| title(&job(JobKind::Download, state))),
+            states.clone().map(|state| title(&job(JobKind::Download, state))),
+            ["Getting Hollow Reach", "Got Hollow Reach", "Could not get Hollow Reach", "Did not get Hollow Reach"]
+        );
+        // What somebody else gets is told of them, by name as long as it is known.
+        let theirs = |name: &str, state| {
+            let person = Some(PeerRef { id: DeviceId([7; 32]), name: name.into(), presence: Presence::Direct });
+            title(&JobInfo { person, ..job(JobKind::Upload, state) })
+        };
+        assert_eq!(
+            states.map(|state| theirs("Robin", state)),
             [
-                "Downloading Hollow Reach",
-                "Downloaded Hollow Reach",
-                "Could not download Hollow Reach",
-                "Did not download Hollow Reach"
+                "Robin is getting Hollow Reach",
+                "Robin got Hollow Reach",
+                "Robin could not get Hollow Reach",
+                "Robin did not get Hollow Reach"
             ]
         );
+        assert_eq!(theirs("", JobState::Queued), "Someone is getting Hollow Reach");
+        assert_eq!(title(&job(JobKind::Upload, JobState::Queued)), "Someone is getting Hollow Reach");
     }
 
     #[test]
@@ -174,13 +174,13 @@ mod tests {
     }
 
     #[test]
-    fn sending_is_never_called_downloading() {
+    fn the_step_has_its_amounts_and_from_how_many_it_comes() {
         let step = |kind, state| step(&job(kind, state));
-        let sent = "512 MB of 2.0 GB";
-        assert_eq!(step(JobKind::Upload, JobState::Running(live(1))), format!("Sending to 1 device, {sent}"));
-        assert_eq!(step(JobKind::Upload, JobState::Running(live(0))), format!("Sending, {sent}"));
-        assert_eq!(step(JobKind::Download, JobState::Running(live(2))), format!("Downloading from 2 devices, {sent}"));
-        assert_eq!(step(JobKind::Download, JobState::Paused(live(2))), format!("Paused, {sent}"));
+        assert_eq!(step(JobKind::Upload, JobState::Running(live(1))), "512 MB of 2.0 GB");
+        assert_eq!(step(JobKind::Download, JobState::Running(live(1))), "512 MB of 2.0 GB");
+        assert_eq!(step(JobKind::Download, JobState::Running(live(2))), "512 MB of 2.0 GB, from 2 PCs");
+        // Nothing comes from anybody while it stands still.
+        assert_eq!(step(JobKind::Download, JobState::Paused(live(2))), "512 MB of 2.0 GB");
         // What is only put in place has no amounts worth telling.
         let mut installing = live(0);
         installing.progress.phase = Phase::Installing;
@@ -189,7 +189,9 @@ mod tests {
 
     #[test]
     fn a_pace_is_told_only_where_it_is_known() {
-        assert_eq!(pace(&live(1)), "10 MB/s, 3 min left");
+        assert_eq!(line(&job(JobKind::Download, JobState::Running(live(1)))), "25%, 10 MB/s, 3 minutes left");
+        assert_eq!(line(&job(JobKind::Download, JobState::Paused(live(1)))), "25%, paused");
+        assert_eq!(line(&job(JobKind::Download, JobState::Queued)), "");
         let unknown = LiveProgress {
             progress: Progress::new(Phase::Planning),
             overall: None,
@@ -197,11 +199,7 @@ mod tests {
             seconds_left: None,
             peers: 0,
         };
-        assert_eq!(pace(&unknown), "");
-        // Then the line says what is being done instead.
-        assert_eq!(line(&job(JobKind::Scan, JobState::Running(unknown))), phase_label(Phase::Planning));
-        assert_eq!(line(&job(JobKind::Download, JobState::Running(live(1)))), "25%, 10 MB/s, 3 min left");
-        assert_eq!(line(&job(JobKind::Download, JobState::Paused(live(1)))), "25%, Paused");
+        assert_eq!(line(&job(JobKind::Scan, JobState::Running(unknown))), "");
     }
 
     #[test]

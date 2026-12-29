@@ -16,7 +16,7 @@ use crate::store::{JobWatch, perform};
 use crate::theme::{TextRole as _, dp, tokens};
 use crate::ui::{
     ButtonExt as _, ErrorNotice, JobProgressBar, Tone, cancelled_words, finished_news, icon, percent, phase_amounts,
-    step_label,
+    step_label, time_left,
 };
 
 /// What the owner knows about a job that the job itself does not say.
@@ -167,8 +167,8 @@ fn details_line(live: &LiveProgress) -> String {
     let mut parts = Vec::new();
     parts.extend(phase_amounts(&live.progress));
     parts.extend(live.bytes_per_second.map(format::speed));
-    parts.extend(live.seconds_left.map(|s| format!("{} left", format::duration(s))));
-    parts.join(" · ")
+    parts.extend(live.seconds_left.map(time_left));
+    parts.join(", ")
 }
 
 /// What an install actually saved; nothing to say without a download.

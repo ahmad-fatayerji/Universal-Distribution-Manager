@@ -13,7 +13,6 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::Disableable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::scroll::ScrollableElement as _;
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use udm_api::{
@@ -31,7 +30,7 @@ use crate::ui::room::Room;
 use crate::ui::seam::SmallSeam;
 use crate::ui::{
     ButtonExt as _, ErrorNotice, FailureDetails, SkeletonRows, Tile, day_label, dot, local_day, local_offset_seconds,
-    time_at, toast_failure,
+    quiet_button, time_at, toast_failure,
 };
 
 pub struct ActivityPanel {
@@ -156,13 +155,14 @@ impl ActivityPanel {
             _ => (None, false),
         };
         let (title, step, line) = (words::title(job), words::step(job), words::line(job));
-        let described = format!("{title}. {line}. {step}");
+        let described =
+            [&title, &step, &line].into_iter().filter(|said| !said.is_empty()).cloned().collect::<Vec<_>>().join(". ");
         let pause = job.can_pause.then(|| {
             let (label, icon) = if paused { ("Resume", IconName::Play) } else { ("Pause", IconName::Pause) };
             small_button("pause", id, icon)
                 .accessibility_label(format!("{label}: {}", job.subject))
                 .tooltip(label)
-                .disabled(busy)
+                .map(|button| resting(button, busy))
                 .on_click(cx.listener(move |panel, _, window, cx| {
                     let work =
                         move |b: &dyn Backend| if paused { b.resume_job(id) } else { b.pause_job(id) }.map(|()| None);
@@ -176,56 +176,48 @@ impl ActivityPanel {
                 JobKind::Recovery => "Cancel. The update stays unfinished.",
                 _ => "Cancel. Everything is put back as it was.",
             })
-            .disabled(busy || !job.can_cancel)
+            .map(|button| resting(button, busy || !job.can_cancel))
             .when_some(self.handles.get(&id), |button, handle| button.track_focus(handle))
             .on_click(cx.listener(move |panel, _, window, cx| {
                 panel.act(id, move |b| b.cancel_job(id).map(|()| None), window, cx)
             }));
         let name = match Self::folder(job, cx) {
-            Some(item) => open_folder_line(id, format!("Show in library: {}", job.subject), title.clone(), item, cx)
-                .test_support()
-                .into_any_element(),
+            Some(item) => {
+                open_folder_line(id, title.clone(), title.clone(), item, cx).test_support().into_any_element()
+            }
             None => div().truncate().text_item_name().child(title.clone()).into_any_element(),
         };
-        let seam = live.map(|live| SmallSeam::new(row_key("progress", id), live.overall, title).tight(room.tight()));
-        // With little room the amounts stand below the seam instead of beside it.
-        let amounts = div()
-            .id("line")
-            .truncate()
-            .text_support()
-            .tabular()
-            .text_color(t.fg_muted)
-            // The amounts and the devices, for those who wonder.
-            .tooltip({
-                let step = step.clone();
-                move |window, cx| Tooltip::new(step.clone()).build(window, cx)
-            })
-            .child(line);
-        let (below, beside) = if room.narrow() { (Some(amounts), None) } else { (None, Some(amounts)) };
+        let progress = format!("Progress: {}", job.subject);
+        let seam = live.map(|live| SmallSeam::new(row_key("progress", id), live.overall, progress).tight(room.tight()));
+        // With little room how far it is stands with the step instead of beside it.
+        let line = (!line.is_empty()).then_some(line);
+        let (step, beside) = match line {
+            Some(line) if room.narrow() => (format!("{step}, {line}"), None),
+            line => (step, line),
+        };
         let words = div()
             .flex_1()
             .min_w_0()
             .flex()
             .flex_col()
-            .gap(dp(4.0))
             .child(name)
-            .child(div().truncate().text_support().text_color(t.fg_muted).child(step))
-            .children(seam)
-            .children(below);
+            .child(div().truncate().text_support().tabular().text_color(t.fg_muted).child(step))
+            .children(seam.map(|seam| div().mt(dp(8.0)).child(seam)));
+        let beside = beside.map(|line| div().text_support().tabular().text_color(t.fg_muted).child(line));
         row(row_key("running", id), room)
             .role(Role::Group)
             .aria_label(described)
             .child(Tile::new(job_glyph(job.kind), room))
             .child(words.ml(dp(room.tile_gap())))
-            .children(beside.map(|amounts| div().flex_none().ml(dp(room.gap)).child(amounts)))
+            .children(beside.map(|line| div().flex_none().ml(dp(room.gap)).child(line)))
             .child(div().flex_none().flex().ml(dp(room.gap)).gap(dp(4.0)).children(pause).child(cancel))
     }
 
     fn dismiss_button(&self, id: JobId, what: String, cx: &mut Context<Self>) -> Button {
         small_button("dismiss", id, IconName::X)
-            .accessibility_label(format!("Remove from list: {what}"))
-            .tooltip("Removes only this entry")
-            .disabled(self.acting.contains_key(&id))
+            .accessibility_label(format!("Remove from the list: {what}"))
+            .tooltip("Remove from the list")
+            .map(|button| resting(button, self.acting.contains_key(&id)))
             .when_some(self.handles.get(&id), |button, handle| button.track_focus(handle))
             .on_click(cx.listener(move |panel, _, window, cx| panel.dismiss(id, window, cx)))
     }
@@ -246,10 +238,18 @@ impl ActivityPanel {
             Button::new(row_key("retry", id))
                 .caption("Try again")
                 .accessibility_label(format!("Try again: {title}"))
-                .disabled(self.acting.contains_key(&id))
+                .off(self.acting.contains_key(&id), &t)
                 .on_click(cx.listener(move |panel, _, window, cx| {
                     panel.act(id, move |b| b.retry_job(id).map(Some), window, cx)
                 }))
+        });
+        // What was decided does not hold any more, so it is compared and asked anew.
+        let afresh = job.update.as_ref().filter(|_| !job.can_retry).map(|update| {
+            let source = update.source.clone();
+            Button::new(row_key("look", id))
+                .caption("Look again…")
+                .accessibility_label(format!("Look again: {title}"))
+                .on_click(move |_, window, cx| nav::open_dialog(Dialog::Preview(source.clone()), window, cx))
         });
         let words = div()
             .flex_1()
@@ -260,7 +260,7 @@ impl ActivityPanel {
             .gap(dp(6.0))
             .child(marked(t.danger, title.clone()))
             .child(muted(text.clone(), cx))
-            .child(div().flex().flex_wrap().gap(dp(8.0)).children(space).children(again))
+            .child(div().flex().flex_wrap().gap(dp(8.0)).children(space).children(again).children(afresh))
             .child(FailureDetails::new(row_key("details", id), failure).about(title.clone()));
         row(row_key("failed", id), room)
             .items_start()
@@ -340,7 +340,8 @@ impl ActivityPanel {
         let interrupted = store.read(cx).interrupted();
         let model = model::build(&jobs);
         let line = tokens(cx).border;
-        let heading = |text: String, cx: &App| {
+        // The first one has the room of the folder above it.
+        let heading = |text: String, first: bool, cx: &App| {
             let label = div()
                 .id(SharedString::from(format!("section-{text}")))
                 .role(Role::Heading)
@@ -350,7 +351,7 @@ impl ActivityPanel {
                 .text_color(tokens(cx).fg_muted)
                 .child(text)
                 .test_support();
-            at_text(label.into_any_element()).pt(dp(room.gap)).pb(dp(4.0))
+            at_text(label.into_any_element()).when(!first, |label| label.pt(dp(room.gap + 8.0))).pb(dp(4.0))
         };
         // Lines between the rows of a section, from the text line on.
         let listed = |rows: Vec<AnyElement>| {
@@ -363,13 +364,14 @@ impl ActivityPanel {
         if !model.running.is_empty() {
             let rows: Vec<AnyElement> =
                 model.running.iter().map(|job| self.running(job, room, cx).test_support().into_any_element()).collect();
-            parts.push(div().child(heading("Now".into(), cx)).children(listed(rows)).into_any_element());
+            parts.push(div().child(heading("Now".into(), true, cx)).children(listed(rows)).into_any_element());
         }
         let mut waiting: Vec<AnyElement> =
             interrupted.iter().map(|update| Self::interrupted(update, room, cx).into_any_element()).collect();
         waiting.extend(model.failed.iter().map(|job| self.failed(job, room, cx).test_support().into_any_element()));
         if !waiting.is_empty() {
-            parts.push(div().child(heading("Waiting for you".into(), cx)).children(listed(waiting)).into_any_element());
+            let heading = heading("Waiting for you".into(), parts.is_empty(), cx);
+            parts.push(div().child(heading).children(listed(waiting)).into_any_element());
         }
         let today = local_day(now());
         let mut days: Vec<(CalendarDate, Vec<AnyElement>)> = Vec::new();
@@ -384,8 +386,8 @@ impl ActivityPanel {
             }
         }
         for (day, rows) in days {
-            let label = day_label(day, today);
-            parts.push(div().child(heading(label, cx)).children(listed(rows)).into_any_element());
+            let heading = heading(day_label(day, today), parts.is_empty(), cx);
+            parts.push(div().child(heading).children(listed(rows)).into_any_element());
         }
         if parts.is_empty() {
             let empty = muted("What UDM does is listed here.".to_string(), cx);
@@ -396,9 +398,9 @@ impl ActivityPanel {
             // In line with the text above it, not with its own padding.
             div()
                 .flex()
-                .pl(dp(room.text - 8.0))
+                .pl(dp(room.text - 12.0))
                 .pt(dp(room.gap))
-                .child(Button::new("clear-finished").ghost().caption("Clear finished").on_click(clear))
+                .child(quiet_button("clear-finished", None, "Clear finished", cx).on_click(clear))
         });
         body.children(parts).children(clear)
     }
@@ -435,12 +437,17 @@ fn marked(color: Hsla, title: String) -> Div {
         .min_w_0()
         .flex()
         .gap(dp(8.0))
-        .child(div().flex_none().h(dp(20.0)).flex().items_center().child(dot(color)))
+        .child(div().flex_none().h(dp(22.0)).flex().items_center().child(dot(color)))
         .child(div().flex_1().min_w_0().text_item_name().child(title))
 }
 
 fn small_button(prefix: &'static str, id: JobId, icon: IconName) -> Button {
     Button::new(row_key(prefix, id)).ghost().flex_none().icon(icon).size(dp(36.0)).px(dp(0.0)).rounded(px(10.0))
+}
+
+/// One that cannot be pressed now stands back. It has no fill to dim.
+fn resting(button: Button, off: bool) -> Button {
+    button.disabled(off).when(off, |button| button.opacity(0.4))
 }
 
 /// A title that leads to the folder it is about.

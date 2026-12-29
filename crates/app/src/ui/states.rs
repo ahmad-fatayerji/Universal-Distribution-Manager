@@ -162,7 +162,12 @@ pub fn advice(failure: &Failure) -> SharedString {
     if failure.kind != ErrorKind::NotPossible {
         return failure.advice.clone().into();
     }
-    let mut letters = failure.detail.chars();
+    sentence(&failure.detail)
+}
+
+/// The engine's own words, which begin small and end without a full stop.
+pub fn sentence(detail: &str) -> SharedString {
+    let mut letters = detail.chars();
     let first = letters.next().map(char::to_uppercase).into_iter().flatten();
     format!("{}.", first.chain(letters).collect::<String>()).into()
 }

@@ -4,7 +4,9 @@ use gpui_kit::TestSupportExt as _;
 use gpui_kit::assets::IconName as Icons;
 use gpui_kit::component::Icon;
 use gpui_kit::component::button::Button;
+use gpui_kit::component::date_picker::{DatePicker, DatePickerState};
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
+use gpui_kit::component::radio::Radio;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -43,7 +45,8 @@ impl RenderOnce for TextField {
         Input::new(&self.state)
             .aria_label(self.name)
             .focus_bordered(false)
-            .h(dp(40.0))
+            // The library's own `h` is only for several lines.
+            .min_h(dp(40.0))
             .px(dp(14.0))
             .rounded(px(10.0))
             .text_size(dp(15.0))
@@ -79,6 +82,38 @@ impl RenderOnce for TextArea {
             .border_color(t.border_strong)
             .shadow(typing(focused, cx))
     }
+}
+
+/// A date, chosen from a calendar, in the shape of the text fields. `clear` lets
+/// it be taken away again.
+pub fn date_field(state: &Entity<DatePickerState>, name: &'static str, clear: bool, window: &Window, cx: &App) -> Div {
+    let t = tokens(cx);
+    let focused = state.focus_handle(cx).contains_focused(window, cx);
+    div()
+        .flex()
+        .items_center()
+        .h(dp(40.0))
+        // With what the library leaves inside, the text stands as in a text field.
+        .px(dp(4.0))
+        .rounded(px(10.0))
+        .border_1()
+        .border_color(t.border_strong)
+        .bg(t.button)
+        .shadow(typing(focused, cx))
+        .child(
+            DatePicker::new(state)
+                .appearance(false)
+                .placeholder("Not known")
+                .cleanable(clear)
+                .accessibility_label(name),
+        )
+}
+
+/// One of several answers, in a [`gpui_kit::component::radio::RadioGroup`] without
+/// a gap of its own.
+pub fn answer_option(id: impl Into<ElementId>, words: impl Into<SharedString>) -> Radio {
+    let words: SharedString = words.into();
+    Radio::new(id).label(words).text_size(dp(15.0)).min_h(dp(34.0)).items_center()
 }
 
 /// A labelled control with help below it, or the error that replaces the help.

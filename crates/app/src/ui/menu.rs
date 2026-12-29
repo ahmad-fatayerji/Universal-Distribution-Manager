@@ -48,7 +48,6 @@ impl MenuRow {
         self
     }
 
-    #[allow(dead_code)] // For the pages that are built on the folder next.
     pub fn second(mut self, line: impl Into<SharedString>) -> Self {
         self.second = Some(line.into());
         self
@@ -60,7 +59,6 @@ impl MenuRow {
         self
     }
 
-    #[allow(dead_code)] // For the pages that are built on the folder next.
     pub fn off(mut self, off: bool) -> Self {
         self.off = off;
         self

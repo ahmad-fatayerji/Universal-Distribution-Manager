@@ -14,6 +14,12 @@ pub fn moves_kept_versions(job: &JobInfo) -> bool {
     job.kind == JobKind::CleanUp && job.subject == MOVING
 }
 
+/// Who gets something from here, which is forgotten with the next start.
+pub fn who_gets(job: &JobInfo) -> &str {
+    let name = job.person.as_ref().map(|who| who.name.as_str());
+    name.filter(|name| !name.is_empty()).unwrap_or("Someone")
+}
+
 /// What a job does, with its subject: "Checking the files of Hollow Reach".
 pub fn job_title(job: &JobInfo) -> String {
     let what = &job.subject;
@@ -21,8 +27,8 @@ pub fn job_title(job: &JobInfo) -> String {
         JobKind::Scan => format!("Reading the files of {what}"),
         JobKind::Check => format!("Checking the files of {what}"),
         JobKind::Preview => format!("Comparing versions of {what}"),
-        JobKind::Download => format!("Downloading {what}"),
-        JobKind::Upload => format!("Sending {what}"),
+        JobKind::Download => format!("Getting {what}"),
+        JobKind::Upload => format!("{} is getting {what}", who_gets(job)),
         JobKind::InstallPatch => format!("Installing a patch for {what}"),
         JobKind::SwitchVersion => format!("Changing the version of {what}"),
         JobKind::SwitchProfile => format!("Changing the add-ons of {what}"),
@@ -53,13 +59,21 @@ pub fn phase_label(phase: Phase) -> &'static str {
     }
 }
 
-/// What a job is doing, in the words that stand beside a seam: "0.6 of 1.9 GB,
-/// 4 minutes left", "Reading files, 12 of 48 GB", or only the step.
-#[allow(dead_code)] // For the pages that are built on the folder next.
-pub fn progress_line(job: &JobInfo) -> String {
-    let (live, paused) = match &job.state {
-        JobState::Running(live) => (live, false),
-        JobState::Paused(live) => (live, true),
+/// "4 minutes left"
+pub fn time_left(seconds: u64) -> String {
+    let left = match seconds.div_ceil(60) {
+        0 | 1 => "less than a minute".to_string(),
+        minutes if minutes < 60 => format!("{minutes} minutes"),
+        _ => format::duration(seconds),
+    };
+    format!("{left} left")
+}
+
+/// The step a job is at and how much of that is done: "0.6 of 1.9 GB", "Reading
+/// files, 12 of 48 GB", or only the step.
+pub fn done_line(job: &JobInfo) -> String {
+    let live = match &job.state {
+        JobState::Running(live) | JobState::Paused(live) => live,
         JobState::Queued => return "Waiting".into(),
         _ => return String::new(),
     };
@@ -73,20 +87,22 @@ pub fn progress_line(job: &JobInfo) -> String {
             _ => format!("{done} of {total}"),
         }
     });
-    let mut line = match (amounts, phase) {
+    match (amounts, phase) {
         (Some(amounts), Phase::Scanning) => format!("{}, {amounts}", phase_label(phase)),
         (Some(amounts), _) => amounts,
         (None, _) => step_label(job.kind, phase).to_string(),
-    };
-    if let Some(seconds) = live.seconds_left.filter(|_| !paused) {
-        let left = match seconds.div_ceil(60) {
-            0 | 1 => "less than a minute".to_string(),
-            minutes if minutes < 60 => format!("{minutes} minutes"),
-            _ => format::duration(seconds),
-        };
-        line.push_str(&format!(", {left} left"));
     }
-    line
+}
+
+/// The same with the time that is left, as it stands beside a seam: "0.6 of
+/// 1.9 GB, 4 minutes left".
+#[allow(dead_code)] // For the pages that are built on the folder next.
+pub fn progress_line(job: &JobInfo) -> String {
+    let left = match &job.state {
+        JobState::Running(live) => live.seconds_left.map(time_left),
+        _ => None,
+    };
+    [Some(done_line(job)), left].into_iter().flatten().collect::<Vec<_>>().join(", ")
 }
 
 /// A thin progress bar; without a fraction it shows an empty track.
@@ -127,10 +143,10 @@ impl RenderOnce for JobProgressBar {
     }
 }
 
-/// The step a job is at. Data that moves is sent or received, as its kind says.
+/// The step a job is at. What somebody else gets is not downloaded here.
 pub fn step_label(kind: JobKind, phase: Phase) -> &'static str {
     match (kind, phase) {
-        (JobKind::Upload | JobKind::Share, Phase::Downloading) => "Sending",
+        (JobKind::Upload | JobKind::Share, Phase::Downloading) => "On its way",
         _ => phase_label(phase),
     }
 }
@@ -165,7 +181,7 @@ fn damage(report: &CheckReport) -> String {
 /// What it means that a job was cancelled.
 pub fn cancelled_words(kind: JobKind) -> &'static str {
     match kind {
-        JobKind::Upload | JobKind::Share => "Sending has stopped. Your files stay as they are.",
+        JobKind::Upload | JobKind::Share => "Your files stay as they are.",
         JobKind::Recovery => "The update is still unfinished. You can choose again at any time.",
         _ => "Nothing was changed.",
     }
@@ -184,8 +200,8 @@ pub fn finished_news(job: &JobInfo) -> Option<(String, bool)> {
         (JobKind::Check, _) => format!("All files of {what} are as expected"),
         (JobKind::Scan, JobOutcome::Scanned { changed: false, .. }) => format!("Nothing has changed in {what}"),
         (JobKind::Scan, _) => format!("Read the files of {what}"),
-        (JobKind::Download, _) => format!("Downloaded {what}"),
-        (JobKind::Upload, _) => format!("Sent {what}"),
+        (JobKind::Download, _) => format!("Got {what}"),
+        (JobKind::Upload, _) => format!("{} got {what}", who_gets(job)),
         (JobKind::InstallPatch, _) => format!("Installed the patch for {what}"),
         (JobKind::SwitchVersion, _) => format!("Changed the version of {what}"),
         (JobKind::SwitchProfile, _) => format!("Changed the add-ons of {what}"),
