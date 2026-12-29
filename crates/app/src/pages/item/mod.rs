@@ -1,10 +1,11 @@
-//! A folder's page: its header, at most one notice, and *Versions*, *Add-ons* or
-//! *Files*, each in its own module.
+//! A folder's page: the tab with its name and commands, the folder, and *Versions*,
+//! *Add-ons* or *Files* in it, each in its own module.
 
 mod files;
 mod header;
 mod keep;
 mod notice;
+mod pieces;
 mod profiles;
 #[cfg(test)]
 mod tests;
@@ -19,34 +20,49 @@ use std::sync::Arc;
 use gpui_kit::assets::IconName as Icons;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::input::InputState;
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use udm_api::{CollectionId, ItemDetail, LibraryItem, PackageInfo};
 
+use self::pieces::Work;
 use self::profiles::ProfilesTab;
 use self::versions::VersionsTab;
-use crate::nav::{self, ItemTab, Place};
+use crate::nav::{self, ItemTab};
 use crate::store::{Loadable, Loaded, StoreEvent};
-use crate::theme::{CONTENT_WIDTH, dp, page_padding, tokens, window_size};
-use crate::ui::{
-    ButtonExt as _, EmptyState, ErrorNotice, Segmented, SkeletonRows, assume_heights, long_page, page_body,
-};
+use crate::theme::{dp, tokens};
+use crate::ui::folder::FolderSurface;
+use crate::ui::page::{Foot, PageFrame};
+use crate::ui::room::Room;
+use crate::ui::{ButtonExt as _, EmptyState, ErrorNotice, SkeletonRows, ghost_in_folder, page_body};
 
 /// The item with its versions, profiles and sharing. Loaded once for the page
-/// and shared by its tabs; it reloads by itself when any of it changes. Behind an
+/// and shared by its parts; it reloads by itself when any of it changes. Behind an
 /// `Arc`, so that drawing and sorting copy none of it.
 type Detail = Entity<Loaded<Arc<ItemDetail>>>;
 
-/// The stored add-ons, shared by the tabs in the same way.
+/// The stored add-ons, shared by the parts in the same way.
 type Packages = Entity<Loaded<Arc<Vec<PackageInfo>>>>;
 
-/// What *Add-ons* and *Files* hand to the folder page, which puts the tab, the
-/// choice of parts and the folder's frame around it.
-#[allow(dead_code)] // For the parts once they are rebuilt.
+/// What *Add-ons* and *Files* put into the folder page: what stands in the folder,
+/// which scrolls by itself, and the foot while there is something to be done.
 pub(crate) struct Part {
     pub body: AnyElement,
-    pub foot: Option<crate::ui::page::Foot>,
+    pub foot: Option<Foot>,
 }
+
+/// A part of the folder page other than *Versions*. A part that has no
+/// [`Self::part`] of its own stands in the folder as the view it is, scrolled by
+/// the page.
+pub(crate) trait FolderPart: Render + Sized {
+    fn part(&mut self, _: &Room, _: &mut Window, cx: &mut Context<Self>) -> Part {
+        let scroll = ScrollHandle::new();
+        let view = cx.entity();
+        Part { body: page_body("folder-part", &scroll, view).into_any_element(), foot: None }
+    }
+}
+
+// Until the two parts are rebuilt, each as its own `impl` in its own module.
+impl FolderPart for files::FilesTab {}
+impl FolderPart for ProfilesTab {}
 
 /// What a tab shows instead of its content while its data is not there.
 fn waiting<T: Send + 'static>(id: &'static str, data: &Entity<Loaded<T>>, cx: &App) -> Option<AnyElement> {
@@ -62,24 +78,20 @@ fn waiting<T: Send + 'static>(id: &'static str, data: &Entity<Loaded<T>>, cx: &A
     }
 }
 
-/// What a part of the folder has ready to be done, at the bottom of the page and
-/// in line with the column above it, wherever that is scrolled to.
-fn bottom_bar(name: String, content: Div, window: &Window, cx: &App) -> Stateful<Div> {
+/// What a part of the folder has ready to be done, at the bottom of the folder.
+fn bottom_bar(name: String, content: Div, _: &Window, cx: &App) -> Stateful<Div> {
     let t = tokens(cx);
-    let padding = page_padding(window);
     div()
         .id("bottom-bar")
         .role(Role::Group)
         .aria_label(name)
         .flex_none()
         .w_full()
-        .bg(t.surface_raised)
         .border_t_1()
         .border_color(t.border)
         .py(dp(8.0))
-        .flex()
-        .justify_center()
-        .child(content.w_full().max_w(dp(CONTENT_WIDTH + 2.0 * padding)).px(dp(padding)))
+        .px(dp(20.0))
+        .child(content)
 }
 
 /// Whether the library knows something newer about the item than its details.
@@ -91,26 +103,34 @@ fn is_outdated(detail: &LibraryItem, library: &LibraryItem) -> bool {
         || detail.name != library.name
 }
 
+/// The folder for a room, which the frame decides.
+type Surface = Box<dyn FnOnce(Room) -> FolderSurface>;
+
+enum PartView {
+    Addons(Entity<ProfilesTab>),
+    Files(Entity<files::FilesTab>),
+}
+
 pub struct ItemPage {
     id: CollectionId,
     tab: ItemTab,
     detail: Detail,
     packages: Packages,
-    /// Made when first shown, then kept, each with its own scroll position. The
-    /// versions are a long list and part of the page itself.
-    tabs: [Option<AnyView>; ItemTab::ALL.len()],
+    /// Made when first shown, then kept, each with its own scroll position.
     versions: Option<(Entity<VersionsTab>, Subscription)>,
-    /// The add-ons, which are among `tabs` too, for the bar that they raise.
     addons: Option<(Entity<ProfilesTab>, Subscription)>,
-    scrolls: [ScrollHandle; ItemTab::ALL.len()],
-    /// Of the control that chooses the part, which is drawn by each part.
+    files: Option<(Entity<files::FilesTab>, Subscription)>,
+    /// Of the control that chooses the part.
     parts: FocusHandle,
+    /// The page itself, which has the focus while nothing on it has.
+    resting: FocusHandle,
+    scroll: ScrollHandle,
     /// The name field while the folder is being renamed.
     rename: Option<(Entity<InputState>, Subscription)>,
     /// An open file or folder picker.
     picking: Option<Task<()>>,
-    /// Of the page. Known once it is drawn.
-    width: Option<Pixels>,
+    /// Getting a version, going back and the like.
+    work: Work,
     _subscriptions: [Subscription; 3],
 }
 
@@ -132,18 +152,20 @@ impl ItemPage {
             move |event| matches!(event, StoreEvent::Item(changed) if *changed == id),
         );
         let _subscriptions = [
-            cx.subscribe(&store, |page, store, event: &StoreEvent, cx| {
+            cx.subscribe_in(&store, window, |page, store, event: &StoreEvent, _, cx| {
                 match event {
-                    // The header says how far the running job is.
                     StoreEvent::Job(job) => {
                         if store.read(cx).job(*job).is_some_and(|job| job.collection == Some(page.id)) {
                             cx.notify();
                         }
                         return;
                     }
-                    // What a check found is in the notice.
-                    // And *Share* is there for those who share.
-                    StoreEvent::Jobs | StoreEvent::Settings => return cx.notify(),
+                    StoreEvent::JobFinished(job) => {
+                        page.work.finished(page.id, &job.id, cx);
+                        return cx.notify();
+                    }
+                    // What is shown of friends, what a check found.
+                    StoreEvent::Jobs | StoreEvent::Settings | StoreEvent::People => return cx.notify(),
                     StoreEvent::Library => {}
                     _ => return,
                 }
@@ -160,8 +182,12 @@ impl ItemPage {
                 }
                 cx.notify();
             }),
-            // The header and the notice are made from these.
-            cx.observe(&detail, |_, _, cx| cx.notify()),
+            cx.observe(&detail, |page, detail, cx| {
+                if let Some(data) = detail.read(cx).ready() {
+                    page.work.known(data);
+                }
+                cx.notify();
+            }),
             cx.observe(&packages, |_, _, cx| cx.notify()),
         ];
         let mut page = Self {
@@ -169,14 +195,15 @@ impl ItemPage {
             tab,
             detail,
             packages,
-            tabs: Default::default(),
             versions: None,
             addons: None,
-            scrolls: Default::default(),
+            files: None,
             parts: cx.focus_handle(),
+            resting: cx.focus_handle(),
+            scroll: ScrollHandle::new(),
             rename: None,
             picking: None,
-            width: None,
+            work: Work::default(),
             _subscriptions,
         };
         page.show(tab, window, cx);
@@ -187,155 +214,151 @@ impl ItemPage {
     pub fn show(&mut self, tab: ItemTab, window: &mut Window, cx: &mut Context<Self>) {
         self.tab = tab;
         let (id, detail, packages) = (self.id, self.detail.clone(), self.packages.clone());
-        let scroll = self.scrolls[tab as usize].clone();
-        if tab == ItemTab::Versions {
-            if self.versions.is_none() {
-                let versions = cx.new(|cx| VersionsTab::new(id, detail, cx));
+        match tab {
+            ItemTab::Versions if self.versions.is_none() => {
+                let page = cx.weak_entity();
+                let versions = cx.new(|cx| VersionsTab::new(id, detail, page, cx));
                 let changed = cx.observe(&versions, |_, _, cx| cx.notify());
                 self.versions = Some((versions, changed));
             }
-        } else if self.tabs[tab as usize].is_none() {
-            self.tabs[tab as usize] = match tab {
-                ItemTab::Profiles => {
-                    let addons = cx.new(|cx| ProfilesTab::new(id, detail, packages, scroll, cx));
-                    let changed = cx.observe(&addons, |_, _, cx| cx.notify());
-                    self.addons = Some((addons.clone(), changed));
-                    Some(addons.into())
-                }
-                ItemTab::Files => Some(cx.new(|cx| files::FilesTab::new(id, detail, window, cx)).into()),
-                ItemTab::Versions => None,
-            };
+            ItemTab::Profiles if self.addons.is_none() => {
+                let scroll = self.scroll.clone();
+                let addons = cx.new(|cx| ProfilesTab::new(id, detail, packages, scroll, cx));
+                let changed = cx.observe(&addons, |_, _, cx| cx.notify());
+                self.addons = Some((addons, changed));
+            }
+            ItemTab::Files if self.files.is_none() => {
+                let files = cx.new(|cx| files::FilesTab::new(id, detail, window, cx));
+                let changed = cx.observe(&files, |_, _, cx| cx.notify());
+                self.files = Some((files, changed));
+            }
+            _ => {}
         }
         cx.notify();
     }
 
-    fn parts(&self) -> Segmented {
-        let (id, parts) = (self.id, self.parts.clone());
-        Segmented::new("folder-parts", ItemTab::ALL.map(ItemTab::label), self.tab as usize, move |at, window, cx| {
-            if let Some(tab) = ItemTab::ALL.get(at) {
-                nav::go(Place::Folder { id, tab: *tab }, window, cx);
-                // Opening a place puts the focus on the page, and this is only
-                // another part of it. Deferred, as opening is.
-                let parts = parts.clone();
-                window.defer(cx, move |window, cx| parts.focus(window, cx));
+    /// The page is left: what was only told until now is gone.
+    pub fn left(&mut self) {
+        self.work.forget_results();
+        self.rename = None;
+    }
+
+    fn part_view(&self) -> Option<PartView> {
+        match self.tab {
+            ItemTab::Versions => None,
+            ItemTab::Profiles => self.addons.as_ref().map(|(view, _)| PartView::Addons(view.clone())),
+            ItemTab::Files => self.files.as_ref().map(|(view, _)| PartView::Files(view.clone())),
+        }
+    }
+
+    /// The page of a folder that is not in the library, or not yet read.
+    fn absent(&mut self, cx: &mut Context<Self>) -> PageFrame {
+        let store = crate::app::store(cx);
+        let content = match store.read(cx).library() {
+            Loadable::Loading => SkeletonRows::new(3).into_any_element(),
+            Loadable::Failed(failure) => {
+                let retry = store.clone();
+                ErrorNotice::new("item-error", failure.clone())
+                    .on_retry(move |_, cx| retry.update(cx, |store, cx| store.reload(cx)))
+                    .into_any_element()
             }
-        })
-        .track_focus(&self.parts)
-    }
-
-    /// Everything above the content of the open part.
-    fn top(&mut self, item: Option<&LibraryItem>, cx: &mut Context<Self>) -> Div {
-        let top = div().flex().flex_col().gap(dp(16.0));
-        let Some(item) = item else { return top };
-        let notice = self.detail.read(cx).ready().and_then(|data| {
-            let packages = self.packages.read(cx).ready().map_or(&[][..], |packages| packages.as_slice());
-            notice::notice(data, packages, self.tab, cx)
-        });
-        top.child(self.header(item, cx)).children(notice).child(self.parts())
-    }
-
-    /// A line of the page while the versions are open: the top, then the list.
-    fn version_line(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        if at == 0 {
-            let item = crate::app::store(cx).read(cx).item(self.id).cloned();
-            return self.top(item.as_ref(), cx).into_any_element();
-        }
-        match &self.versions {
-            Some((versions, _)) => versions.update(cx, |versions, cx| versions.line(at - 1, window, cx)),
-            None => Empty.into_any_element(),
-        }
-    }
-
-    /// The versions, and the bar that rises while two of them are ticked.
-    fn versions_page(&self, versions: Entity<VersionsTab>, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let room = match self.width {
-            Some(width) => width / dp(1.).to_pixels(window.rem_size()),
-            None => window_size(window).0,
+            Loadable::Ready(_) => EmptyState::new(
+                Icons::FolderSearch,
+                "This folder is no longer in your library",
+                "It was removed from the library. Its files were not touched.",
+            )
+            .action(Button::new("leave-folder").caption("Back").on_click(|_, window, cx| nav::back(window, cx)))
+            .into_any_element(),
         };
-        let room = (room - 2.0 * page_padding(window)).min(CONTENT_WIDTH);
-        versions.update(cx, |versions, _| {
-            if versions.width != room {
-                versions.width = room;
-                versions.list().remeasure();
-            }
-        });
-        let list = versions.read(cx).list().clone();
-        let bar = versions.update(cx, |versions, cx| versions.bar(window, cx));
-        let (page, known) = (cx.weak_entity(), self.width);
-        let (ticked, drawn) = (versions.clone(), list.clone());
-        div()
-            .on_children_prepainted(move |children, _, cx| {
-                let now = children.first().map(|list| list.size.width);
-                if now != known {
-                    let (page, drawn) = (page.clone(), drawn.clone());
-                    // Nothing can be redrawn while it is being drawn.
-                    cx.defer(move |cx| {
-                        let _ = page.update(cx, |page, cx| {
-                            page.width = now;
-                            assume_heights(&drawn);
-                            cx.notify();
-                        });
-                    });
-                }
-            })
-            .on_key_down(move |event: &KeyDownEvent, _, cx| {
-                if event.keystroke.key == "escape" && bar_is_up(&ticked, cx) {
-                    cx.stop_propagation();
-                    ticked.update(cx, |versions, cx| versions.clear_ticks(cx));
-                }
-            })
-            .size_full()
-            .flex()
-            .flex_col()
-            .child(div().flex_1().min_h_0().child(long_page("item", &list, cx.processor(Self::version_line))))
-            .children(bar)
-            .into_any_element()
+        PageFrame::new("item", "Folder", move |room| {
+            let body = div().size_full().flex().flex_col().justify_center().px(dp(room.pad)).child(content);
+            FolderSurface::new("folder", room).whole(body)
+        })
     }
-}
-
-fn bar_is_up(versions: &Entity<VersionsTab>, cx: &App) -> bool {
-    versions.read(cx).has_pair()
 }
 
 impl Render for ItemPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let store = crate::app::store(cx);
-        let item = store.read(cx).item(self.id).cloned();
-        if let (Some(_), ItemTab::Versions, Some((versions, _))) = (&item, self.tab, &self.versions) {
-            return self.versions_page(versions.clone(), window, cx);
-        }
-        let content = match (&item, store.read(cx).library()) {
-            (Some(_), _) => self.tabs[self.tab as usize].clone().map(IntoElement::into_any_element),
-            (None, Loadable::Loading) => Some(SkeletonRows::new(3).into_any_element()),
-            (None, Loadable::Failed(failure)) => {
-                let retry = store.clone();
-                Some(
-                    ErrorNotice::new("item-error", failure.clone())
-                        .on_retry(move |_, cx| retry.update(cx, |store, cx| store.reload(cx)))
-                        .into_any_element(),
-                )
+        let Some(item) = crate::app::store(cx).read(cx).item(self.id).cloned() else {
+            return self.absent(cx).focus(&self.resting).into_any_element();
+        };
+        let room = Room::of(window);
+        let commands = self.commands(&item, &room, window, cx);
+        let renaming = self.rename.is_some();
+        let field = renaming.then(|| self.rename_field(cx));
+        let id = self.id;
+        let path = item.path.display().to_string();
+
+        let (surface, below, foot): (Surface, Option<AnyElement>, Option<Foot>) = match self.part_view() {
+            None => {
+                let (surface, below) = self.versions_page(&item, &room, cx);
+                (surface, below, None)
             }
-            (None, Loadable::Ready(_)) => Some(
-                EmptyState::new(
-                    Icons::FolderSearch,
-                    "This folder is no longer in your library",
-                    "It was removed from the library. Its files were not touched.",
-                )
-                .action(Button::new("leave-folder").caption("Back").on_click(|_, window, cx| nav::back(window, cx)))
-                .into_any_element(),
-            ),
+            Some(view) => {
+                let part = match view {
+                    PartView::Addons(view) => view.update(cx, |view, cx| view.part(&room, window, cx)),
+                    PartView::Files(view) => view.update(cx, |view, cx| view.part(&room, window, cx)),
+                };
+                let notice = self.detail.read(cx).ready().and_then(|data| {
+                    let packages = self.packages.read(cx).ready().map_or(&[][..], |packages| packages.as_slice());
+                    notice::notice(data, packages, self.tab, cx)
+                });
+                let bar = match (&self.addons, self.tab) {
+                    (Some((addons, _)), ItemTab::Profiles) => addons.read(cx).bar(window, cx),
+                    _ => None,
+                };
+                let tab = self.tab;
+                let body = part.body;
+                let surface = move |room: Room| {
+                    let pad = dp(room.pad);
+                    let body = div()
+                        .size_full()
+                        .flex()
+                        .flex_col()
+                        .py(dp(12.0))
+                        .children(notice.map(|notice| div().flex_none().px(pad).pb(dp(8.0)).child(notice)))
+                        .child(div().flex_1().min_h_0().child(body))
+                        .children(bar);
+                    FolderSurface::new("folder", room).part(("part", tab as usize)).whole(body)
+                };
+                let surface: Surface = Box::new(surface);
+                (surface, None, part.foot)
+            }
         };
-        let body = self.top(item.as_ref(), cx).when_some(content, |body, content| body.child(content));
-        let bar = match &self.addons {
-            Some((addons, _)) if item.is_some() && self.tab == ItemTab::Profiles => addons.read(cx).bar(window, cx),
-            _ => None,
-        };
+
+        let mut frame = PageFrame::new("item", item.name.clone(), surface)
+            .second(path)
+            .switcher(Some(id))
+            .commands(commands)
+            .focus(&self.resting);
+        if let Some(field) = field {
+            frame = frame.name_field(field);
+        }
+        if let Some(below) = below {
+            frame = frame.below(below);
+        }
+        if let Some(foot) = foot {
+            frame = frame.foot(foot);
+        }
+        let page = cx.weak_entity();
         div()
             .size_full()
-            .flex()
-            .flex_col()
-            .child(div().flex_1().min_h_0().child(page_body("item", &self.scrolls[self.tab as usize], body)))
-            .children(bar)
+            .relative()
+            .on_key_down(move |event: &KeyDownEvent, _, cx| {
+                if event.keystroke.key == "escape" {
+                    let _ = page.update(cx, |page, cx| {
+                        if page.close_details(cx) {
+                            cx.stop_propagation();
+                        }
+                    });
+                }
+            })
+            .child(frame)
             .into_any_element()
     }
+}
+
+/// A whole folder with nothing to say but the faint logo.
+fn faint_logo(cx: &App) -> Div {
+    div().absolute().inset(dp(14.0)).overflow_hidden().child(ghost_in_folder(cx))
 }

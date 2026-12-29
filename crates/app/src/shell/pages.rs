@@ -213,8 +213,11 @@ impl Pages {
 
     /// The page shown is left: its focus is kept, and a page whose work has come
     /// to its result starts anew the next time.
-    fn leave(&mut self, focus: Option<FocusHandle>, cx: &App) {
+    fn leave(&mut self, focus: Option<FocusHandle>, cx: &mut App) {
         let Some(at) = self.at(self.shown) else { return };
+        if let View::Folder(folder) = &self.kept[at].view {
+            folder.clone().update(cx, |folder, _| folder.left());
+        }
         if self.kept[at].view.work(cx) == Some(false) {
             self.kept.remove(at);
         } else {

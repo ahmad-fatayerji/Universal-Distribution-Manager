@@ -351,7 +351,8 @@ async fn frame_times_with_thousands_of_folders(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 async fn details_that_open_at_the_end_of_a_page_come_into_view(cx: &mut TestAppContext) {
-    let app = App::open(cx, 620.0).await;
+    // The list has what the folder above it leaves.
+    let app = App::open(cx, 900.0).await;
     let (id, _) = app.version("V1.3.9");
     app.go(cx, Place::Folder { id, tab: ItemTab::Versions });
     // A row is named by its version, date and what it takes.

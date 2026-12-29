@@ -60,22 +60,32 @@ async fn a_folder_is_renamed_in_place_and_escape_keeps_the_old_name(cx: &mut Tes
 
 #[gpui_kit::test]
 async fn the_notice_offers_what_others_have_and_sharing_stays_beside_it(cx: &mut TestAppContext) {
-    let (app, _) = open(cx, 4, ItemTab::Versions).await;
+    let (app, id) = open(cx, 4, ItemTab::Versions).await;
     assert!(!app.is_disabled(cx, "Share this folder"));
-    app.click(cx, "Get it: Sam's colour-graded copy");
+    // Who has it is offline, so there is nothing to press yet.
+    assert!(!app.shows(cx, "Get Sam's colour-graded copy"));
+    app.backend.edit_versions(id, |versions| {
+        versions.iter_mut().flat_map(|version| &mut version.peers).for_each(|peer| {
+            peer.presence = udm_api::Presence::Direct;
+        });
+    });
+    cx.run_until_parked();
+    app.click(cx, "Get Sam's colour-graded copy");
+    app.backend.advance(1.0);
+    cx.run_until_parked();
     assert!(app.has_dialog(cx));
 }
 
 #[gpui_kit::test]
 async fn only_the_most_urgent_notice_is_shown(cx: &mut TestAppContext) {
-    // An add-on was switched off and others have something: one is said.
+    // An add-on was switched off and others have something: each is said once, in
+    // its own piece.
     let (app, id) = open(cx, 0, ItemTab::Versions).await;
-    let offered = |app: &App, cx: &mut TestAppContext| {
-        // Once in the notice and once in the row of the version.
-        app.act(cx, |window, _| window.find_all_by_label("Get it: V1.4.2").len())
-    };
-    assert_eq!(offered(&app, cx), 2);
-    assert!(!app.shows(cx, "Review add-ons"));
+    let offered =
+        |app: &App, cx: &mut TestAppContext| app.act(cx, |window, _| window.find_all_by_label("Get V1.4.2").len());
+    assert_eq!(offered(&app, cx), 1);
+    assert!(!app.shows(cx, "Get it: V1.4.2"), "not again among the other versions");
+    assert!(app.shows(cx, "Review add-ons"));
     // The other parts of the folder are not about versions.
     app.go(cx, Place::Folder { id, tab: ItemTab::Files });
     assert_eq!(offered(&app, cx), 0);
@@ -105,6 +115,12 @@ async fn an_offered_version_is_announced_with_a_way_to_it(cx: &mut TestAppContex
 async fn changed_files_can_be_recorded_or_put_back(cx: &mut TestAppContext) {
     let (app, id) = open(cx, 1, ItemTab::Versions).await;
     let before = app.backend.versions(id).expect("versions").len();
+    // A launcher's folder offers *Restore* only once the version is kept here.
+    assert!(!app.shows(cx, "Restore files"));
+    app.backend.edit_versions(id, |versions| {
+        versions.iter_mut().filter(|version| version.is_current).for_each(|version| version.kept_bytes = 1);
+    });
+    cx.run_until_parked();
     app.click(cx, "Restore files");
     assert!(app.has_dialog(cx), "shows first what is put back");
     app.press(cx, "escape");
@@ -116,17 +132,22 @@ async fn changed_files_can_be_recorded_or_put_back(cx: &mut TestAppContext) {
     assert!(!app.shows(cx, "Restore files"));
 }
 
-/// The rows of the sample folder.
-const NEWEST: &str = "V1.4.2, Released December 28, 2026, 1.9 GB";
-const INSTALLED: &str = "V1.4.1, Released November 30, 2026, Installed";
+/// The two versions of the sample folder that stand in it, and one below.
+const NEWEST: &str = "Details of V1.4.2";
+const INSTALLED: &str = "Details of V1.4.1";
+const DECEMBER: &str = "December Update, Released December 20, 2026, 3.4 GB from Alex";
+const OLDER: &str = "V1.4.0, Released October 14, 2026, On this PC";
+const OLDEST: &str = "V1.3.9, Release date disputed, On this PC";
 
 #[gpui_kit::test]
 async fn a_version_opens_its_details_and_offers_the_right_direction(cx: &mut TestAppContext) {
     let (app, _) = open(cx, 0, ItemTab::Versions).await;
-    assert!(app.shows(cx, "Get it: V1.4.2"));
+    assert!(app.shows(cx, "Get V1.4.2"));
     assert!(app.shows(cx, "Go back: V1.4.0"));
     assert!(!app.shows(cx, "Go back: V1.4.1"), "the installed one");
-    assert!(app.top_of(cx, NEWEST) < app.top_of(cx, INSTALLED), "latest release first");
+    assert!(!app.shows(cx, "Get it: V1.4.2"), "it stands in the folder");
+    assert!(app.top_of(cx, NEWEST) < app.top_of(cx, OLDER), "the folder, then the others");
+    assert!(app.top_of(cx, OLDER) < app.top_of(cx, OLDEST), "latest release first");
     let edit = "Edit version information: V1.4.2";
     assert!(!app.shows(cx, edit));
     app.click(cx, NEWEST);
@@ -138,23 +159,13 @@ async fn a_version_opens_its_details_and_offers_the_right_direction(cx: &mut Tes
 }
 
 #[gpui_kit::test]
-async fn two_ticked_versions_make_a_patch_from_the_older_one(cx: &mut TestAppContext) {
+async fn a_patch_from_a_row_goes_from_the_older_one(cx: &mut TestAppContext) {
     let (app, id) = open(cx, 0, ItemTab::Versions).await;
     let build = |title: &str| {
         let versions = app.backend.versions(id).expect("versions");
         versions.iter().find(|v| v.title() == title).expect("known").build
     };
-    let create = "Create patch between the ticked versions";
-    app.click(cx, "Pick for a patch: V1.4.1");
-    assert!(!app.shows(cx, create), "one is not enough");
-    app.click(cx, "Pick for a patch: V1.4.0");
-    app.press(cx, "escape");
-    assert!(!app.shows(cx, create), "Escape clears the ticks");
-
-    // Ticked newer first; the order is known, so it is turned round.
-    app.click(cx, "Pick for a patch: V1.4.1");
-    app.click(cx, "Pick for a patch: V1.4.0");
-    app.click(cx, create);
+    app.click(cx, "Create patch: V1.4.0");
     let sides = PatchSides {
         from: Some(PatchBase::KnownVersion { item: id, build: build("V1.4.0") }),
         to: Some(PatchTarget::KnownVersion { item: id, build: build("V1.4.1") }),
@@ -163,26 +174,40 @@ async fn two_ticked_versions_make_a_patch_from_the_older_one(cx: &mut TestAppCon
 }
 
 #[gpui_kit::test]
-async fn a_patch_needs_the_files_of_both_versions_here(cx: &mut TestAppContext) {
+async fn a_patch_needs_the_files_of_the_version_here(cx: &mut TestAppContext) {
     let (app, _) = open(cx, 0, ItemTab::Versions).await;
-    app.click(cx, "Pick for a patch: V1.4.1");
-    app.click(cx, "Pick for a patch: V1.4.2");
-    assert!(app.is_disabled(cx, "Create patch between the ticked versions"));
+    assert!(app.shows(cx, "Create patch: V1.4.0"));
+    assert!(!app.shows(cx, "Create patch: V1.4.2"));
+    assert!(!app.shows(cx, "Create patch: December Update"));
 }
 
 #[gpui_kit::test]
 async fn the_list_is_worked_with_the_keyboard(cx: &mut TestAppContext) {
     let (app, _) = open(cx, 0, ItemTab::Versions).await;
-    app.tab_to(cx, NEWEST);
-    app.press(cx, "enter");
-    assert!(app.shows(cx, "Edit version information: V1.4.2"));
-    app.press(cx, "enter");
-    assert!(!app.shows(cx, "Edit version information: V1.4.2"));
-    app.press(cx, "space");
-    assert!(!app.shows(cx, "Edit version information: V1.4.2"), "Space only ticks");
+    let edit = |title: &str| format!("Edit version information: {title}");
+    app.tab_to(cx, DECEMBER);
     app.press(cx, "down");
+    assert!(app.has_focus(cx, OLDER), "down goes to the next row");
+    app.press(cx, "enter");
+    assert!(app.shows(cx, &edit("V1.4.0")));
+    app.press(cx, "enter");
+    assert!(!app.shows(cx, &edit("V1.4.0")));
     app.press(cx, "space");
-    assert!(app.shows(cx, "Create patch between the ticked versions"));
+    assert!(app.shows(cx, &edit("V1.4.0")));
+    app.press(cx, "escape");
+    assert!(!app.shows(cx, &edit("V1.4.0")), "Escape closes the details");
+    app.press(cx, "down");
+    app.press(cx, "enter");
+    assert!(app.shows(cx, &edit("V1.3.9")));
+}
+
+#[gpui_kit::test]
+async fn what_stands_in_the_folder_opens_its_details_too(cx: &mut TestAppContext) {
+    let (app, _) = open(cx, 0, ItemTab::Versions).await;
+    app.click(cx, INSTALLED);
+    assert!(app.shows(cx, "Edit version information: V1.4.1"));
+    app.press(cx, "escape");
+    assert!(!app.shows(cx, "Edit version information: V1.4.1"));
 }
 
 #[gpui_kit::test]
@@ -212,25 +237,20 @@ async fn the_keyboard_reaches_the_end_of_a_history_of_a_hundred_versions(cx: &mu
     };
     let drawn = rows(&app, cx);
     assert!(drawn.first() == Some(&1) && drawn.len() < 40, "only what is near is drawn: {drawn:?}");
-    app.press(cx, "tab");
-    for _ in 0..40 {
-        if app.has_focus(cx, "Winter refresh, Released September 29, 2026, Installed") {
-            break;
-        }
-        app.press(cx, "tab");
-    }
+    let day = app.backend.versions(id).expect("versions");
+    let first = day.iter().find(|version| version.build == BuildId([1; 32])).expect("made");
+    let first = format!("Kit 1, {}, On this PC", crate::pages::item::date_line(first, &day));
+    app.tab_to(cx, &first);
     for _ in 0..99 {
         app.press(cx, "down");
     }
     let last = app.find(cx, "Go back: Kit 99").expect("the last one is drawn");
     assert!(last.visible() && last.bounds().bottom() <= px(560.0), "and in view: {:?}", last.bounds());
-    // One of the first and the last make a patch, whatever lies between them.
-    app.press(cx, "space");
-    app.press(cx, "up");
-    app.press(cx, "space");
-    app.click(cx, "Create patch between the ticked versions");
+    // The last one and the installed one make a patch.
+    app.click(cx, "Create patch: Kit 99");
     let from = Some(PatchBase::KnownVersion { item: id, build: BuildId([99; 32]) });
-    let to = Some(PatchTarget::KnownVersion { item: id, build: BuildId([98; 32]) });
+    let installed = app.backend.versions(id).expect("versions").into_iter().find(|v| v.is_current).expect("installed");
+    let to = Some(PatchTarget::KnownVersion { item: id, build: installed.build });
     assert_eq!(app.place(cx), Place::NewPatch(PatchSides { from, to }));
 }
 
@@ -254,7 +274,7 @@ async fn the_focus_stays_on_the_parts_while_the_arrows_go_through_them(cx: &mut 
         assert!(app.has_focus(cx, label), "{label}");
     }
     app.press(cx, "tab");
-    assert!(app.has_focus(cx, NEWEST), "then into the list");
+    app.tab_to(cx, DECEMBER);
 }
 
 #[gpui_kit::test]
@@ -268,10 +288,10 @@ async fn one_fast_scroll_goes_to_the_end_of_a_long_history(cx: &mut TestAppConte
 }
 
 #[gpui_kit::test]
-async fn a_single_version_has_nothing_to_tick(cx: &mut TestAppContext) {
+async fn a_single_version_stands_alone_in_the_folder(cx: &mut TestAppContext) {
     let (app, _) = open(cx, 8, ItemTab::Versions).await;
-    assert!(app.shows(cx, "Winter refresh, Released September 29, 2026, Installed"));
-    assert!(!app.shows(cx, "Pick for a patch: Winter refresh"));
+    assert!(app.shows(cx, "Details of Winter refresh"));
+    assert!(!app.shows(cx, "Other versions"));
 }
 
 #[gpui_kit::test]

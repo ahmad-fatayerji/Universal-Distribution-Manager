@@ -65,7 +65,7 @@ pub use list::{OpenSelected, SelectNext, SelectPrevious, far_step, surface};
 // For the folder, create, offer and apply pages, which are built on it next.
 #[allow(unused_imports)]
 pub use list::Row;
-pub use long_page::{assume_heights, long_page, reveal_line};
+pub use long_page::{assume_heights, reveal_line};
 pub use reveal::{fade_when_more, reveal_by};
 pub use segmented::Segmented;
 pub use states::{EmptyState, ErrorNotice, FailureDetails, Notice, SkeletonRows, advice};
@@ -74,7 +74,7 @@ pub use tile::Tile;
 pub use time::{date_words, day_label, local_day, local_offset_seconds, time_at};
 pub use toast::{toast_done, toast_failed, toast_failure, toast_info, toast_news, toast_open, toast_warning};
 pub use toggle::Toggle;
-pub use version::{CHANNELS, VersionTitle, channel_name};
+pub use version::{CHANNELS, VersionTitle};
 
 use gpui_kit::App;
 

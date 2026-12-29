@@ -15,9 +15,16 @@ pub enum Line {
     /// Loading, or why it failed.
     Waiting,
     Empty,
-    Version {
+    /// The details of a version that stands in the folder.
+    Piece {
         build: BuildId,
         /// Its position in the item's versions.
+        at: usize,
+    },
+    /// The words above the rows.
+    Other,
+    Version {
+        build: BuildId,
         at: usize,
     },
 }
@@ -26,17 +33,31 @@ impl Line {
     /// Whether it is about the same thing, wherever that is in the data now.
     fn same(&self, other: &Self) -> bool {
         match (self, other) {
-            (Self::Version { build: a, .. }, Self::Version { build: b, .. }) => a == b,
+            (Self::Version { build: a, .. }, Self::Version { build: b, .. })
+            | (Self::Piece { build: a, .. }, Self::Piece { build: b, .. }) => a == b,
             _ => self == other,
         }
     }
 }
 
-pub fn lines(versions: &[VersionInfo]) -> Vec<Line> {
+/// What stands below the folder: the details of a version in it that are open,
+/// then every version that is not in it.
+pub fn lines(versions: &[VersionInfo], in_folder: &[BuildId], open: Option<BuildId>) -> Vec<Line> {
     if versions.is_empty() {
         return vec![Line::Empty];
     }
-    order(versions).into_iter().map(|at| Line::Version { build: versions[at].build, at }).collect()
+    let piece = open.filter(|open| in_folder.contains(open));
+    let piece = piece.and_then(|build| {
+        let at = versions.iter().position(|version| version.build == build)?;
+        Some(Line::Piece { build, at })
+    });
+    let others: Vec<Line> = order(versions)
+        .into_iter()
+        .filter(|&at| !in_folder.contains(&versions[at].build))
+        .map(|at| Line::Version { build: versions[at].build, at })
+        .collect();
+    let label = (!others.is_empty()).then_some(Line::Other);
+    piece.into_iter().chain(label).chain(others).collect()
 }
 
 /// The lines of `old` that have to be replaced, and by how many of `new`.
@@ -59,15 +80,18 @@ fn order(versions: &[VersionInfo]) -> Vec<usize> {
     all
 }
 
-/// What the action of a row says. `None` for the installed one.
+/// What the action of a row says. `None` for the installed one. *Go back* only
+/// for what is known to be older.
 pub fn action_label(version: &VersionInfo) -> Option<&'static str> {
     if version.is_current {
         return None;
     }
-    Some(match (version.relationship, version.availability) {
-        (Relationship::Older(_), _) => "Go back",
-        (_, Availability::Offline | Availability::Installed) => "Switch",
-        _ => "Get it",
+    let here = matches!(version.availability, Availability::Offline | Availability::Installed);
+    Some(match version.relationship {
+        Relationship::Older(_) => "Go back",
+        _ if !here => "Get it",
+        Relationship::Newer(_) => "Update",
+        _ => "Switch",
     })
 }
 
@@ -79,8 +103,13 @@ pub fn value_words(version: &VersionInfo) -> String {
     match (version.availability, version.download_bytes) {
         (Availability::Installed | Availability::Offline, _) => "On this PC".into(),
         (Availability::NeedsDownload, Some(0)) => "Nothing to download".into(),
-        (Availability::NeedsDownload, Some(bytes)) => format::bytes(bytes),
-        (Availability::NeedsDownload, None) => "Size unknown".into(),
+        (Availability::NeedsDownload, bytes) => {
+            let size = bytes.map_or_else(|| "Size not known yet".into(), format::bytes);
+            match version.peers.as_slice() {
+                [] => size,
+                peers => format!("{size} from {}", peer_names(peers)),
+            }
+        }
         (Availability::Unavailable, _) => "Not available".into(),
     }
 }
@@ -148,28 +177,6 @@ pub fn version_before(versions: &[VersionInfo]) -> Option<&VersionInfo> {
     }
 }
 
-/// Which of two ticked versions a patch goes from, and which to. Only what is
-/// known about their order counts: their place before or after the installed one,
-/// and within the same side the release dates. Where that says nothing, it goes up
-/// the list, as the latest ones are at its top.
-pub fn patch_order(versions: &[VersionInfo], a: BuildId, b: BuildId) -> Option<(&VersionInfo, &VersionInfo)> {
-    let mut listed = order(versions).into_iter().rev().map(|at| &versions[at]).filter(|v| v.build == a || v.build == b);
-    let (first, second) = (listed.next()?, listed.next()?);
-    let rank = |version: &VersionInfo| match version.relationship {
-        Relationship::Older(_) => Some(0),
-        Relationship::Same => Some(1),
-        Relationship::Newer(_) => Some(2),
-        _ if version.is_current => Some(1),
-        _ => None,
-    };
-    let turned = match (rank(first), rank(second)) {
-        (Some(a), Some(b)) if a == b => released(first).zip(released(second)).is_some_and(|(a, b)| a > b),
-        (Some(a), Some(b)) => a > b,
-        _ => false,
-    };
-    Some(if turned { (second, first) } else { (first, second) })
-}
-
 /// What has to be known before the kept files of a version are removed.
 pub fn removal_words(version: &VersionInfo) -> String {
     let mut text = format!(
@@ -203,7 +210,7 @@ mod tests {
     use udm_api::{Availability, BuildId, CalendarDate, Confidence, Relationship, VersionDates, VersionInfo};
     use udm_core::version::{MetadataSource, RelationBasis, Resolved};
 
-    use super::{Line, action_label, changed_range, date_line, lines, order, patch_order, value_words, version_before};
+    use super::{Line, action_label, changed_range, date_line, lines, order, value_words, version_before};
 
     fn version(title: Option<&str>, released: Option<u8>, relationship: Relationship) -> VersionInfo {
         VersionInfo {
@@ -279,15 +286,29 @@ mod tests {
             build: BuildId([build; 32]),
             ..version(None, Some(day), Relationship::Unknown)
         };
-        let before = lines(&[named(1, 3), named(2, 1)]);
-        let after = lines(&[named(3, 2), named(1, 3), named(2, 1)]);
-        assert_eq!(before.len(), 2);
-        assert!(matches!(after[1], Line::Version { at: 0, .. }));
+        let rows = |versions: &[VersionInfo]| lines(versions, &[], None);
+        let before = rows(&[named(1, 3), named(2, 1)]);
+        let after = rows(&[named(3, 2), named(1, 3), named(2, 1)]);
+        assert_eq!(before.len(), 3, "the words above and two rows");
+        assert!(matches!(after[2], Line::Version { at: 0, .. }));
         // One line comes in between the two; those keep their place.
-        assert_eq!(changed_range(&before, &after), (1..1, 1));
-        assert_eq!(changed_range(&after, &before), (1..2, 0));
-        assert_eq!(changed_range(&[], &after), (0..0, 3));
-        assert_eq!(changed_range(&after, &after), (3..3, 0));
+        assert_eq!(changed_range(&before, &after), (2..2, 1));
+        assert_eq!(changed_range(&after, &before), (2..3, 0));
+        assert_eq!(changed_range(&[], &after), (0..0, 4));
+        assert_eq!(changed_range(&after, &after), (4..4, 0));
+    }
+
+    #[test]
+    fn what_stands_in_the_folder_is_not_listed_again() {
+        let named = |build: u8, day| VersionInfo {
+            build: BuildId([build; 32]),
+            ..version(None, Some(day), Relationship::Unknown)
+        };
+        let versions = [named(1, 3), named(2, 1)];
+        let one = BuildId([1; 32]);
+        assert_eq!(lines(&versions, &[one], None).len(), 2);
+        assert!(matches!(lines(&versions, &[one], Some(one))[0], Line::Piece { at: 0, .. }), "its details first");
+        assert_eq!(lines(&versions, &[one, BuildId([2; 32])], None), []);
     }
 
     #[test]
@@ -309,36 +330,13 @@ mod tests {
         let older = version(None, None, Relationship::Older(RelationBasis::Person));
         assert_eq!(action_label(&older), Some("Go back"));
         assert_eq!(action_label(&version(None, None, Relationship::Unknown)), Some("Get it"));
-    }
-
-    #[test]
-    fn a_patch_goes_from_the_older_one_and_otherwise_up_the_list() {
-        let by_person = Relationship::Older(RelationBasis::Person);
-        let named = |build: u8, title: &str, released, relationship| VersionInfo {
-            build: BuildId([build; 32]),
-            ..version(Some(title), released, relationship)
+        let newer = VersionInfo {
+            availability: Availability::Offline,
+            ..version(None, None, Relationship::Newer(RelationBasis::Person))
         };
-        let mut versions = [
-            named(1, "older, released later", Some(20), by_person),
-            named(2, "installed", Some(9), Relationship::Same),
-            named(3, "older", Some(3), by_person),
-            named(4, "unknown", None, Relationship::Unknown),
-        ];
-        let names = |versions: &[VersionInfo], a: u8, b: u8| {
-            let (from, to) = patch_order(versions, BuildId([a; 32]), BuildId([b; 32])).expect("both known");
-            format!("{} -> {}", from.title(), to.title())
-        };
-        // What somebody said about the order counts more than the dates.
-        assert_eq!(names(&versions, 2, 1), "older, released later -> installed");
-        assert_eq!(names(&versions, 3, 2), "older -> installed");
-        assert_eq!(names(&versions, 1, 3), "older -> older, released later");
-        // In whichever order they were ticked.
-        assert_eq!(names(&versions, 2, 4), "unknown -> installed");
-        assert_eq!(names(&versions, 4, 2), "unknown -> installed");
-        // A date that is only a guess decides nothing.
-        versions[0].dates.released.as_mut().expect("a date").confidence = Confidence::Estimate;
-        assert_eq!(names(&versions, 3, 1), "older -> older, released later");
-        assert!(patch_order(&versions, BuildId([1; 32]), BuildId([9; 32])).is_none());
+        assert_eq!(action_label(&newer), Some("Update"));
+        let beside = VersionInfo { availability: Availability::Offline, ..version(None, None, Relationship::Unknown) };
+        assert_eq!(action_label(&beside), Some("Switch"));
     }
 
     #[test]

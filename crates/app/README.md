@@ -94,7 +94,7 @@ with `cx.stop_propagation()` on the root of such a page if that is not wanted.
 | `pages/home/` | Home: a row for each folder (`model.rs` decides, `rows.rs` and `mod.rs` draw) |
 | `pages/new_patch/`, `pages/apply_patch/`, `pages/sides.rs` | The two patch pages: two sides on one page, work and result in place |
 | `flows/change/` | What a version, add-on, restore or patch change would do, then doing it. A dialog (`Dialog::Preview`) and the *Apply a patch* page show the same `Change` |
-| `pages/item/` | A folder's page: header with its menu (`keep.rs`: *Keep previous versions*), one notice, Versions, Add-ons and Files. What a part has ready to be done rises as `bottom_bar` |
+| `pages/item/` | A folder's page: the tab's commands and its menu (`header.rs`, `keep.rs`), the folder of *Versions* (`pieces.rs`: which situation speaks; `pieces/work.rs`: getting, going back and switching on the page), the other versions below it (`versions/`). *Add-ons* and *Files* give a `Part` (what stands in the folder, and a foot) through `FolderPart`; until one has its own, its view stands in the folder under one notice (`notice.rs`) |
 | `panels/people/`, `panels/activity/` | The Friends and Activity pages |
 | `dialogs/settings/` | The settings, a popup over any page, one module per section; `rows.rs` has its layout |
 | `dialogs/`, `flows/` | One module per dialog |
@@ -115,8 +115,7 @@ with `cx.stop_propagation()` on the root of such a page if that is not wanted.
 
 **New patch** suggests the second side when the first is a version of a library
 folder: `complete` in `pages/new_patch/mod.rs`, with `pages::item::version_before`,
-which answers only when it is certain which version came before. The bar under two
-ticked versions gets its direction from `patch_order` in `pages/item/versions/model.rs`.
+which answers only when it is certain which version came before.
 
 **Friends stay out of the way.** What is about them shows only while
 `AppStore::is_social()` is true: sharing is on, and there is a friend, a group or an
@@ -169,7 +168,7 @@ commands, a list below and a `Foot`.
 **Another page** fills the region it is given and scrolls itself:
 `ui::page_body(id, &self.scroll, content)`. Keep the `ScrollHandle` in the view.
 A long list must be virtualised: `uniform_list` as in `pages/home/`,
-`gpui_kit::list` with `ui::long_page`, or `v_virtual_list`. With `gpui_kit::list`
+`gpui_kit::list` as in `pages/item/versions/`, or `v_virtual_list`. With `gpui_kit::list`
 call `ui::assume_heights` after every change of its lines or width, or a fast
 scroll stops far from the end.
 

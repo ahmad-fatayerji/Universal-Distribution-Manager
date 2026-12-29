@@ -74,6 +74,15 @@ impl Piece {
         Self { content, glyph: None, hollow: false, name: None, on_click: None, on_drop: None }
     }
 
+    /// The lines of this piece for a folder that is not cut, or `None` if it has
+    /// no lines.
+    pub fn into_alone(self, room: &Room, cx: &App) -> Option<AnyElement> {
+        match self.content {
+            Content::Lines(lines) => Some(lines.alone(room, cx)),
+            _ => None,
+        }
+    }
+
     /// Nothing is there yet: a folder that is made when its files come.
     pub fn hollow(mut self, hollow: bool) -> Self {
         self.hollow = hollow;

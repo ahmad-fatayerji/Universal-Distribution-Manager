@@ -8,7 +8,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::beside_seam;
-use crate::theme::{TextRole as _, Tokens, dp};
+use crate::theme::{TextRole as _, Tokens, dp, tokens};
 use crate::ui::room::Room;
 
 /// Names longer than this are written smaller.
@@ -49,6 +49,12 @@ impl Lines {
         self
     }
 
+    /// What UDM says about it, where [`Self::note`] is for a person's words.
+    pub fn note_plain(mut self, words: &str) -> Self {
+        self.note = Some(words.to_string().into());
+        self
+    }
+
     /// The buttons and the words beside them, from left to right.
     pub fn action(mut self, controls: impl IntoIterator<Item = AnyElement>) -> Self {
         let row = div().flex().flex_wrap().min_h(dp(44.0)).items_center().gap_x(dp(16.0)).gap_y(dp(8.0));
@@ -66,7 +72,7 @@ impl Lines {
     fn numbered(self, room: &Room, t: &Tokens) -> Vec<(i16, Div)> {
         let line = |above: f32| div().min_w_0().max_w_full().pt(dp(above)).text_color(t.fg_muted);
         let label = line(0.0).flex().items_center().min_h(dp(26.0)).child(self.label);
-        let name = line(4.0).flex().text_color(t.fg).child(div().min_w_0().max_w_full().child(self.name));
+        let name = line(4.0).flex().text_color(t.fg).child(div().flex_1().min_w_0().max_w_full().child(self.name));
         let date = self.date.map(|date| line(4.0).child(date));
         let note = self.note.map(|words| line(10.0).text_color(t.fg).child(note(words)));
         let action = self.action.map(|action| line(if room.tight() { 18.0 } else { 26.0 }).child(action));
@@ -74,9 +80,15 @@ impl Lines {
         (1..).zip(lines).filter_map(|(at, line)| Some((at, line?))).collect()
     }
 
+    /// One below the other, in a folder that is in one piece.
+    pub fn alone(self, room: &Room, cx: &App) -> AnyElement {
+        let block = div().w_full().pl(dp(room.text)).pr(dp(room.pad)).child(self.stacked(room, &tokens(cx)));
+        div().size_full().flex().flex_col().justify_center().child(block).into_any_element()
+    }
+
     /// One below the other, where no other piece stands beside it.
     pub(super) fn stacked(self, room: &Room, t: &Tokens) -> AnyElement {
-        div().children(self.numbered(room, t).into_iter().map(|(_, line)| line)).into_any_element()
+        div().w_full().children(self.numbered(room, t).into_iter().map(|(_, line)| line)).into_any_element()
     }
 }
 

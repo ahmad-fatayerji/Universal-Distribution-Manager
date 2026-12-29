@@ -263,6 +263,7 @@ pub struct PageFrame {
     below: Option<AnyElement>,
     foot: Option<Foot>,
     focus: Option<FocusHandle>,
+    field: Option<AnyElement>,
     kind: Kind,
 }
 
@@ -293,6 +294,7 @@ impl PageFrame {
             below: None,
             foot: None,
             focus: None,
+            field: None,
             kind: Kind::Folder,
         }
     }
@@ -330,6 +332,12 @@ impl PageFrame {
         self
     }
 
+    /// Stands in the tab in place of the name while that is being changed.
+    pub fn name_field(mut self, field: impl IntoElement) -> Self {
+        self.field = Some(field.into_any_element());
+        self
+    }
+
     /// The create page: larger tiles, and a higher folder.
     pub fn making(mut self) -> Self {
         self.kind = Kind::Making;
@@ -351,7 +359,10 @@ impl RenderOnce for PageFrame {
             Kind::Making => room.for_making(),
             Kind::Tall => Room { limit: 640.0, ..room },
         };
-        let head = tab_head(&room, true, self.title, self.second, self.switcher, window, cx);
+        let head = match self.field {
+            None => tab_head(&room, true, self.title, self.second, self.switcher, window, cx),
+            Some(field) => div().flex().items_center().min_w(dp(400.0)).pl(dp(room.text)).pr(dp(20.0)).child(field),
+        };
         let surface = (self.surface)(room).tab(head);
         let surface = match self.commands {
             Some(commands) => surface.commands(commands),
@@ -364,6 +375,8 @@ impl RenderOnce for PageFrame {
             (_, true) => 216.0,
             (_, false) => 260.0,
         };
+        // With something below, a low window must not squeeze the lines of a piece.
+        let least = if self.below.is_some() && room.tight() { least + 40.0 } else { least };
         let most = room.limit + room.tab_row();
         let below = if self.below.is_some() { room.gap + 2.0 * room.row } else { 0.0 };
         let foot = if self.foot.is_some() { room.gap + foot_height(&room) } else { 0.0 };

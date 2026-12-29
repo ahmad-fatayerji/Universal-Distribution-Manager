@@ -9,10 +9,6 @@ use crate::theme::{TextRole as _, tokens};
 pub const CHANNELS: [(Channel, &str); 3] =
     [(Channel::Stable, "Stable"), (Channel::Development, "Development"), (Channel::Nightly, "Nightly")];
 
-pub fn channel_name(channel: Channel) -> &'static str {
-    CHANNELS.iter().find(|(known, _)| *known == channel).map_or("Another channel", |(_, name)| *name)
-}
-
 /// A version's name over its labelled date. An unknown name is secondary text.
 /// One line each, cut off with an ellipsis; [`Self::wrap`] where there is room.
 #[derive(IntoElement)]

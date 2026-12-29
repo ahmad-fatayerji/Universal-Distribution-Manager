@@ -120,8 +120,8 @@ async fn a_friend_gets_a_shared_folder_and_then_its_update(ada_cx: &mut TestAppC
     share(&hers, ada_cx, id, "V2", false);
     wait_for("the update", || matches!(ben.item(id).status, ItemStatus::OtherVersionAvailable { .. }).then_some(()));
     his.go(ben_cx, Place::Folder { id, tab: ItemTab::Versions });
-    wait_to_see(&his, ben_cx, "Get it: V2");
-    his.click(ben_cx, "Get it: V2");
+    wait_to_see(&his, ben_cx, "Get V2");
+    his.click(ben_cx, "Get V2");
     wait_for_button(&his, ben_cx, "Update");
     his.click(ben_cx, "Update");
     wait_to_see(&his, ben_cx, "Game is now V2");
