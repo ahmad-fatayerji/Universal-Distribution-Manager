@@ -23,9 +23,8 @@ use crate::{items, now_unix};
 
 fn person(name: &str) -> TestEngine {
     let test = TestEngine::with(|config| {
-        let network = config.network.as_mut().expect("tests set their own network");
-        network.connect_timeout = Duration::from_secs(2);
-        network.stall_timeout = Duration::from_secs(2);
+        // Nothing here downloads; what is refused is not waited for long.
+        config.network.as_mut().expect("tests set their own network").stall_timeout = Duration::from_secs(2);
     });
     test.engine.set_display_name(name).unwrap();
     test
@@ -747,11 +746,16 @@ fn a_flood_of_offers_costs_next_to_nothing() {
     assert_eq!(refused.kind(), ErrorKind::LimitExceeded);
 
     let mut later = 0;
+    let started = Instant::now();
     for number in 1..=300 {
         let reply = says(&alex, sam, number, offers(wire::MAX_OFFERS));
         later += usize::from(matches!(reply, wire::Reply::Later));
     }
-    assert!(later > 200, "{later}");
+    // On a slow computer this takes longer than the time that the limit is for.
+    let (most, window) = social::MESSAGES;
+    let windows = 1 + (started.elapsed().as_secs() / window.as_secs()) as usize;
+    let taken = 300 - later;
+    assert!(taken >= 1 && taken <= windows * most as usize, "{taken} in {windows}");
     let kept = ledger(alex.inner()).read(|ledger| ledger.received.len()).unwrap();
     assert!(kept <= wire::MAX_OFFERS, "{kept}");
     assert!(std::fs::metadata(alex.config.data_dir.join("offers.dat")).unwrap().len() < 128 * 1024);

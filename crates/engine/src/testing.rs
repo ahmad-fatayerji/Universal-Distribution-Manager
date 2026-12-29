@@ -17,7 +17,7 @@ use crate::Inner;
 use crate::{Engine, EngineConfig};
 
 /// Long enough for a loaded machine; a test that hangs must still end.
-const PATIENCE: Duration = Duration::from_secs(60);
+const PATIENCE: Duration = Duration::from_secs(180);
 
 pub struct TestEngine {
     pub engine: Arc<Engine>,

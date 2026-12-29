@@ -57,7 +57,9 @@ fn adding_a_folder_records_its_version_and_leaves_it_alone() {
     let detail = t.engine.item(id).unwrap();
     assert_eq!(detail.versions.len(), 1);
     assert!(detail.versions[0].is_current);
-    assert_eq!(detail.versions[0].download_bytes, Some(0));
+    // Worked out in the background if there is no time for it at once.
+    let measured = wait_for("the size", || t.engine.item(id).unwrap().versions[0].download_bytes);
+    assert_eq!(measured, 0);
 }
 
 #[test]

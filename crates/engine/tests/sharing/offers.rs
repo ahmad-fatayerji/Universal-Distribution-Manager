@@ -212,14 +212,20 @@ fn what_is_not_complete_here_or_not_agreed_to_is_not_offered() {
 
 #[test]
 fn progress_is_told_and_taking_an_offer_back_stops_the_download() {
-    let (alex, sam) = (person("Alex"), person("Sam"));
+    let alex = person("Alex");
+    let sam = TestEngine::with(|config| {
+        // Long enough for a slow computer, and what the test waits for in the end.
+        config.network.as_mut().unwrap().stall_timeout = Duration::from_secs(15);
+    });
+    sam.engine.set_display_name("Sam").unwrap();
     let content = Tree::new().file("big.pak", random_bytes(440, 6_000_000));
     let item = alex.add(&alex.folder("Big", &content));
     befriend(&alex, &sam);
     let id = offer(&alex, item, vec![friend(&sam)]);
     let got = incoming(&sam);
     link(&sam, &got, &sam.path("Big"));
-    limit_download(&sam, Some(768 * 1024));
+    // It would take most of a minute, so it is not over before it was looked at.
+    limit_download(&sam, Some(128 * 1024));
     let job = start_install(&sam, item, got.version.build);
 
     wait_for("the progress of the offer", || match state_of(&alex, id, &sam)? {
@@ -332,10 +338,7 @@ fn a_group_hears_of_an_offer_also_later_and_nobody_sees_the_answers_of_others() 
 #[test]
 fn an_app_without_offers_still_shares_and_is_said_to_be_too_old() {
     let alex = person("Alex");
-    let sam = TestEngine::with(|config| {
-        config.without_offers = true;
-        config.network.as_mut().unwrap().connect_timeout = Duration::from_secs(2);
-    });
+    let sam = TestEngine::with(|config| config.without_offers = true);
     let item = alex.add(&alex.folder("Game", &game(480)));
     befriend(&alex, &sam);
     let id = offer(&alex, item, vec![friend(&sam)]);

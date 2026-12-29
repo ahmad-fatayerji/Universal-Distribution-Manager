@@ -31,7 +31,7 @@ use crate::{Inner, items, jobs, now_unix, versions};
 
 /// Messages taken from one device in a while; what is said beyond that is asked
 /// for again later.
-const MESSAGES: (u32, Duration) = (30, Duration::from_secs(10));
+pub(super) const MESSAGES: (u32, Duration) = (30, Duration::from_secs(10));
 /// How often one device may have the user told that an offer arrived. Others
 /// are only listed.
 const NOTES: (u32, Duration) = (8, Duration::from_secs(600));
