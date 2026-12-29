@@ -29,6 +29,7 @@
 //! starts, linking continues where it stopped (`link::resume`), and people who
 //! have to be told something stay noted until they were (`partings`).
 
+mod awaited;
 mod book;
 mod cards;
 mod download;
@@ -90,6 +91,7 @@ pub(crate) struct State {
     book: OnceLock<Book>,
     ledger: OnceLock<Book<Ledger>>,
     issued: OnceLock<Book<issued::Kept>>,
+    awaited: OnceLock<Book<awaited::Awaited>>,
     social: social::State,
     /// Held while somebody becomes a friend or stops being one, so that nobody
     /// who is being removed slips in again.

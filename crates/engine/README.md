@@ -37,7 +37,7 @@ Implements `udm_api::Backend`. `lib.rs` only delegates, one module per use case
   look it up again.
 * Small files that are not in the database go through `files`: the folder notes
   (`data_dir/folders`), the updates of folders outside the library
-  (`data_dir/outside`), `sharing.dat`, `offers.dat`, `invitations.dat`, `app-update.json` and `speeds.json`.
+  (`data_dir/outside`), `sharing.dat`, `offers.dat`, `invitations.dat`, `awaited.dat`, `app-update.json` and `speeds.json`.
 
 * `Engine::open` starts, in this order: jobs, `update`, `keeping`, watching,
   `sharing`, `app_update` (their `on_open`). A failure there is logged; only a
