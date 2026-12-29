@@ -170,6 +170,7 @@ impl State {
                 self.offer_something(events);
             }
         }
+        self.use_invitations(seconds, events);
         self.tell_of_progress(seconds, events);
         let mut finished = Vec::new();
         for (index, job) in self.jobs.iter_mut().enumerate() {

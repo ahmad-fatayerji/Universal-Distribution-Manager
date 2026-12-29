@@ -15,11 +15,12 @@
 //! * Offers are made of `versions::measure::complete_here`, always for base
 //!   versions, and data is served from the item's folder and the chunk store.
 //!
-//! **Locks**, in order: the facts' rebuild lock, the group histories, the
-//! sharing records. All others are leaves. None is held while a user's file is
-//! read, a block is hashed or the network is used, with two exceptions: the
-//! node starts under a lock of its own, and the sharing records are written to
-//! their small file under theirs, so that no older state can replace a newer.
+//! **Locks**, in order: the one for making and removing friends, the facts'
+//! rebuild lock, the group histories, the sharing records. All others are
+//! leaves. None is held while a user's file is read, a block is hashed or the
+//! network is used, with two exceptions: the node starts under a lock of its
+//! own, and the sharing records are written to their small file under theirs,
+//! so that no older state can replace a newer.
 //!
 //! **After a crash** the database, the sharing records and the group histories
 //! can each be ahead of the others by one step. Every step is therefore written
@@ -36,6 +37,7 @@ mod facts;
 mod friends;
 mod groups;
 mod intake;
+mod issued;
 mod ledger;
 mod link;
 mod node;
@@ -58,12 +60,13 @@ use std::sync::{Arc, OnceLock, Weak};
 use parking_lot::{Mutex, RwLock};
 use udm_api::{
     Audience, Channel, ConnectionState, Event, Friend, FriendVersion, GroupInfo, IncomingOffer, Invitation,
-    InvitationInfo, LinkTarget, MyDevice, Offer, OfferAnswer, OfferRequest, PeerRef, Presence, Role, SharePreview,
-    ShareRequest, SharedItem,
+    InvitationInfo, IssuedInvitation, LinkTarget, MyDevice, Offer, OfferAnswer, OfferRequest, PeerRef, Presence, Role,
+    SharePreview, ShareRequest, SharedItem,
 };
 use udm_core::release::SignedBytes;
 use udm_core::{
-    BuildId, CollectionId, DeviceId, Error, ErrorKind, GroupId, JobId, Manifest, OfferId, OpContext, RelPath, Result,
+    BuildId, CollectionId, DeviceId, Error, ErrorKind, GroupId, InvitationId, JobId, Manifest, OfferId, OpContext,
+    RelPath, Result,
 };
 use udm_network::{LandingStore, RemoteBlobs};
 use udm_sharing::{Evidence, Identity, VerifiedRelease};
@@ -86,7 +89,11 @@ pub(crate) struct State {
     me: OnceLock<Weak<Inner>>,
     book: OnceLock<Book>,
     ledger: OnceLock<Book<Ledger>>,
+    issued: OnceLock<Book<issued::Kept>>,
     social: social::State,
+    /// Held while somebody becomes a friend or stops being one, so that nobody
+    /// who is being removed slips in again.
+    befriending: Mutex<()>,
     identity: Mutex<Option<Arc<Identity>>>,
     /// `None` until first asked for.
     facts: RwLock<Option<Arc<Facts>>>,
@@ -230,7 +237,8 @@ fn rebuild(engine: &Inner) -> Result<Arc<Facts>> {
 /// Friends, groups, audiences or consent changed.
 fn refresh(engine: &Inner) -> Result<()> {
     let current = rebuild(engine)?;
-    if leave_behind(engine, &current)? {
+    let left = leave_behind(engine, &current)?;
+    if issued::settle(engine)? || left {
         rebuild(engine)?;
     }
     engine.sharing.serving.all_outdated();
@@ -256,7 +264,7 @@ fn leave_behind(engine: &Inner, current: &Facts) -> Result<bool> {
     // any more.
     let over = |collection: CollectionId, to: To| match to {
         To::Group(group) => left(&group) || current.my_group(group).is_some_and(|group| !group.shares(collection)),
-        To::Friend(_) => false,
+        To::Friend(_) | To::Invite(_) => false,
     };
     let offers_ended = offers::retain(engine, |collection, to| !over(collection, to))?;
     if stale.is_empty() {
@@ -297,6 +305,10 @@ fn enable(engine: &Arc<Inner>) -> Result<()> {
 /// is logged and does not keep the app from opening.
 pub(crate) fn on_open(engine: &Arc<Inner>) -> Result<()> {
     _ = engine.sharing.me.set(Arc::downgrade(engine));
+    // Invitations may have expired while the app was closed.
+    if let Err(error) = issued::sweep(engine) {
+        tracing::warn!(%error, "invitations made here could not be settled");
+    }
     if engine.config.background {
         if let Err(error) = link::resume(engine) {
             tracing::warn!(%error, "a linked item has not taken over the rules of the shared one yet");
@@ -312,6 +324,14 @@ pub(crate) fn on_open(engine: &Arc<Inner>) -> Result<()> {
 /// so none may still be waiting for one that serves others.
 pub(crate) fn shutdown(engine: &Inner) {
     node::stop(engine);
+}
+
+/// Now and then, also while sharing is off: drops the texts of invitations that
+/// have expired.
+pub(crate) fn look_again(engine: &Inner) {
+    if let Err(error) = issued::expire(engine) {
+        tracing::warn!(%error, "invitations made here could not be looked at");
+    }
 }
 
 /// The settings were saved: sharing, limits, relays or discovery may have
@@ -346,6 +366,8 @@ pub(crate) fn item_changed(engine: &Inner, id: CollectionId) {
 /// Whoever changed the versions of an item says so with [`item_changed`].
 pub(crate) fn storage_changed(engine: &Inner) {
     engine.sharing.serving.all_outdated();
+    // Those who were offered a version hear whether it can still be had.
+    engine.sharing.social.outdated();
 }
 
 /// An item left the library; its collection is already gone from the database.
@@ -516,8 +538,20 @@ pub(crate) fn create_invitation(engine: &Inner, group: Option<GroupId>, role: Ro
     friends::create_invitation(&shared(engine)?, group, role)
 }
 
-pub(crate) fn inspect_invitation(_: &Inner, text: &str) -> Result<InvitationInfo> {
-    friends::inspect_invitation(text)
+pub(crate) fn invitations(engine: &Inner) -> Result<Vec<IssuedInvitation>> {
+    issued::list(engine)
+}
+
+pub(crate) fn invitation(engine: &Inner, id: InvitationId) -> Result<Invitation> {
+    issued::text(engine, id)
+}
+
+pub(crate) fn withdraw_invitation(engine: &Inner, id: InvitationId) -> Result<()> {
+    issued::withdraw(engine, id)
+}
+
+pub(crate) fn inspect_invitation(engine: &Inner, text: &str) -> Result<InvitationInfo> {
+    friends::inspect_invitation(engine, text)
 }
 
 pub(crate) fn accept_invitation(engine: &Arc<Inner>, text: &str) -> Result<JobId> {

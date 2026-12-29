@@ -17,7 +17,7 @@ use udm_engine::testing::{TestEngine, assert_folder, wait_for};
 use super::support::*;
 
 fn request(item: CollectionId, build: BuildId, audience: Vec<Audience>) -> OfferRequest {
-    OfferRequest { item, build, audience, text: None, allow_uploads: true }
+    OfferRequest { item, build, audience, invitation: None, text: None, allow_uploads: true }
 }
 
 /// Offers what the item holds now.
@@ -457,6 +457,25 @@ fn a_version_that_was_cleared_away_is_said_to_be_gone() {
     wait_for("it to be gone", || (!available()).then_some(()));
     wait_for("nobody to have it", || (on_offer(&sam).is_empty()).then_some(()));
     assert_eq!(state_of(&alex, id, &sam), Some(OfferState::Offered));
+    // Nothing that cannot be had is held out to them.
+    no_incoming(&sam);
+}
+
+#[test]
+fn a_version_that_comes_back_is_offered_again_as_it_was_left() {
+    let (alex, sam, item) = two(545);
+    alex.engine.set_retention(item, RetentionPolicy::KeepAll).unwrap();
+    let first = current(&alex, item).build;
+    update_by_patch(&alex, item, "Game", &patched(&game(545), 546));
+    alex.engine.offer(request(item, first, vec![friend(&sam)])).unwrap();
+    let got = incoming(&sam);
+    sam.engine.answer_offer(got.id, OfferAnswer::NotNow).unwrap();
+    alex.engine.remove_kept_version(item, first).unwrap();
+    no_incoming(&sam);
+
+    record_change(&alex, item, "Game", &game(545));
+    let again = incoming(&sam);
+    assert_eq!((again.id, again.state, again.version.build), (got.id, IncomingState::NotNow, first));
 }
 
 /// Makes the patch between two versions of an item and compares its size with

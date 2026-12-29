@@ -21,7 +21,7 @@ use super::ledger::{Ledger, Sent, To};
 use super::social::Here;
 use super::wire::{self, WireAnswer};
 use super::worker::Task;
-use super::{book, enable, facts, friends, ledger, link, node, publish, refresh, serve, social};
+use super::{book, enable, facts, friends, issued, ledger, link, node, publish, refresh, serve, social};
 use crate::patches::estimate;
 use crate::{Inner, items, now_unix, versions};
 
@@ -50,7 +50,11 @@ pub(super) fn offer(engine: &Arc<Inner>, request: OfferRequest) -> Result<OfferI
     let collection = request.item;
     let item = items::find(engine, collection)?;
     items::check_usable(engine, &item)?;
-    publish::check_audience(engine, collection, &request.audience, request.allow_uploads)?;
+    let waits = request.invitation.is_some();
+    publish::check_audience(engine, collection, &request.audience, request.allow_uploads, waits)?;
+    if let Some(invitation) = request.invitation {
+        issued::check_waits(engine, invitation)?;
+    }
     if !versions::measure::complete_here(engine, &item)?.contains(&request.build) {
         return Err(refused("that version is not complete on this computer"));
     }
@@ -61,12 +65,13 @@ pub(super) fn offer(engine: &Arc<Inner>, request: OfferRequest) -> Result<OfferI
             Audience::Friend { id, .. } => To::Friend(*id),
             Audience::Group { id, .. } => To::Group(*id),
         })
+        .chain(request.invitation.map(To::Invite))
         .collect();
     make_room(engine, collection, &audience)?;
     enable(engine)?;
     let groups = audience.iter().filter_map(|to| match to {
         To::Group(group) => Some(*group),
-        To::Friend(_) => None,
+        To::Friend(_) | To::Invite(_) => None,
     });
     let groups: Vec<GroupId> = groups.collect();
     for &group in &groups {
@@ -212,7 +217,8 @@ pub(super) fn sweep(engine: &Inner) -> Result<()> {
             let answered = |device: &DeviceId| {
                 matches!(sent.answers.get(device), Some((WireAnswer::HasIt | WireAnswer::NotNow, _)))
             };
-            let all = !people.is_empty() && people.iter().all(answered);
+            let waits = sent.audience.iter().any(|to| to.invitation().is_some());
+            let all = !waits && !people.is_empty() && people.iter().all(answered);
             // Not later than now, also if the clock was wrong then.
             sent.answered = all.then(|| sent.answered.unwrap_or(now).min(now));
             sent.answered.is_none_or(|since| now - since <= ANSWERED_FOR)
@@ -226,17 +232,20 @@ pub(super) fn sweep(engine: &Inner) -> Result<()> {
     Ok(())
 }
 
-fn audience_of(engine: &Inner, current: &Facts, to: To) -> Result<Audience> {
-    Ok(match to {
+/// `None` for an invitation that nobody has used: there is nobody to name.
+fn audience_of(engine: &Inner, current: &Facts, to: To) -> Result<Option<Audience>> {
+    Ok(Some(match to {
+        To::Invite(_) => return Ok(None),
         To::Friend(id) => Audience::Friend { id, name: versions::device_name(engine, id)? },
         To::Group(id) => {
             let group = current.groups.iter().find(|group| group.id() == id);
             Audience::Group { id, name: group.map_or_else(String::new, |group| group.name().to_owned()) }
         }
-    })
+    }))
 }
 
 pub(super) fn offers(engine: &Arc<Inner>) -> Result<Vec<Offer>> {
+    issued::sweep(engine)?;
     sweep(engine)?;
     let current = facts(engine)?;
     let state = &engine.sharing.social;
@@ -263,7 +272,11 @@ pub(super) fn offers(engine: &Arc<Inner>) -> Result<Vec<Offer>> {
             people.push(OfferedTo { who, state: answer, heard: said.map(|(_, at)| *at) });
         }
         people.sort_by(|a, b| a.who.name.cmp(&b.who.name).then_with(|| a.who.id.cmp(&b.who.id)));
-        let audience = offer.audience.iter().map(|to| audience_of(engine, &current, *to)).collect::<Result<_>>()?;
+        let invitation = offer.audience.iter().find_map(|to| to.invitation());
+        let mut audience = Vec::new();
+        for to in &offer.audience {
+            audience.extend(audience_of(engine, &current, *to)?);
+        }
         found.push(Offer {
             id: offer.id,
             item: offer.collection,
@@ -271,6 +284,7 @@ pub(super) fn offers(engine: &Arc<Inner>) -> Result<Vec<Offer>> {
             version: versions::version_label(engine, offer.collection, offer.build)?,
             available: serve::offering(engine, offer.collection)?.has(offer.build),
             audience,
+            invitation,
             text: Some(offer.text).filter(|text| !text.is_empty()),
             made: offer.made,
             people,
@@ -322,7 +336,12 @@ pub(super) fn incoming(engine: &Inner) -> Result<Vec<IncomingOffer>> {
                 None => OfferedFolder::NotHere,
             }
         };
-        let state = match here.outcome(&offer)? {
+        let outcome = here.outcome(&offer)?;
+        // What cannot be had is not held out; what is here or on its way is.
+        if offer.gone && matches!(outcome, WireAnswer::Received | WireAnswer::NotNow) {
+            continue;
+        }
+        let state = match outcome {
             WireAnswer::Received => IncomingState::Open,
             WireAnswer::Getting { .. } => IncomingState::Getting,
             WireAnswer::HasIt => IncomingState::HasIt,

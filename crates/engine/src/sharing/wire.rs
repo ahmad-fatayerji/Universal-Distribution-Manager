@@ -97,6 +97,8 @@ pub(super) struct WireOffer {
     pub collection: CollectionId,
     pub build: BuildId,
     pub text: String,
+    /// The version cannot be had from the sender for now.
+    pub gone: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

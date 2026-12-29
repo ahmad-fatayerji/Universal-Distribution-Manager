@@ -347,6 +347,184 @@ fn an_expired_invitation_is_refused_by_both_sides() {
     assert!(alex.engine.friends().unwrap().is_empty());
 }
 
+/// What `host` answers when `guest` presents this invitation.
+fn presents(host: &TestEngine, guest: &Identity, text: &str) -> Result<Vec<u8>> {
+    let invitation = udm_sharing::Invitation::parse(text).unwrap();
+    let acceptance = invitation.accept(guest, now_unix()).unwrap().to_bytes().unwrap();
+    let join = wire::Join { name: "Guest".into(), hints: Vec::new(), acceptance };
+    friends::admit(host.inner(), guest.device_id(), &wire::encode(&join).unwrap())
+}
+
+fn invited(test: &TestEngine) -> Invitation {
+    test.engine.create_invitation(None, Role::Member).unwrap()
+}
+
+/// An offer of what the item holds now, for whoever uses this invitation.
+fn offer_waiting(test: &TestEngine, item: CollectionId, invitation: InvitationId) -> OfferId {
+    let request = udm_api::OfferRequest {
+        item,
+        build: build_of(test, item),
+        audience: Vec::new(),
+        invitation: Some(invitation),
+        text: None,
+        allow_uploads: true,
+    };
+    test.engine.offer(request).unwrap()
+}
+
+/// Each open offer: its number, the invitation it waits for, and who it is for.
+fn open_offers(test: &TestEngine) -> Vec<(OfferId, Option<InvitationId>, Vec<DeviceId>)> {
+    let offers = test.engine.offers().unwrap().into_iter();
+    offers.map(|offer| (offer.id, offer.invitation, offer.people.iter().map(|to| to.who.id).collect())).collect()
+}
+
+#[test]
+fn of_many_who_use_an_invitation_at_once_one_becomes_a_friend_and_gets_the_offer() {
+    let alex = person("Alex");
+    let item = alex.add(&alex.folder("Game", &game(800)));
+    for round in 1..=3 {
+        let invitation = invited(&alex);
+        let id = offer_waiting(&alex, item, invitation.id);
+        let guests: Vec<Identity> = (0..8).map(|_| Identity::generate()).collect();
+        let start = Barrier::new(guests.len());
+        let let_in: Vec<DeviceId> = std::thread::scope(|scope| {
+            let present = |guest| {
+                start.wait();
+                presents(&alex, guest, &invitation.text).is_ok().then(|| guest.device_id())
+            };
+            let threads: Vec<_> = guests.iter().map(|guest| scope.spawn(move || present(guest))).collect();
+            threads.into_iter().filter_map(|thread| thread.join().unwrap()).collect()
+        });
+        assert_eq!(let_in.len(), 1);
+        let friends = alex.engine.friends().unwrap();
+        assert!(friends.len() == round && friends.iter().any(|friend| friend.id == let_in[0]));
+        assert!(open_offers(&alex).contains(&(id, None, let_in)));
+    }
+}
+
+#[test]
+fn an_invitation_that_was_used_just_before_a_crash_is_not_lost_and_a_removed_friend_stays_removed() {
+    let mut alex = person("Alex");
+    let item = alex.add(&alex.folder("Game", &game(810)));
+    let invitation = invited(&alex);
+    let id = offer_waiting(&alex, item, invitation.id);
+    let guest = Identity::generate();
+    // Noted as used, and then the app dies before the friend is saved.
+    let parsed = udm_sharing::Invitation::parse(&invitation.text).unwrap();
+    let acceptance = parsed.accept(&guest, now_unix()).unwrap();
+    let me = id_of(&alex);
+    let redeemed = book(alex.inner()).change(|records| records.invites[0].redeem(&acceptance, me, now_unix()));
+    assert!(redeemed.unwrap().is_ok());
+    alex.reopen();
+    assert!(alex.engine.friends().unwrap().is_empty());
+    assert_eq!(open_offers(&alex), [(id, Some(invitation.id), Vec::new())], "it still waits");
+    assert!(presents(&alex, &Identity::generate(), &invitation.text).is_err(), "it was somebody else's");
+
+    // The friend is saved, and then it dies before anything follows from it.
+    let me = identity(alex.inner()).unwrap();
+    assert!(friends::befriend(alex.inner(), &me, &acceptance, "Guest").unwrap());
+    alex.reopen();
+    assert_eq!(alex.engine.friends().unwrap()[0].id, guest.device_id());
+    assert_eq!(open_offers(&alex), [(id, None, vec![guest.device_id()])]);
+    // And once more, because the answer got lost.
+    presents(&alex, &guest, &invitation.text).unwrap();
+
+    alex.engine.remove_friend(guest.device_id()).unwrap();
+    for _ in 0..2 {
+        assert_eq!(presents(&alex, &guest, &invitation.text).unwrap_err().kind(), ErrorKind::Unauthorized);
+        assert!(alex.engine.friends().unwrap().is_empty() && open_offers(&alex).is_empty());
+        alex.reopen();
+    }
+}
+
+#[test]
+fn an_offer_that_changes_before_the_invitation_is_used_arrives_as_it_is_then() {
+    let mut alex = person("Alex");
+    let (first, second) = (alex.add(&alex.folder("One", &game(820))), alex.add(&alex.folder("Two", &game(830))));
+    let invitation = invited(&alex);
+    offer_waiting(&alex, first, invitation.id);
+    let replaced = offer_waiting(&alex, first, invitation.id);
+    let back = offer_waiting(&alex, second, invitation.id);
+    assert_eq!(open_offers(&alex).len(), 2, "one for each folder");
+    alex.engine.withdraw_offer(back).unwrap();
+    alex.reopen();
+    let guest = Identity::generate();
+    presents(&alex, &guest, &invitation.text).unwrap();
+    assert_eq!(open_offers(&alex), [(replaced, None, vec![guest.device_id()])]);
+    let heard = told(&alex, guest.device_id()).offers;
+    assert_eq!((heard.len(), heard[0].id, heard[0].collection), (1, replaced, first));
+}
+
+#[test]
+fn of_an_offer_that_waited_and_one_made_directly_the_newer_stays() {
+    let alex = person("Alex");
+    let item = alex.add(&alex.folder("Game", &game(840)));
+    for directly_last in [true, false] {
+        let guest = Identity::generate();
+        presents(&alex, &guest, &invited(&alex).text).unwrap();
+        let waited = invited(&alex);
+        let direct = || offer_to(&alex, item, to_friend(guest.device_id()));
+        let newer = match directly_last {
+            true => (offer_waiting(&alex, item, waited.id), direct()).1,
+            false => (direct(), offer_waiting(&alex, item, waited.id)).1,
+        };
+        // The app of a friend refuses to use one, but it could be another app.
+        presents(&alex, &guest, &waited.text).unwrap();
+        let theirs = open_offers(&alex).into_iter().filter(|(id, ..)| {
+            ledger(alex.inner())
+                .read(|ledger| {
+                    let sent = ledger.sent.iter().find(|sent| sent.id == *id);
+                    sent.is_some_and(|sent| sent.audience.contains(&To::Friend(guest.device_id())))
+                })
+                .unwrap()
+        });
+        assert_eq!(theirs.collect::<Vec<_>>(), [(newer, None, vec![guest.device_id()])]);
+    }
+}
+
+#[test]
+fn somebody_blocked_neither_gets_in_nor_uses_the_invitation_up() {
+    let alex = person("Alex");
+    let item = alex.add(&alex.folder("Game", &game(850)));
+    let (blocked, other) = (Identity::generate(), Identity::generate());
+    presents(&alex, &blocked, &invited(&alex).text).unwrap();
+    alex.engine.set_blocked(blocked.device_id(), true).unwrap();
+    alex.engine.remove_friend(blocked.device_id()).unwrap();
+    let invitation = invited(&alex);
+    let id = offer_waiting(&alex, item, invitation.id);
+    assert_eq!(presents(&alex, &blocked, &invitation.text).unwrap_err().kind(), ErrorKind::Unauthorized);
+    assert_eq!(open_offers(&alex), [(id, Some(invitation.id), Vec::new())]);
+    assert!(alex.engine.friends().unwrap().iter().all(|friend| friend.blocked));
+    // Its text can be copied again, and works for somebody else.
+    let text = alex.engine.invitation(invitation.id).unwrap().text;
+    presents(&alex, &other, &text).unwrap();
+    assert_eq!(open_offers(&alex), [(id, None, vec![other.device_id()])]);
+}
+
+#[test]
+fn an_expired_invitation_ends_with_its_text_and_its_offer() {
+    let mut alex = person("Alex");
+    let item = alex.add(&alex.folder("Game", &game(860)));
+    let invitation = invited(&alex);
+    offer_waiting(&alex, item, invitation.id);
+    let used = invited(&alex);
+    let guest = Identity::generate();
+    presents(&alex, &guest, &used.text).unwrap();
+    let past = now_unix() - 1;
+    book(alex.inner()).change(|r| r.invites.iter_mut().for_each(|invite| invite.expires_unix = past)).unwrap();
+    // Also if it is noticed only by the next start.
+    alex.reopen();
+    assert!(alex.engine.invitations().unwrap().is_empty() && open_offers(&alex).is_empty());
+    assert_eq!(alex.engine.invitation(invitation.id).unwrap_err().kind(), ErrorKind::NotFound);
+    assert_eq!(alex.engine.withdraw_invitation(invitation.id).unwrap_err().kind(), ErrorKind::NotFound);
+    let written = || std::fs::metadata(alex.config.data_dir.join("sharing.dat")).unwrap().modified().unwrap();
+    let before = written();
+    assert!(presents(&alex, &Identity::generate(), &invitation.text).is_err());
+    assert_eq!(written(), before, "strangers have nothing written");
+    assert_eq!(alex.engine.friends().unwrap().len(), 1, "who used one in time stays");
+    assert_eq!(issued::count(alex.inner()), 0, "the texts are gone");
+}
+
 #[test]
 fn switching_sharing_on_says_who_this_is_and_whether_a_relay_answers() {
     let test = TestEngine::with(|config| {
@@ -449,7 +627,7 @@ fn answers(offer: OfferId, answer: wire::WireAnswer) -> wire::Social {
 
 /// An offer from somebody else.
 fn offers_this(item: CollectionId, build: BuildId, text: &str) -> wire::Social {
-    let offer = wire::WireOffer { id: OfferId::new(), collection: item, build, text: text.into() };
+    let offer = wire::WireOffer { id: OfferId::new(), collection: item, build, text: text.into(), gone: false };
     wire::Social { offers: vec![offer], ..wire::Social::default() }
 }
 
@@ -464,7 +642,14 @@ fn build_of(test: &TestEngine, item: CollectionId) -> BuildId {
 
 fn offer_to(test: &TestEngine, item: CollectionId, audience: Audience) -> OfferId {
     let build = build_of(test, item);
-    let request = udm_api::OfferRequest { item, build, audience: vec![audience], text: None, allow_uploads: true };
+    let request = udm_api::OfferRequest {
+        item,
+        build,
+        audience: vec![audience],
+        invitation: None,
+        text: None,
+        allow_uploads: true,
+    };
     test.engine.offer(request).unwrap()
 }
 
@@ -551,6 +736,7 @@ fn a_flood_of_offers_costs_next_to_nothing() {
             collection: CollectionId::new(),
             build: BuildId([1; 32]),
             text: "x".repeat(280),
+            gone: false,
         };
         wire::Social { offers: (0..count).map(offer).collect(), ..wire::Social::default() }
     };
@@ -723,8 +909,13 @@ fn members_who_are_no_friends_cannot_fill_the_records() {
     let friend = facts(alex.inner()).unwrap().friends.contains_key(&eve_id);
     assert!(!friend);
 
-    let one =
-        |collection| wire::WireOffer { id: OfferId::new(), collection, build: BuildId([1; 32]), text: String::new() };
+    let one = |collection| wire::WireOffer {
+        id: OfferId::new(),
+        collection,
+        build: BuildId([1; 32]),
+        text: String::new(),
+        gone: false,
+    };
     // One item twice, one that is not the group's, and more than there is room for.
     let mut offers = vec![one(items[0]), one(items[0]), one(CollectionId::new())];
     offers.extend(items[1..].iter().copied().map(one));
@@ -801,8 +992,14 @@ fn there_is_room_for_a_new_offer_once_an_old_one_is_answered() {
             }
         })
         .unwrap();
-    let request =
-        || udm_api::OfferRequest { item, build, audience: vec![to_friend(sam)], text: None, allow_uploads: true };
+    let request = || udm_api::OfferRequest {
+        item,
+        build,
+        audience: vec![to_friend(sam)],
+        invitation: None,
+        text: None,
+        allow_uploads: true,
+    };
     assert_eq!(alex.engine.offer(request()).unwrap_err().kind(), ErrorKind::NotPossible);
     ledger(alex.inner()).change(|ledger| ledger.sent[5].answered = Some(now_unix())).unwrap();
     alex.engine.offer(request()).unwrap();

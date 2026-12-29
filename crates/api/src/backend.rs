@@ -148,9 +148,20 @@ pub trait Backend: Send + Sync + 'static {
     fn create_group(&self, name: &str) -> Result<GroupId>;
     /// `None` invites someone as a friend; otherwise into a group.
     fn create_invitation(&self, group: Option<GroupId>, role: Role) -> Result<Invitation>;
-    /// Reads an invitation without contacting anyone.
+    /// Invitations made here that have not expired or been withdrawn, the
+    /// newest first, used ones too.
+    fn invitations(&self) -> Result<Vec<IssuedInvitation>>;
+    /// An open invitation once more, with the same text.
+    fn invitation(&self, id: InvitationId) -> Result<Invitation>;
+    /// Makes an open invitation worthless and ends the offers that wait for it.
+    fn withdraw_invitation(&self, id: InvitationId) -> Result<()>;
+    /// Reads an invitation without contacting or changing anything. `text` may
+    /// be a whole chat message that holds one, up to [`MAX_INVITATION_MESSAGE`];
+    /// [`ErrorKind::LimitExceeded`] beyond that.
     fn inspect_invitation(&self, text: &str) -> Result<InvitationInfo>;
-    /// Completes with [`JobOutcome::Done`] once the other side confirmed.
+    /// Completes with [`JobOutcome::Done`] once the other side confirmed. Fails
+    /// at once, changing nothing, unless the invitation is
+    /// [`InvitationStanding::Acceptable`] and has not expired.
     fn accept_invitation(&self, text: &str) -> Result<JobId>;
     /// Only for members with a lower role than one's own, up to the one below it.
     /// The owner can make somebody else the owner and is an administrator then.

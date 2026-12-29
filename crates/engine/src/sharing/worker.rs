@@ -344,6 +344,7 @@ fn settle(engine: &Arc<Inner>) -> Result<()> {
 /// Tries those who are away or could not be talked to, ever less often.
 fn contact(engine: &Inner, running: &Running) -> Result<()> {
     running.watch_reach(engine);
+    super::look_again(engine);
     if let Err(error) = social::tick(engine, running) {
         // Offers are not needed for keeping in contact.
         tracing::warn!(%error, "others could not be told about offers");

@@ -272,6 +272,9 @@ pub fn share_status(session: &Session) -> Result<Report, Failed> {
         for person in &offer.people {
             text += &format!("  {}: {}\n", person.who.name, offer_state(person.state).1);
         }
+        if offer.invitation.is_some() {
+            text += "  Whoever uses your invitation: not used yet\n";
+        }
     }
     for offer in &received {
         let (from, version) = (&offer.from.name, label_text(&offer.version.label()));
@@ -291,6 +294,7 @@ pub fn share_status(session: &Session) -> Result<Report, Failed> {
                 "name": offer.name,
                 "version": label_json(&offer.version),
                 "available": offer.available,
+                "waitsForInvitation": offer.invitation.is_some(),
                 "people": people,
             })
         })

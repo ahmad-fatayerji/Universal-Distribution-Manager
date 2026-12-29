@@ -19,6 +19,9 @@ pub struct OfferRequest {
     pub item: CollectionId,
     pub build: BuildId,
     pub audience: Vec<Audience>,
+    /// Also for whoever uses this invitation for a friend, which must still be
+    /// open. The offer ends with it unless somebody did.
+    pub invitation: Option<InvitationId>,
     /// A few words for them. Cut to [`MAX_OFFER_TEXT`] characters.
     pub text: Option<String>,
     /// As in [`ShareRequest::allow_uploads`]: without it nothing is offered, and
@@ -34,9 +37,13 @@ pub struct Offer {
     pub name: String,
     pub version: VersionLabel,
     /// Others can get it from this PC now. Not so once the version was removed
-    /// to free up space, or when its folder is gone.
+    /// to free up space, or when its folder is gone. Those it is offered to
+    /// are not shown it meanwhile.
     pub available: bool,
     pub audience: Vec<Audience>,
+    /// The unused invitation it waits for. Once somebody used it, they are in
+    /// `audience`.
+    pub invitation: Option<InvitationId>,
     pub text: Option<String>,
     pub made: UnixTime,
     /// Everyone it is for: the friends, and whoever is in the groups now. Of
@@ -49,7 +56,8 @@ impl Offer {
     /// Everyone has the version or said not now. Such an offer is kept for two
     /// more weeks and then goes by itself.
     pub fn is_answered(&self) -> bool {
-        !self.people.is_empty()
+        self.invitation.is_none()
+            && !self.people.is_empty()
             && self.people.iter().all(|person| matches!(person.state, OfferState::HasIt | OfferState::NotNow))
     }
 }

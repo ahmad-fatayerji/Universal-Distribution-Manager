@@ -8,8 +8,8 @@ use udm_core::version::{MetadataSource, Resolved};
 
 use super::DemoBackend;
 use super::jobs::Effect;
-use super::seed::{self, DAY, GB, Item, MB, NOW, Trouble};
-use super::state::{may_not, name_of, not_found, read_invitation, title_of};
+use super::seed::{self, GB, Item, MB, NOW, Trouble};
+use super::state::{may_not, name_of, not_found, title_of};
 use super::updates::for_nobody;
 
 impl Backend for DemoBackend {
@@ -550,23 +550,46 @@ impl Backend for DemoBackend {
     }
 
     fn create_invitation(&self, group: Option<GroupId>, role: Role) -> Result<Invitation> {
-        self.read(|_| {
-            let kind = group.map_or_else(|| "friend".to_string(), |group| format!("group-{group}"));
-            Ok(Invitation { text: format!("udm1-{kind}:{role:?}:4f9c2b7d81e6"), expires: NOW + DAY })
+        self.change(|s, events| {
+            let made = s.create_invitation(group, role)?;
+            events.push(Event::SharingChanged);
+            Ok(made)
+        })
+    }
+
+    fn invitations(&self) -> Result<Vec<IssuedInvitation>> {
+        self.read(|s| Ok(s.invitations()))
+    }
+
+    fn invitation(&self, id: InvitationId) -> Result<Invitation> {
+        self.read(|s| s.invitation(id))
+    }
+
+    fn withdraw_invitation(&self, id: InvitationId) -> Result<()> {
+        self.change(|s, events| {
+            s.withdraw_invitation(id)?;
+            events.push(Event::SharingChanged);
+            events.push(Event::OffersChanged);
+            Ok(())
         })
     }
 
     fn inspect_invitation(&self, text: &str) -> Result<InvitationInfo> {
-        self.read(|_| read_invitation(text))
+        self.read(|s| s.read_invitation(text))
     }
 
     fn accept_invitation(&self, text: &str) -> Result<JobId> {
         self.change(|s, events| {
-            let invitation = read_invitation(text)?;
+            let invitation = s.read_invitation(text)?;
+            // An expired one is taken and fails, as one does whose expiry the
+            // other side notices.
+            if !invitation.is_expired {
+                s.refusal(&invitation)?;
+            }
             let subject = invitation.group.clone().unwrap_or_else(|| invitation.from.clone());
             // An invitation that starts with "lost" is accepted here and then
             // never answered.
-            let lost = text.trim().starts_with("udm1-lost");
+            let lost = text.contains("udm1-lost");
             let effect = Effect::Invitation(invitation);
             let job = s.start(JobKind::Invitation, None, subject, 2.0, 0, effect, events);
             if lost {
@@ -625,6 +648,7 @@ impl Backend for DemoBackend {
         self.change(|s, events| {
             // A block outlives the friendship.
             s.friends.retain(|f| f.id != device || f.blocked);
+            s.forget_used_by(device);
             events.push(Event::SharingChanged);
             Ok(())
         })

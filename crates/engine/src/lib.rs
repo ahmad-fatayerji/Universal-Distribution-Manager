@@ -24,7 +24,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use parking_lot::Mutex;
 use udm_api::*;
-use udm_core::Result;
+use udm_core::{InvitationId, Result};
 use udm_manifest::SqliteScanCache;
 use udm_storage::{ChunkStore, Database};
 
@@ -362,6 +362,18 @@ impl Backend for Engine {
     fn create_invitation(&self, group: Option<GroupId>, role: Role) -> Result<Invitation> {
         sharing::create_invitation(&self.inner, group, role)
     }
+    fn invitations(&self) -> Result<Vec<IssuedInvitation>> {
+        sharing::invitations(&self.inner)
+    }
+
+    fn invitation(&self, id: InvitationId) -> Result<Invitation> {
+        sharing::invitation(&self.inner, id)
+    }
+
+    fn withdraw_invitation(&self, id: InvitationId) -> Result<()> {
+        sharing::withdraw_invitation(&self.inner, id)
+    }
+
     fn inspect_invitation(&self, text: &str) -> Result<InvitationInfo> {
         sharing::inspect_invitation(&self.inner, text)
     }

@@ -71,6 +71,12 @@ uuid_id!(
 pub struct BuildId(pub [u8; 32]);
 bytes32_traits!(BuildId);
 
+/// An invitation made on this device: the hash of its secret, which is what
+/// may be kept and shown of it.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct InvitationId(pub [u8; 32]);
+bytes32_traits!(InvitationId);
+
 /// A device's Ed25519 public key.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct DeviceId(pub [u8; 32]);

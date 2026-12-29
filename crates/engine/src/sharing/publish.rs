@@ -170,12 +170,20 @@ fn check(engine: &Inner, request: &ShareRequest) -> Result<()> {
     if request.version.release_date.is_some_and(|date| latest_date().is_none_or(|latest| date > latest)) {
         return Err(refused("the release date is in the future"));
     }
-    check_audience(engine, request.item, &request.audience, request.allow_uploads)
+    check_audience(engine, request.item, &request.audience, request.allow_uploads, false)
 }
 
 /// Whether this device may give the item to them, and the user has agreed.
-pub(super) fn check_audience(engine: &Inner, item: CollectionId, audience: &[Audience], allowed: bool) -> Result<()> {
-    if audience.is_empty() {
+/// `waits` for somebody who has yet to use an invitation, so that there need not
+/// be anybody else.
+pub(super) fn check_audience(
+    engine: &Inner,
+    item: CollectionId,
+    audience: &[Audience],
+    allowed: bool,
+    waits: bool,
+) -> Result<()> {
+    if audience.is_empty() && !waits {
         return Err(refused("choose who may receive this"));
     }
     if !allowed {
