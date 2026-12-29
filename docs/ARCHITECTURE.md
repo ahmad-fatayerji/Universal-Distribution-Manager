@@ -209,6 +209,8 @@ Conventions, lock order and the steps of each use case are in `crates/engine/REA
 
 **Tracked files.** The rules of an item say what a scan leaves out. The files of the installed version and of its add-ons are tracked even if a rule matches them (`ScopeMatcher::including`): a version from before the rule, or from somebody without it, would otherwise look damaged as soon as it is installed.
 
+**Leaving out what a program writes.** `leave_out` takes files out of the installed version itself instead of recording a new one: the shorter file list gets the name, the dates, the order and the pin of the longer one and stands for it from then on. The longer one is in the notes of the folder as *replaced*: it is neither listed nor counted as a version, and what is stored for it stays only while leaving out can still be taken back, which ends when anything else is recorded. A list that was a version of its own before keeps what is known about it.
+
 **State of a folder.** Three facts are recorded separately: the *base build* (the version, without add-ons), the *active profile*, and the *applied build* (what the files should be: base plus enabled add-ons). They change together, in one database batch, after a transaction has finished.
 
 **Installing.** Previews are held in memory with the manifests and the plan. An update that finished on disk but was not written down is settled first. A version counts as installed when it is the recorded one: if a folder happens to have the files of another version already, installing that version only records it. `install` checks that the folder still is what was previewed, then:

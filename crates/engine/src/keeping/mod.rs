@@ -351,7 +351,9 @@ pub(crate) fn settle(
 
     let protected: Vec<BuildId> = previous.filter(|_| keep_previous).into_iter().collect();
     let candidates = candidates(engine, &item, Some(current), &protected)?;
-    forget_unpinned(engine, id, &decide(item.collection.retention, &candidates).remove)?;
+    let mut unwanted = decide(item.collection.retention, &candidates).remove;
+    unwanted.extend(superseded(engine, &item)?);
+    forget_unpinned(engine, id, &unwanted)?;
     store.release_owner(Owner::Transaction(transaction))?;
     engine.jobs.background.submit(Task::FreeSpace);
     engine.emit(Event::StorageChanged);
@@ -360,6 +362,18 @@ pub(crate) fn settle(
     items::content_changed(engine, id);
     copy::recorded(engine, id);
     Ok(previous_kept)
+}
+
+/// Kept file lists that files were left out of since. The version they stood for
+/// is kept under another one, and they can no longer come back.
+fn superseded(engine: &Inner, item: &ItemRecord) -> Result<Vec<BuildId>> {
+    let mut superseded = items::replaced(engine, item);
+    if !superseded.is_empty() {
+        let comes_back = items::can_come_back(engine, item);
+        let kept = engine.db.kept_versions(item.id())?;
+        superseded.retain(|build| Some(*build) != comes_back && kept.iter().any(|kept| kept.build == *build));
+    }
+    Ok(superseded)
 }
 
 /// The kept versions as retention sees them. `current` is the installed build;
@@ -372,7 +386,8 @@ fn candidates(
 ) -> Result<Vec<Candidate>> {
     let id = item.id();
     let mut candidates = Vec::new();
-    for kept in engine.db.kept_versions(id)? {
+    let replaced = items::replaced(engine, item);
+    for kept in engine.db.kept_versions(id)?.iter().filter(|kept| !replaced.contains(&kept.build)) {
         // One that a scan found was never installed by this app, but it was
         // here at that time.
         let scanned = engine.db.known_version(id, kept.build)?.and_then(|known| known.scanned);
@@ -388,7 +403,13 @@ fn candidates(
     // copy is for. Until the installed one has been copied, that is the last one
     // that was.
     let copy = engine.db.safety_copy(id)?;
-    let previous = copy.copied.filter(|copied| Some(*copied) != current).or(copy.before).filter(|_| copy.keep);
+    let mut previous = copy.copied.filter(|copied| Some(*copied) != current).or(copy.before).filter(|_| copy.keep);
+    if previous.is_some_and(|previous| replaced.contains(&previous)) {
+        // Files were left out of the installed one since, so this is no other
+        // version. The one that was here before it is.
+        let others = candidates.iter().filter(|candidate| !candidate.current);
+        previous = others.max_by_key(|candidate| candidate.installed).map(|candidate| candidate.build);
+    }
     for candidate in candidates.iter_mut().filter(|candidate| Some(candidate.build) == previous) {
         candidate.pinned = true;
     }

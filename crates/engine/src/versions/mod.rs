@@ -206,15 +206,10 @@ pub(crate) fn list(engine: &Inner, id: CollectionId) -> Result<Vec<VersionInfo>>
     let offers = offers(engine, id)?;
     let kept = engine.db.kept_versions(id)?;
     let mut builds = by_interest(&offers, &kept, &known);
-    // The same version with fewer files now stands for these, unless they are
-    // still to be had.
+    // The recorded version stands for these, unless somebody else has them.
     if let Some(item) = &item {
         let replaced = items::replaced(engine, item);
-        builds.retain(|build| {
-            !replaced.contains(build)
-                || kept.iter().any(|kept| kept.build == *build)
-                || offers.iter().any(|(offered, _)| offered == build)
-        });
+        builds.retain(|build| !replaced.contains(build) || offers.iter().any(|(offered, _)| offered == build));
     }
     // The kept versions first: what is said about them must be known.
     let is_kept = |build: &BuildId| kept.iter().any(|kept| kept.build == *build);

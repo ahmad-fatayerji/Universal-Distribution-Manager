@@ -3,17 +3,22 @@
 //! out, keeps what is known about it, and everything else that differs stays
 //! different. Taking it back brings that version back exactly. No file in the
 //! folder is touched.
+//!
+//! The file lists of before and after stand for the same version. Only the one
+//! that is recorded is shown and counted as kept; the other one keeps what is
+//! stored for it as long as this can be taken back (`notes::replace`).
 
 use std::sync::Arc;
 
 use udm_core::scope::{ScopeMatcher, TrackedScope};
-use udm_core::version::BuildRelation;
+use udm_core::version::{BuildRelation, describe};
 use udm_core::{BuildId, CollectionId, Error, ErrorKind, Manifest, Result, VersionClaim};
+use udm_storage::VersionEvent;
 
 use super::record::{Cause, NewState, record_state};
 use super::{ItemRecord, applied, base, find, given, notes, observe, scan};
 use crate::jobs::{self, JobContext, JobSpec, Step};
-use crate::{Inner, sharing, update};
+use crate::{Inner, keeping, sharing, update};
 
 /// Queues the job that leaves out `patterns`, which replace the folder's rules.
 /// Given the rules that were there before the last time, while nothing was
@@ -31,11 +36,12 @@ pub(crate) fn start(engine: &Arc<Inner>, id: CollectionId, patterns: Vec<String>
         update::settle_pending(engine, id, job)?;
         let item = find(engine, id)?;
         super::check_usable(engine, &item)?;
+        scan::check_present(&item)?;
         job.plan(vec![Step::one(1.0, udm_api::Phase::Scanning)]);
-        let (changed, build) = run(engine, &item, scope, job)?;
+        run(engine, &item, scope, job)?;
         observe::watch(engine, &find(engine, id)?);
         sharing::rules_changed(engine, id);
-        Ok(udm_api::JobOutcome::Scanned { changed, build })
+        Ok(udm_api::JobOutcome::Done)
     }))
 }
 
@@ -47,7 +53,7 @@ struct Change {
     scope: TrackedScope,
 }
 
-fn run(engine: &Inner, item: &ItemRecord, scope: TrackedScope, job: &JobContext) -> Result<(bool, BuildId)> {
+fn run(engine: &Inner, item: &ItemRecord, scope: TrackedScope, job: &JobContext) -> Result<()> {
     let id = item.id();
     let installation = &item.installation;
     let missing = || Error::new(ErrorKind::NotPossible, "this folder has not been scanned yet");
@@ -55,12 +61,19 @@ fn run(engine: &Inner, item: &ItemRecord, scope: TrackedScope, job: &JobContext)
     let undo = notes::left_out(engine, installation.id).filter(|undo| {
         undo.exclude == scope.exclude && Some(undo.after.0) == before_base && Some(undo.after.1) == before_applied
     });
+    if undo.is_none() && scope == installation.scope {
+        // Asked for twice. Nothing changes, and it can still be taken back.
+        return Ok(());
+    }
     let old_base = base(engine, item)?.ok_or_else(missing)?;
     let old_applied = applied(engine, item)?.ok_or_else(missing)?;
     let own = notes::own_files(engine, installation.id, old_applied.build_id());
     let gave = given(engine, item)?.ok_or_else(missing)?;
     let gave_build = super::given_build(engine, item, old_applied.build_id());
 
+    let mut ruled = item.clone();
+    ruled.installation.scope = scope.clone();
+    let rules = ruled.rules()?;
     let (change, gave) = match &undo {
         Some(undo) => {
             let stored = |build| {
@@ -76,9 +89,6 @@ fn run(engine: &Inner, item: &ItemRecord, scope: TrackedScope, job: &JobContext)
             (Change { state, claims: Vec::new(), relations: Vec::new(), scope }, gave)
         }
         None => {
-            let mut rules = item.clone();
-            rules.installation.scope = scope.clone();
-            let rules = rules.rules()?;
             // What an add-on brought or replaced stays, so that it can be
             // switched off.
             let keeps = |path: &udm_core::RelPath| {
@@ -89,7 +99,9 @@ fn run(engine: &Inner, item: &ItemRecord, scope: TrackedScope, job: &JobContext)
                 Manifest::new(list.chunking, files.cloned().collect(), list.empty_dirs.clone()).map(Arc::new)
             };
             let new_base = without(&old_base, &rules)?;
-            let claims = engine.db.claims(id, old_base.build_id())?;
+            // What was a version already may have a name of its own.
+            let named = describe(new_base.build_id(), &engine.db.claims(id, new_base.build_id())?).title().is_some();
+            let claims = if named { Vec::new() } else { engine.db.claims(id, old_base.build_id())? };
             let claims = claims.into_iter().map(|claim| VersionClaim { build: new_base.build_id(), ..claim }).collect();
             let relations = carried(engine, id, old_base.build_id(), new_base.build_id())?;
             let new_gave = without(&gave, &rules)?;
@@ -101,32 +113,86 @@ fn run(engine: &Inner, item: &ItemRecord, scope: TrackedScope, job: &JobContext)
             (Change { state, claims, relations, scope }, new_gave)
         }
     };
+    let Change { state, claims, relations, scope } = change;
+
+    // Everything that takes time comes before anything is written, so that
+    // cancelling leaves all as it was.
+    let disk = job.disk()?;
+    let versions = state.base.files.iter().chain(&state.applied.files);
+    let tracked = rules.including(versions.map(|file| &file.path));
+    let found = scan::read(engine, item.root(), &tracked, installation.chunking, &job.ctx)?;
+    // From here on nobody notices what happens to the files that are left out.
+    keeping::before_recording(engine, item, &old_applied, &found, &job.ctx)?;
+    drop(disk);
     job.ctx.check()?;
 
-    let Change { state, claims, relations, scope } = change;
-    let after = (state.base.build_id(), state.applied.build_id());
+    let (old, new) = (old_base.build_id(), state.base.build_id());
+    let after = (new, state.applied.build_id());
     let mut saved = item.installation.clone();
     let earlier = std::mem::replace(&mut saved.scope, scope);
+    let is_pinned = |build| -> Result<bool> {
+        Ok(engine.db.kept_versions(id)?.iter().any(|kept| kept.build == build && kept.pinned))
+    };
+    let pinned = is_pinned(old)?;
+    let was_version = match engine.db.known_version(id, new)? {
+        Some(_) if !notes::replaced(engine, installation.id).contains(&new) => Some(is_pinned(new)?),
+        _ => None,
+    };
+    let remembered = match &undo {
+        Some(_) => None,
+        None => Some(notes::LeftOut {
+            exclude: earlier.exclude,
+            before: (old, old_applied.build_id()),
+            gave: gave_build,
+            after,
+            beside: was_version,
+            pinned,
+        }),
+    };
     super::remember_given(engine, item, &state.applied, &gave)?;
-    let build = record_state(engine, id, &state, Cause::Scanned { claims }, || engine.db.save_installation(&saved))?;
-    if !relations.is_empty() {
-        engine.db.relate_all(id, relations)?;
-    }
+    // Right on either side of a crash: both speak about builds.
+    notes::set_left_out(engine, installation.id, remembered)?;
+    // The version that has been one of its own keeps the pin it had then.
+    let own_again = undo.as_ref().and_then(|undo| undo.beside);
+    let pin_moves = match (&undo, own_again) {
+        (Some(undo), Some(_)) => undo.pinned,
+        _ => pinned,
+    };
+    notes::replace(engine, installation.id, old, new, own_again.is_some())?;
+    record_state(engine, id, &state, Cause::Scanned { claims }, || {
+        engine.db.save_installation(&saved)?;
+        if !relations.is_empty() {
+            engine.db.relate_all(id, relations)?;
+        }
+        if old == new {
+            return Ok(());
+        }
+        // Taken back, or once a version already, it has dates of its own.
+        if undo.is_none() && was_version.is_none() {
+            same_dates(engine, id, old, new)?;
+        }
+        if pin_moves {
+            engine.db.keep_version(id, new, true)?;
+            if own_again != Some(true) {
+                engine.db.keep_version(id, old, false)?;
+            }
+        }
+        Ok(())
+    })?;
     // The user's own files beside the version stay theirs.
     notes::expect(engine, installation.id, Some(after.1), after.1, own.into_iter().collect())?;
-    let taken_back = undo.is_some();
-    let remembered = (!taken_back).then(|| notes::LeftOut {
-        exclude: earlier.exclude,
-        before: (old_base.build_id(), old_applied.build_id()),
-        gave: gave_build,
-        after,
-    });
-    notes::set_left_out(engine, installation.id, remembered)?;
-    notes::replace(engine, installation.id, old_base.build_id(), after.0)?;
     // What still differs.
-    let item = find(engine, id)?;
-    scan::read_folder(engine, &item, &job.ctx)?;
-    Ok((Some(build) != before_base, build))
+    scan::note_found(engine, &find(engine, id)?, &found)
+}
+
+/// `new` has been here since `old` was.
+fn same_dates(engine: &Inner, id: CollectionId, old: BuildId, new: BuildId) -> Result<()> {
+    let Some(known) = engine.db.known_version(id, old)? else { return Ok(()) };
+    engine.db.record_version(id, new, VersionEvent::Seen, known.first_seen)?;
+    match known.installed {
+        Some(installed) => engine.db.record_version(id, new, VersionEvent::Installed, installed),
+        None => Ok(()),
+    }
 }
 
 /// What is known about the order of `old`, said about `new` as well.

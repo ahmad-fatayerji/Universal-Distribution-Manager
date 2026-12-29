@@ -24,7 +24,8 @@ const MAX_OWN_FILES: usize = 100_000;
 /// Only the installed state and the one being recorded matter; a few more cover
 /// updates that did not finish.
 const MAX_GIVEN: usize = 8;
-/// Leaving out is rare; more than this many times, the oldest shows again.
+/// Leaving out is rare; after more than this many times, the oldest is listed
+/// as a version again.
 const MAX_REPLACED: usize = 32;
 const MAX_BYTES: u64 = 64 * 1024 * 1024;
 
@@ -45,8 +46,8 @@ struct Notes {
     launcher: Option<(BuildId, u64)>,
     /// The last time something was left out, so that it can be taken back.
     left_out: Option<LeftOut>,
-    /// Builds that are the recorded one with more files in it, which are not
-    /// listed beside it.
+    /// Builds that the recorded one stands for since files were left out, or
+    /// since that was taken back. They are not listed beside it.
     replaced: Vec<BuildId>,
 }
 
@@ -61,6 +62,11 @@ pub(super) struct LeftOut {
     /// The base and applied build that leaving out recorded. Anything recorded
     /// since makes it too late.
     pub after: (BuildId, BuildId),
+    /// Set if that base was a version of its own already, which it is again if
+    /// this is taken back: whether it was pinned.
+    pub beside: Option<bool>,
+    /// Whether the base of then was pinned.
+    pub pinned: bool,
 }
 
 /// Files that are not as recorded.
@@ -209,16 +215,22 @@ pub(super) fn set_left_out(engine: &Inner, installation: InstallationId, left_ou
     write(engine, installation, &notes)
 }
 
-/// Builds that stood for the recorded version before files were left out.
 pub(super) fn replaced(engine: &Inner, installation: InstallationId) -> Vec<BuildId> {
     read(engine, installation).replaced
 }
 
-/// `old` now stands behind `new`.
-pub(super) fn replace(engine: &Inner, installation: InstallationId, old: BuildId, new: BuildId) -> Result<()> {
+/// From now on `new` stands for `old`, which is `beside` it as another version
+/// if it was that before. Call before that is recorded.
+pub(super) fn replace(
+    engine: &Inner,
+    installation: InstallationId,
+    old: BuildId,
+    new: BuildId,
+    beside: bool,
+) -> Result<()> {
     let mut notes = read(engine, installation);
     notes.replaced.retain(|build| *build != new && *build != old);
-    if old != new {
+    if old != new && !beside {
         notes.replaced.push(old);
         let excess = notes.replaced.len().saturating_sub(MAX_REPLACED);
         notes.replaced.drain(..excess);

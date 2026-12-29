@@ -39,10 +39,16 @@ pub(crate) fn read(
 pub(crate) fn read_folder(engine: &Inner, item: &ItemRecord, ctx: &OpContext) -> Result<Arc<Manifest>> {
     let chunking = item.installation.chunking;
     let found = read(engine, item.root(), &super::scope(engine, item)?, chunking, ctx)?;
-    // Before the list is remembered: `note` looks at the one it would replace.
-    observe::note(engine, item, &found)?;
-    engine.items.manifests.lock().put(found.build_id(), chunking, found.clone());
+    note_found(engine, item, &found)?;
     Ok(found)
+}
+
+/// Notes whether a folder that was just read still holds what was installed.
+pub(super) fn note_found(engine: &Inner, item: &ItemRecord, found: &Arc<Manifest>) -> Result<()> {
+    // Before the list is remembered: `note` looks at the one it would replace.
+    observe::note(engine, item, found)?;
+    engine.items.manifests.lock().put(found.build_id(), item.installation.chunking, found.clone());
+    Ok(())
 }
 
 /// Spares the next scan from reading files again that an update has just
@@ -67,7 +73,7 @@ pub(crate) fn remember_written(engine: &Inner, root: &Path, content: &Manifest, 
     }
 }
 
-fn check_present(item: &ItemRecord) -> Result<()> {
+pub(super) fn check_present(item: &ItemRecord) -> Result<()> {
     if item.is_present() {
         return Ok(());
     }

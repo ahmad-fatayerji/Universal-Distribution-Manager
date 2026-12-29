@@ -19,7 +19,7 @@ use udm_storage::retention::decide;
 use udm_storage::{ChunkStore, Owner};
 
 use super::copy::{self, Leftover};
-use super::{candidates, forget_unpinned};
+use super::{candidates, forget_unpinned, superseded};
 use crate::items::{self, ItemRecord};
 use crate::jobs::{self, JobSpec, Step};
 use crate::{Inner, update, versions};
@@ -83,7 +83,9 @@ pub(super) fn unwanted(engine: &Inner, item: &ItemRecord) -> Result<Vec<BuildId>
     // while that version is still there.
     let started: Vec<BuildId> = engine.db.checkpoints(item.id())?.iter().map(|update| update.target).collect();
     let candidates = candidates(engine, item, item.installation.base_build, &started)?;
-    Ok(decide(item.collection.retention, &candidates).remove)
+    let mut unwanted = decide(item.collection.retention, &candidates).remove;
+    unwanted.extend(superseded(engine, item)?.into_iter().filter(|build| !started.contains(build)));
+    Ok(unwanted)
 }
 
 /// The originals are needed while add-ons hide them, and may be needed by an
@@ -188,7 +190,13 @@ pub(crate) fn preview_cleanup(engine: &Inner, id: Option<CollectionId>) -> Resul
     let items = scope(engine, id)?;
     let removal = foreseen(engine, &items, id.is_none())?;
     let freed = removal.freed(&*engine.store()?)?;
-    let removed_versions = names(engine, &items, &removal.versions)?;
+    // No version is lost with a file list that another one stands for.
+    let mut lost = removal.versions.clone();
+    for item in &items {
+        let replaced = items::replaced(engine, item);
+        lost.retain(|(id, build)| *id != item.id() || !replaced.contains(build));
+    }
+    let removed_versions = names(engine, &items, &lost)?;
     let removed_copies = items
         .iter()
         .filter(|item| removal.copies.iter().any(|(id, _)| *id == item.id()))
